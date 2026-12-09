@@ -183,6 +183,74 @@ if ($Residue) {
   }
 }
 
+# ---- 微信 / QQ（数据目录常被移到别的盘，运行时解析）----
+function Get-AbsTargets {
+  $list = @()
+  function AddAbs($tool, $path) {
+    if ($path -and (Test-Path -LiteralPath $path)) { $script:__hit += [pscustomobject]@{ Tool = $tool; Path = $path } }
+  }
+  $script:__hit = @()
+
+  $tencent = Join-Path $env:APPDATA 'Tencent'
+  AddAbs '微信' (Join-Path $tencent 'xwechat\xplugin\Plugins')
+  AddAbs '微信' (Join-Path $tencent 'xwechat\radium\cache')
+  AddAbs '微信' (Join-Path $tencent 'xwechat\radium\crashpad')
+  AddAbs 'QQ'   (Join-Path $tencent 'QQ\libcef')
+  AddAbs 'QQ'   (Join-Path $tencent 'QQ\webkitex_cache')
+  AddAbs 'QQ'   (Join-Path $tencent 'QQTempSys')
+  AddAbs '腾讯会议' (Join-Path $tencent 'WeMeet\Global')
+  AddAbs '腾讯会议' (Join-Path $tencent 'WeMeet\Logs')
+
+  $roots = @()
+  $cfg = Join-Path $tencent 'xwechat\config'
+  if (Test-Path -LiteralPath $cfg) {
+    Get-ChildItem -LiteralPath $cfg -Filter *.ini -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object {
+      Get-Content -LiteralPath $_.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match 'xwechat_files' } | ForEach-Object {
+        $v = ($_ -split '=', 2)[1]
+        if ($v) { $roots += $v.Trim().Trim('"') }
+      }
+    }
+  }
+  foreach ($name in 'xwechat_files', 'WeChat Files') {
+    $d = Join-Path $env:USERPROFILE "Documents\$name"
+    if (Test-Path -LiteralPath $d) { $roots += $d }
+  }
+  foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Free -ne $null })) {
+    $base = $drive.Root
+    foreach ($name in 'xwechat_files', 'WeChat Files') {
+      Get-ChildItem -LiteralPath $base -Directory -Depth 1 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ieq $name } | ForEach-Object { $roots += $_.FullName }
+    }
+  }
+  $roots = $roots | Where-Object { $_ } | Select-Object -Unique
+
+  foreach ($root in $roots) {
+    if (-not (Test-Path -LiteralPath $root)) { continue }
+    Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object {
+      (Test-Path -LiteralPath (Join-Path $_.FullName 'db_storage')) -or (Test-Path -LiteralPath (Join-Path $_.FullName 'msg'))
+    } | ForEach-Object {
+      AddAbs '微信' (Join-Path $_.FullName 'cache')
+      AddAbs '微信' (Join-Path $_.FullName 'temp')
+      AddAbs '微信' (Join-Path $_.FullName 'business\xweb')
+    }
+    AddAbs '微信' (Join-Path $root 'Applet')
+    AddAbs '微信' (Join-Path $root 'All Users\Applet')
+  }
+  return $script:__hit
+}
+
+$absRows = foreach ($t in (Get-AbsTargets)) {
+  $files = @(Get-ChildItem -LiteralPath $t.Path -Recurse -File -Force -ErrorAction SilentlyContinue)
+  [pscustomobject]@{
+    Tool   = $t.Tool
+    SizeMB = [math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1)
+    Files  = $files.Count
+    Path   = $t.Path
+    _files = $files
+  }
+}
+$rows = @($rows) + @($absRows)
+
 $summary = $rows | Group-Object Tool |
   ForEach-Object { [pscustomobject]@{ Tool = $_.Name; SizeMB = [math]::Round((($_.Group | Measure-Object SizeMB -Sum).Sum), 1) } } |
   Sort-Object SizeMB -Descending
@@ -211,4 +279,5 @@ foreach ($r in ($rows + $residueRows)) {
   }
 }
 "已删除 {0} 个文件，释放 {1:N1} MB；{2} 个文件被占用或无权访问，已跳过。" -f $deleted, ($freed / 1MB), $skipped
+
 

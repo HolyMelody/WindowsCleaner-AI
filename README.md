@@ -157,17 +157,3 @@ DaYe的朋友们的主页
 Copyright © 2021-2026.DaYe
 
 <p xmlns:cc="http://creativecommons.org/ns#" xmlns:dct="http://purl.org/dc/terms/"><a property="dct:title" rel="cc:attributionURL" href=#>WindowsCleaner</a> by <a rel="cc:attributionURL dct:creator" property="cc:attributionName" href="https://www.dyblog.online/">DaYe</a> is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/?ref=chooser-v1" target="_blank" rel="license noopener noreferrer" style="display:inline-block;">CC BY-NC-SA 4.0<img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/cc.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/by.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/nc.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/sa.svg?ref=chooser-v1" alt=""></a></p>
-
----
-
-## AI 工具清理（本仓库新增）
-
-> 本仓库是 [WindowsCleaner](https://github.com/darkmatter2048/WindowsCleaner) 的派生版，遵循上游 CC BY-NC-SA 4.0：可修改、可分发，须署名原作者，禁止商用。
-
-- 「通用清理」里新增复选项 **AI 工具清理**，勾选后随其它项目一起清理。
-- 覆盖 18 款 AI 客户端与 CLI Agent：豆包、豆包工作、WorkBuddy、Codex、Devin、Claude、Qwen、Trae、Kiro、Kimi、Pi、ZCode、Cursor、Windsurf、Gemini、Chatbox、Cherry Studio、Copilot CLI，共 97 条路径。
-- 只清缓存、日志、临时文件、更新包；会话、项目、登录态一概不动。
-- 规则用「环境变量 + 相对路径」书写，目录不存在自动跳过，换台电脑不用改配置。
-- 不想开程序也可以直接跑脚本：`scripts/ai-cache-clean.ps1 -DryRun`。
-
-详见 [AI-TOOLS.md](AI-TOOLS.md)。

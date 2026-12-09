@@ -22,6 +22,7 @@ export type CleanOptionId =
   | "nvidia_debug_logs"
   | "wps_backups"
   | "ai_tools"
+  | "tencent_cache"
   | "winapp2"
   | "msp_files"
   | "recycle_bin"

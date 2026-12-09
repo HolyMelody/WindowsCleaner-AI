@@ -1,0 +1,12 @@
+{
+  "recycle": true,
+  "manifest": true,
+  "exclude": [
+    "C:\\Users\\xyh\\Documents\\重要资料",
+    "E:\\app\\WeChat\\WeChat Files\\wxid_if5s6omld1fq22"
+  ],
+  "extra_roots": [
+    "E:\\app",
+    "D:\\Apps"
+  ]
+}

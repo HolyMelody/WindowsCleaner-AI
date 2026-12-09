@@ -1,0 +1,72 @@
+use std::ffi::c_void;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+#[repr(C)]
+struct ShFileOpStructW {
+    hwnd: *mut c_void,
+    w_func: u32,
+    p_from: *const u16,
+    p_to: *const u16,
+    f_flags: u16,
+    f_any_operations_aborted: i32,
+    h_name_mappings: *mut c_void,
+    lpsz_progress_title: *const u16,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
+}
+
+const FO_DELETE: u32 = 3;
+const FOF_SILENT: u16 = 0x0004;
+const FOF_NOCONFIRMATION: u16 = 0x0010;
+const FOF_ALLOWUNDO: u16 = 0x0040;
+const FOF_NOERRORUI: u16 = 0x0400;
+
+/// Send one file to the recycle bin. Falls back to permanent deletion when the
+/// shell refuses (non-fixed volume, file too large for the bin, path too long).
+pub(crate) fn delete(path: &Path) -> io::Result<bool> {
+    if crate::config::excluded(path) {
+        return Ok(false);
+    }
+    crate::manifest::record(path);
+    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
+        return Ok(true);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
+fn send_to_bin(path: &Path) -> io::Result<()> {
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if from.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has nul"));
+    }
+    // SHFileOperation expects a double-null terminated list.
+    from.push(0);
+    from.push(0);
+
+    let mut op = ShFileOpStructW {
+        hwnd: std::ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: from.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: std::ptr::null_mut(),
+        lpsz_progress_title: std::ptr::null(),
+    };
+    // The call is synchronous; keeping the buffer alive across it is required.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.f_any_operations_aborted == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("SHFileOperationW returned {code}"),
+        ))
+    }
+}

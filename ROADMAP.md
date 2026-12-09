@@ -1,0 +1,244 @@
+# Windows 清理器能力清单（讨论稿 v1）
+
+目标：把「一个能把 Windows 垃圾清干净的工具」拆成可验收的条目，每条都写明目标、判据、风险、验收口径。带 `实测` 的体积数字来自本机 dry-run，可复现；未装的标 `—`。
+
+现状基线：上游 20 个系统清理项 + 新增「AI 工具清理」（18 款客户端、97 条路径，本机实测 6.3 GB）。
+
+---
+
+## 一、安全底座（P0，先于一切新功能）
+
+现在的删除是直接 unlink，没有回收站兜底，也没有清理前快照。加新规则之前必须先把这层补上，否则功能越多、误删面越大。
+
+| 编号 | 条目 | 要点 | 验收 |
+|---|---|---|---|
+| S1 | 回收站式删除 | 改用 `IFileOperation` + `FOF_ALLOWUNDO`，删除进回收站可恢复；超过阈值（如单文件 2 GB）时提示改永久删除 | 删一个测试文件，回收站里能找到 |
+| S2 | 清理前清单 | 执行前导出 JSON/CSV：路径、大小、修改时间、命中规则 | 清单能被差分对比，两次运行结果可对账 |
+| S3 | 占用检测 | 删除前检查句柄；被占用的单独统计，不进「已释放」数字 | 开着一个客户端清理，占用数 > 0 且不虚报 |
+| S4 | 白名单 | 用户可排除目录（前缀或正则），存在配置文件里，界面可编辑 | 排除的目录清理后仍存在 |
+| S5 | 单次回滚 | 保留最近一次清理日志，支持「撤销本次」从回收站还原 | 一次清理后可完整还原 |
+| S6 | 权限与失败分级 | 区分「无权限 / 被占用 / 路径不存在 / 已删除」，逐类计数 | 报告里四类数字相加等于总数 |
+| S7 | 真·dry-run | 预览阶段不写任何文件，体积用元数据算，不实际读内容 | 预览后磁盘可用空间不变 |
+
+---
+
+## 二、系统级补齐（P1）
+
+已经有的：Prefetch、用户/系统临时、系统日志、SoftwareDistribution、C 盘临时与日志、还原点、休眠、传递优化、缩略图、Defender 残留、InetCache、错误报告、着色器缓存、NVIDIA 日志、MSP 残留、回收站、浏览器缓存、WPS 备份。
+
+缺的：
+
+| 编号 | 条目 | 目标路径 / 做法 | 风险 | 本机 |
+|---|---|---|---|---|
+| Y1 | Windows.old | `C:\Windows.old`，升级后 10 天内可回滚旧系统 | 中：删后无法回退版本 | — |
+| Y2 | WinSxS 组件清理 | `DISM /Online /Cleanup-Image /StartComponentCleanup`，`/ResetBase` 单独开关 | 高：`/ResetBase` 后已装更新不可卸载 | 未测 |
+| Y3 | 内存转储 | `C:\Windows\MEMORY.DMP`、`Minidump\`、`LiveKernelReports\` | 低：删后无法提交崩溃分析 | minidump 存在 |
+| Y4 | 字体缓存 | 停 `FontCache` 服务后清 `%WinDir%\ServiceProfiles\LocalService\AppData\Local\FontCache` | 低：下次启动重建，首次缩略图变慢 | 未测 |
+| Y5 | 事件日志 | `wevtutil cl` 逐通道清空（Application/System/Security 分开开关） | 中：安全日志属取证信息 | 未测 |
+| Y6 | 系统升级残留 | `C:\$WINDOWS.~BT`、`$WINDOWS.~WS`、`$WinREAgent` | 低 | — |
+| Y7 | 旧驱动包 | `pnputil /enum-drivers` 找非当前版本，`/delete-driver` | 中：删错影响外设 | 未测 |
+| Y8 | 搜索索引缓存 | `C:\ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb` | 中：清后需重建索引 | 未测 |
+| Y9 | 应用商店缓存 | `%LOCALAPPDATA%\Packages\*` 下的 `AC\Temp`、`LocalCache` | 低 | 未测 |
+| Y10 | 还原点细化 | 现有项改为「保留最近一个」，而不是全删 | 低 | — |
+| Y11 | 休眠文件 | 已有，补「关闭休眠」选项说明与恢复方法 | 低 | — |
+| Y12 | 按盘符回收站 | 目前只清 C 盘回收站，扩展到所有固定磁盘 | 低 | — |
+
+明确不碰：`pagefile.sys`（本机 8,192 MB，属正常运行数据）、`C:\Windows\Installer`（删了无法卸载/修复程序）。
+
+---
+
+## 三、开发与 AI 生态（P2，空间收益最大）
+
+| 编号 | 条目 | 路径 | 本机实测 | 说明 |
+|---|---|---|---|---|
+| D1 | Cargo registry | `~\.cargo\registry` | **2,031.3 MB** | 可删，重编时按需重下 |
+| D2 | pnpm store | `%LOCALAPPDATA%\pnpm\store` | **273.5 MB** | 用 `pnpm store prune` 只删无引用包，比整删更稳 |
+| D3 | Gradle 缓存 | `~\.gradle\caches` | **258.8 MB** | 保留 `wrapper` 与 `init.d` |
+| D4 | pip cache | `%LOCALAPPDATA%\pip\Cache` | **15.6 MB** | `pip cache purge` 等价 |
+| D5 | npm cache | `%LOCALAPPDATA%\npm-cache` | 0.0 MB | `npm cache clean --force` |
+| D6 | Maven / NuGet | `~\.m2\repository`、`~\.nuget\packages` | — | 同上，按需重下 |
+| D7 | Go 缓存 | `~\.cache\go-build`、`GOMODCACHE` | — | `go clean -cache` |
+| D8 | Python 项目残留 | `__pycache__`、`.pytest_cache`、`.mypy_cache`、`*.egg-info` | 未扫 | 必须限定在用户指定目录内递归 |
+| D9 | node_modules | 项目级 | 未扫 | 同上，只在白名单目录里找 |
+| D10 | Ollama 模型 | `~\.ollama\models` | — | 删了要重下几 GB，按「90 天未用」筛 |
+| D11 | HuggingFace / 模型库 | `~\.cache\huggingface`、LM Studio、ComfyUI 输出 | **0.1 MB** | 同上，输出目录默认只报告 |
+| D12 | Docker 镜像 | `docker system prune` | Docker 目录存在 | 不动 volume，只清 dangling |
+| D13 | 编辑器扩展包 | `CachedExtensionVSIXs` 等 | 已覆盖 | 已含在 AI 工具规则里 |
+
+判据统一：**可再生成 = 可清**。删掉后靠网络或编译能恢复的，归这一类；唯一副本一律不进清单。
+
+---
+
+## 四、虚拟磁盘（P3，不删文件也能腾空间）
+
+| 编号 | 条目 | 做法 | 前置条件 |
+|---|---|---|---|
+| V1 | WSL2 磁盘压缩 | `Optimize-VHD` 或 `diskpart compact vdisk` 压缩 `ext4.vhdx` | 必须先 `wsl --shutdown` |
+| V2 | Docker Desktop 磁盘压缩 | 先 `docker system prune`，再压缩 `DockerDesktopWSL\disk\docker_data.vhdx` | 必须先退出 Docker |
+| V3 | Hyper-V 动态磁盘 | `Optimize-VHD -Mode Retrim` | 需 Hyper-V 模块 |
+
+这一类在界面上要标「需要先关闭服务」，并自动尝试关闭（带提示），因为 WSL 跑着时压缩会失败。
+
+---
+
+## 五、发现式能力（P3，从「规则清理」变成「磁盘分析」）
+
+规则表只能清已知位置，未知的大块垃圾要靠扫描发现。
+
+| 编号 | 条目 | 说明 |
+|---|---|---|
+| E1 | 磁盘占用树 | 按目录聚合大小，逐层下钻，Top 20 可视化 |
+| E2 | 大文件扫描 | 阈值可调（默认 >100 MB），可排除系统目录 |
+| E3 | 重复文件 | 大小分组 → 头部 4 KB 哈希 → 全文件哈希，三级过滤 |
+| E4 | 空目录清理 | 递归删空目录，需二次确认 |
+| E5 | 长期未访问 | 90/180/365 天未修改的文件清单，只报告不自动删 |
+| E6 | 待删清单 | 扫描结果可「加入待删」，统一预览后一次执行 |
+
+---
+
+## 六、卸载残留（P2）
+
+| 编号 | 条目 | 做法 | 边界 |
+|---|---|---|---|
+| R1 | 注册表孤儿项 | 扫 Uninstall 三处，`InstallLocation` 或 `UninstallString` 指向不存在路径的，只报告 | 不自动删注册表 |
+| R2 | Program Files / ProgramData 残留 | 三重证据：无进程、无 exe、90 天未写 | 已在脚本里实现，需搬进 GUI |
+| R3 | 服务与计划任务残留 | 服务二进制路径不存在、任务 action 路径不存在 | 只报告 |
+| R4 | 失效快捷方式 | 开始菜单/桌面 `.lnk` 目标不存在 | 可自动清 |
+| R5 | AI 工具残留进 GUI | 现有 `-Residue` 逻辑做成带预览的清理项 | 保留 sessions/projects 等 |
+
+---
+
+## 七、架构与工程（P1 并行）
+
+| 编号 | 条目 | 原因 |
+|---|---|---|
+| A1 | 规则数据化 | 把 Rust 常量表外置成 JSON/TOML，规则可热更新、用户可自己加，不必重编译 |
+| A2 | 规则签名 | 外置规则必须验签，否则下发通道就是攻击面 |
+| A3 | 统一引擎 | 规则 → 计划 → 预览 → 执行 → 报告，单一管线，所有清理项走同一套 |
+| A4 | 并行扫描 | 现在逐目录串行，规则涨到几百条会明显变慢，用 Rayon 并行 |
+| A5 | 增量统计 | 缓存上次扫描结果，按目录 mtime 失效，避免每次都全量扫 |
+| A6 | 测试与 CI | Windows runner 上构建 + 每条规则 dry-run 基线，规则改了要能看出差异 |
+| A7 | 失败可诊断 | 导出诊断包（规则命中、失败原因、权限状态），便于别人报 bug |
+
+---
+
+## 八、明确不做的（写进文档，避免越做越危险）
+
+- 不自动删聊天记录、照片、文档、邮件等唯一副本
+- 不删未提交的代码工作区、`.git` 目录
+- 不碰 `pagefile.sys`、`C:\Windows\Installer`、`WinSxS` 本体文件（只走 DISM 官方接口）
+- 不提供无预览的「一键全清」
+- 不自动改注册表
+
+---
+
+## 九、分期
+
+| 期 | 内容 | 完成标志 |
+|---|---|---|
+| v0.2 | S1–S7 安全底座 | 清理进回收站、可回滚、预览与实删数字一致 |
+| v0.3 | Y1–Y9 系统补齐 + R2/R5 进 GUI | 系统项从 20 涨到 30+，全部有预览 |
+| v0.4 | D1–D7 开发缓存 | 本机可再腾出 2.5 GB 以上 |
+| v0.5 | V1–V2 虚拟磁盘 | WSL/Docker 压缩可一键完成 |
+| v0.6 | E1–E6 发现式 | 能回答「这 50 GB 到底在哪」 |
+| v1.0 | A1–A7 架构收口 + 文档 + 签名 | 规则可扩展、构建可复现、他人可贡献 |
+
+---
+
+## 十、需要拍板的五个决策
+
+1. **默认走回收站还是永久删除**：走回收站更安全，但被删的大文件仍占空间，需要「清空回收站」二次动作。
+2. **模型文件纳不纳入**：Ollama / HuggingFace 动辄几十 GB，删了要重下。建议默认只报告，勾选才删。
+3. **微信 / QQ 聊天文件纳不纳入**：体积大但属个人数据，建议只做「占用展示 + 手动挑选」，不做自动规则。
+4. **要不要 SYSTEM 权限**：部分系统缓存属 TrustedInstaller，普通管理员删不掉。提权能多清几个 GB，但风险面也变大。
+5. **许可证**：现在沿用上游 CC BY-NC-SA 4.0（禁商用）。若要长期维护、接受别人贡献，GPL-3.0 更合适，但需与原作者沟通。
+---
+
+## 附录 A：微信 / QQ 实测构成（本机）
+
+聊天数据不在默认位置：微信 4.x 在 `E:\app\xwechat_files`（5,983.4 MB），旧版 3.x 在 `E:\app\WeChat\WeChat Files`（224.3 MB），程序数据在 `%APPDATA%\Tencent`（2,538.0 MB）。合计约 8.7 GB。
+
+### 可清（缓存 / 运行时，删了会自动重建）
+
+| 目录 | 体积 | 性质 |
+|---|---|---|
+| `%APPDATA%\Tencent\QQ\libcef` | 809.3 MB | QQ 内置浏览器缓存 |
+| `%APPDATA%\Tencent\xwechat\xplugin\Plugins` | 777.0 MB | 小程序插件运行时，按需重下 |
+| `%APPDATA%\Tencent\WeMeet\Global` | 324.3 MB | 腾讯会议缓存 |
+| `…\xwechat_files\<账号>\cache` | 17.5 MB | 明文缓存目录 |
+| `…\WeChat Files\Applet`（旧版） | 39.6 MB | 旧版小程序缓存 |
+| `…\xwechat_files\<账号>\business\xweb` | 4.5 MB | 小程序 webview 缓存 |
+
+小计约 **1.97 GB**。
+
+### 聊天内容（只报告，不自动删）
+
+| 目录 | 体积 | 删了会怎样 |
+|---|---|---|
+| `…\<账号>\msg\attach` | 2,522.7 MB | 历史消息里的图片、视频打不开 |
+| `…\<账号>\msg\file` | 1,413.1 MB | 收到的文件消失（工作文件常在这里） |
+| `…\<账号>\db_storage` | 884.2 MB | 聊天记录本体，永远不碰 |
+| `…\<账号>\business\emoticon` | 300.3 MB | 收藏的表情包 |
+| `…\WeChat Files\<旧账号>` | 184.5 MB | 旧版聊天数据 |
+
+小计约 **5.3 GB**。
+
+### 迁移残留（需确认）
+
+| 目录 | 体积 | 说明 |
+|---|---|---|
+| `…\<账号>\msg\migrate` | 667.5 MB | 3.x → 4.x 迁移时留下的旧数据；新版使用正常时可删，但迁移未完成会丢历史 |
+
+### 处理方式建议
+
+- 缓存类做成默认勾选的清理项，约 2 GB
+- 聊天内容不进清理规则，只在「磁盘占用树」里展示，由用户按会话自行处理
+- `msg\migrate` 单独开关、默认关，且删除前提示「确认新版微信能正常查看历史消息」
+- 路径不写死：从 `%APPDATA%\Tencent\xwechat\config\*.ini` 读取自定义存储位置，读不到再回退到 `%USERPROFILE%\Documents\xwechat_files`
+
+---
+
+## 附录 B：v0.2 已落地（路径解析 + 安全删除）
+
+### 1. 路径不再写死
+
+四层解析，按优先级依次尝试，任何一层命中即用：
+
+1. **应用自己的配置**：从 `%APPDATA%\Tencent\xwechat\config\*.ini` 里读出用户设置的 `xwechat_files` 实际位置（本机这一条就把数据目录定到了 `E:\app\xwechat_files`）
+2. **注册表 InstallLocation / DisplayIcon**：便携安装、绿色版装在 D:\ 或 E:\ 的，靠卸载项里的安装路径反推
+3. **全盘浅层探测**：枚举所有固定卷，深度 2 内找 `xwechat_files` / `WeChat Files`，跳过 `Windows`、`$` 开头的目录与符号链接
+4. **用户自定义根目录**：`config.json` 的 `extra_roots`
+
+### 2. 配置文件
+
+位置 `%APPDATA%\wc.dyblog.online\config.json`，不写也能用（全部取默认值）：
+
+```json
+{
+  "recycle": true,
+  "manifest": true,
+  "exclude": ["C:\\Users\\xyh\\Documents\\重要资料"],
+  "extra_roots": ["E:\\app", "D:\\Apps"]
+}
+```
+
+- `recycle`：删除走回收站，默认 true
+- `manifest`：导出清理清单到 `%APPDATA%\wc.dyblog.online\last-clean.tsv`（大小 + 路径），默认 true
+- `exclude`：路径前缀黑名单，命中即跳过
+- `extra_roots`：额外扫描根目录
+
+### 3. 删除已改为回收站
+
+`SHFileOperationW` + `FOF_ALLOWUNDO`，独立程序实测：返回码 0、文件从原位置消失并进入回收站。shell 拒绝时（非固定卷、超出回收站容量）自动回退为永久删除。
+
+### 4. 新增清理项：微信 / QQ 缓存
+
+本机实测 1,937.0 MB：QQ 内置浏览器 811.8、微信 801.0（小程序运行时 + 账号缓存）、腾讯会议 324.3。
+
+合计可用空间从 6,261.9 MB 升到 8,242.6 MB，68 个目录。
+
+### 5. 尚未做
+
+- S3 占用检测（现在靠删除失败来发现，未细化分类）
+- S5 一键回滚（清单已导出，还原目前靠回收站手动）
+- S6 SYSTEM 权限提权（配置已留位，实现待做）

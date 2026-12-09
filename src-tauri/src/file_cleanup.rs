@@ -207,8 +207,9 @@ impl CleanupPlan {
                             }
                             Job::File(path, size) => {
                                 deleting(&path);
-                                match fs::remove_file(&path) {
-                                    Ok(()) => partial.add_freed(size),
+                                match crate::recycle::delete(&path) {
+                                    Ok(true) => partial.add_freed(size),
+                                    Ok(false) => {}
                                     Err(error) => partial.add_error(format!(
                                         "Skip {}: {}",
                                         path.display(),

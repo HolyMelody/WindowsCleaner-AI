@@ -86,6 +86,7 @@
       "wps_backups": { "title": "WPS Backups", "description": "Clean WPS backup folders and .bak / .wbk files." },
       "winapp2": { "title": "Software Cache", "description": "Clean detected software cache rules." },
       "ai_tools": { "title": "AI Tool Cache", "description": "Clean caches, logs and update packages of 30+ AI clients such as Doubao, Cursor, Trae, Codex and Claude. Chats and workspaces are kept." },
+      "tencent_cache": { "title": "WeChat / QQ Cache", "description": "Clean WeChat mini-program runtime, QQ embedded browser cache and Tencent Meeting cache, including data folders moved to another drive. Chats and received files are kept." },
       "recycle_bin": { "title": "Recycle Bin", "description": "Empty all files in the C: drive Recycle Bin." },
       "msp_files": { "title": "Recursive .msp Files", "description": "Recursively clean Windows Installer patch files on the disk." }
     }

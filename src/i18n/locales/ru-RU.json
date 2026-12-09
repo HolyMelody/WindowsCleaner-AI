@@ -90,6 +90,7 @@
       "wps_backups": { "title": "Резервные копии WPS", "description": "Очистить папки резервных копий WPS и файлы .bak / .wbk." },
       "winapp2": { "title": "Кэш программ", "description": "Очистить кэш обнаруженных программ по правилам winapp2." },
       "ai_tools": { "title": "Кэш AI-инструментов", "description": "Очистить кэш, журналы и пакеты обновлений 30+ AI-клиентов: Doubao, Cursor, Trae, Codex, Claude и других. Чаты и рабочие области не затрагиваются." },
+      "tencent_cache": { "title": "Кэш WeChat / QQ", "description": "Очистка рантайма мини-программ WeChat, кэша встроенного браузера QQ и кэша Tencent Meeting, включая папки данных на других дисках." },
       "recycle_bin": { "title": "Корзина", "description": "Очистить все файлы в корзине диска C:." },
       "msp_files": { "title": "Файлы .msp", "description": "Рекурсивно удалить файлы исправлений Windows Installer на диске." }
     }

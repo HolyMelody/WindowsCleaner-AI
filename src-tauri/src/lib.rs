@@ -2,8 +2,13 @@ mod advanced;
 mod ai_tools;
 mod auto_clean;
 mod clean;
+mod config;
 mod file_cleanup;
 mod logger;
+mod manifest;
+mod paths;
+mod recycle;
+mod tencent;
 #[path = "software_move_engine.rs"]
 mod software_move;
 mod winapp2;

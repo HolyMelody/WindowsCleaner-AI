@@ -84,6 +84,7 @@
       "wps_backups": { "title": "WPS 备份", "description": "清理 WPS 备份目录。" },
       "winapp2": { "title": "软件缓存", "description": "清理常用软件缓存。" },
       "ai_tools": { "title": "AI 工具清理", "description": "清理豆包、Cursor、Trae、Kiro、Codex、Claude 等 30 余款 AI 客户端的缓存、日志与更新包，不动会话和工作区。" },
+      "tencent_cache": { "title": "微信 / QQ 缓存", "description": "清理微信小程序运行时、QQ 内置浏览器缓存、腾讯会议缓存，自动识别装在非默认盘的数据目录；聊天记录与收到的文件不动。" },
       "recycle_bin": { "title": "回收站", "description": "清空 C 盘回收站中的所有文件。" },
       "msp_files": { "title": "清理 .msp 文件", "description": "递归清理磁盘上的 Windows Installer patch 文件。" }
     }
