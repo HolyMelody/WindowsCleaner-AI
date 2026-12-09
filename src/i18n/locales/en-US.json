@@ -69,7 +69,8 @@
       "undo": "Undo last clean",
       "undoEmpty": "Nothing to undo: the manifest is empty or no cleanup has run yet.",
       "undoNothing": "Checked {{count}} recycle bin records, nothing could be restored. Items deleted with the recycle bin turned off are gone.",
-      "undoDone": "Restored {{count}} items ({{size}}) from the recycle bin."
+      "undoDone": "Restored {{count}} items ({{size}}) from the recycle bin.",
+      "permanent": "No undo"
     },
     "options": {
       "prefetch": {

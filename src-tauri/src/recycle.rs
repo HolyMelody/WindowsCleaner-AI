@@ -32,6 +32,12 @@ pub(crate) fn delete(path: &Path) -> io::Result<bool> {
     if crate::config::excluded(path) {
         return Ok(false);
     }
+    // 系统目录走直接删除：回收站对 C:\Windows、C:\ProgramData 下的文件接不住，
+    // 记进清单只会给撤销功能一个还原不了的假承诺。
+    if crate::config::is_system_cache(path) {
+        std::fs::remove_file(path)?;
+        return Ok(true);
+    }
     crate::manifest::record(path);
     if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
         return Ok(true);

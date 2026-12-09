@@ -34,6 +34,8 @@ export interface CleanOptionConfig {
   risky?: boolean;
   /** 重点项：整行宽卡片，标题更大 */
   featured?: boolean;
+  /** 系统目录，直接删除，不进回收站、不可撤销 */
+  permanent?: boolean;
 }
 
 export interface RestoreReport {

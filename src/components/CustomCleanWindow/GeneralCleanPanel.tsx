@@ -96,6 +96,21 @@ const useStyles = makeStyles({
     lineHeight: "20px",
     color: tokens.colorNeutralForeground2,
   },
+  titleRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: tokens.spacingHorizontalS,
+    flexWrap: "wrap",
+  },
+  tag: {
+    fontSize: "11px",
+    lineHeight: "16px",
+    padding: "0 6px",
+    borderRadius: tokens.borderRadiusSmall,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    color: tokens.colorNeutralForeground3,
+    backgroundColor: tokens.colorNeutralBackground3,
+  },
   risky: {
     color: tokens.colorPaletteYellowForeground2,
   },
@@ -261,9 +276,14 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
               onChange={(_, data) => toggleOption(option.id, Boolean(data.checked))}
             />
             <span className={styles.optionText}>
-              <Text className={`${option.featured ? styles.featuredTitle : styles.optionTitle} ${option.risky ? styles.risky : ""}`}>
-                {t(`customClean.options.${option.id}.title`)}
-              </Text>
+              <span className={styles.titleRow}>
+                <Text className={`${option.featured ? styles.featuredTitle : styles.optionTitle} ${option.risky ? styles.risky : ""}`}>
+                  {t(`customClean.options.${option.id}.title`)}
+                </Text>
+                {option.permanent && (
+                  <Text className={styles.tag}>{t("customClean.general.permanent")}</Text>
+                )}
+              </span>
               <Text className={option.featured ? styles.featuredDesc : styles.optionDesc}>
                 {t(`customClean.options.${option.id}.description`)}
               </Text>

@@ -481,7 +481,9 @@ mod tests {
         );
         let result = plan.run();
         assert_eq!(result.bytes_freed, 0);
-        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        // 被占用的文件现在按错误码归类，不再塞进通用 errors
+        assert_eq!(result.skipped_locked, 1, "{:?}", result.errors);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(path.exists());
     }
 

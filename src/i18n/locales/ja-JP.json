@@ -67,7 +67,8 @@
       "undo": "前回のクリーンを元に戻す",
       "undoEmpty": "元に戻せる記録がありません。",
       "undoNothing": "ごみ箱の {{count}} 件を確認しましたが、復元できる項目はありませんでした。",
-      "undoDone": "{{count}} 件（{{size}}）をごみ箱から復元しました。"
+      "undoDone": "{{count}} 件（{{size}}）をごみ箱から復元しました。",
+      "permanent": "復元不可"
     },
     "options": {
       "prefetch": {

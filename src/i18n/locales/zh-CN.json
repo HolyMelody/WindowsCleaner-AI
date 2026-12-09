@@ -67,7 +67,8 @@
       "undo": "撤销上次清理",
       "undoEmpty": "没有可撤销的记录：清单为空，或者程序还没执行过清理。",
       "undoNothing": "已在回收站里查过 {{count}} 条记录，没有找到能还原的条目。如果清理时关闭了回收站，文件无法找回。",
-      "undoDone": "已从回收站还原 {{count}} 项，共 {{size}}。"
+      "undoDone": "已从回收站还原 {{count}} 项，共 {{size}}。",
+      "permanent": "不进回收站"
     },
     "options": {
       "prefetch": {
