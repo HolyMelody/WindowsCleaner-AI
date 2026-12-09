@@ -188,7 +188,31 @@ fn run_auto_clean_if_needed(app: &tauri::AppHandle) {
         return;
     }
 
-    let result = run_clean_options(&settings.options);
+    // 危险项（还原点/休眠文件/回收站/系统升级残留）永远不进自动清理：
+    // 无人值守时没人能确认后果，一律跳过并记日志。
+    let safe_options: Vec<CleanOption> = settings
+        .options
+        .iter()
+        .copied()
+        .filter(|option| {
+            if option.is_dangerous() {
+                crate::logger::info(
+                    "auto_clean",
+                    &format!("自动清理 跳过危险项: {option:?}"),
+                    "",
+                );
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    if safe_options.is_empty() {
+        crate::logger::info("auto_clean", "自动清理 跳过：所选均为危险项", "");
+        return;
+    }
+
+    let result = run_clean_options(&safe_options);
 
     let mut updated = load_settings(app);
     updated.last_clean_time = today_string();

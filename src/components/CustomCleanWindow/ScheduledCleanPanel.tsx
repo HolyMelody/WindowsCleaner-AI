@@ -25,6 +25,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import type { CleanOptionId } from "../../types/clean";
+import { GENERAL_CLEAN_OPTIONS } from "../../constants/cleanOptions";
 import { loadSettings, saveSettings } from "../../constants/settings";
 
 // ---------------------------------------------------------------------------
@@ -217,6 +218,14 @@ export default function ScheduledCleanPanel({ selectedOptions }: Props) {
     setAutostartDialogOpen(false);
   }, []);
 
+  // 危险项（还原点、休眠文件、回收站、系统升级残留）永远不会被自动执行：
+  // 无人值守时没人确认后果，所以保存前直接剔除，界面上也说明这件事。
+  const dangerIds = GENERAL_CLEAN_OPTIONS
+    .filter((option) => option.danger)
+    .map((option) => option.id);
+  const autoOptions = selectedOptions.filter((id) => !dangerIds.includes(id));
+  const droppedCount = selectedOptions.length - autoOptions.length;
+
   // -------- Save --------
   const save = async () => {
     setSaving(true);
@@ -228,7 +237,7 @@ export default function ScheduledCleanPanel({ selectedOptions }: Props) {
           intervalDays,
           thresholdGb,
           lastCleanTime: "",
-          options: selectedOptions,
+          options: autoOptions,
         },
       });
       // Green toast
@@ -345,8 +354,8 @@ export default function ScheduledCleanPanel({ selectedOptions }: Props) {
               <Text className={styles.sectionTitle}>{t("autoClean.cleanList")}</Text>
               <Text className={styles.hint}>{t("autoClean.cleanListHint")}</Text>
               <div className={styles.optionList}>
-                {selectedOptions.length > 0 ? (
-                  selectedOptions.map((id) => (
+                {autoOptions.length > 0 ? (
+                  autoOptions.map((id) => (
                     <span key={id} className={styles.optionTag}>
                       {t(`customClean.options.${id}.title`)}
                     </span>
@@ -355,6 +364,9 @@ export default function ScheduledCleanPanel({ selectedOptions }: Props) {
                   <Text className={styles.hint}>{t("autoClean.noOptions")}</Text>
                 )}
               </div>
+              {droppedCount > 0 && (
+                <Text className={styles.hint}>{t("autoClean.dangerSkipped", { count: droppedCount })}</Text>
+              )}
             </div>
           </>
         )}

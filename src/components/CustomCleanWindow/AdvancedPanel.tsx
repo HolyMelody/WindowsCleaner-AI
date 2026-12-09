@@ -8,6 +8,7 @@ import {
   Spinner,
   Dropdown,
   Option,
+  Checkbox,
 } from "@fluentui/react-components";
 import {
   ShieldDismiss24Regular,
@@ -16,6 +17,9 @@ import {
   FolderOpen24Regular,
   ArrowSwap24Regular,
   ArrowUndo24Regular,
+  DataUsage24Regular,
+  Delete24Regular,
+  DocumentSearch24Regular,
 } from "@fluentui/react-icons";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -185,6 +189,31 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "4px",
   },
+  // Disk analysis
+  fileRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground1,
+    fontSize: "12px",
+  },
+  filePath: {
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: tokens.colorNeutralForeground2,
+  },
+  fileSize: {
+    fontWeight: 600,
+    color: tokens.colorNeutralForeground1,
+  },
+  emptyHint: {
+    fontSize: "13px",
+    color: tokens.colorNeutralForeground3,
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -205,6 +234,24 @@ interface AdvancedStatus {
 interface UpdateStatus {
   disabled: boolean;
   serviceDisabled: boolean;
+}
+
+interface LargeFileItem {
+  path: string;
+  size: number;
+}
+
+interface ResidueItem {
+  path: string;
+  name: string;
+  size: number;
+  idle_days: number;
+}
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+  return `${(bytes / 1024).toFixed(0)} KB`;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +298,61 @@ export default function AdvancedPanel() {
   const [folderNotification, setFolderNotification] = useState<{
     type: "success" | "error"; message: string;
   } | null>(null);
+
+  // ---- Disk analysis ----
+  const [largeFiles, setLargeFiles] = useState<LargeFileItem[]>([]);
+  const [residue, setResidue] = useState<ResidueItem[]>([]);
+  const [analysisBusy, setAnalysisBusy] = useState<"large" | "residue" | "delete" | null>(null);
+  const [residuePicked, setResiduePicked] = useState<Record<string, boolean>>({});
+  const [analysisMessage, setAnalysisMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [scannedLarge, setScannedLarge] = useState(false);
+  const [scannedResidue, setScannedResidue] = useState(false);
+
+  const scanLargeFiles = async () => {
+    setAnalysisBusy("large");
+    setAnalysisMessage(null);
+    try {
+      const items = await invoke<LargeFileItem[]>("scan_large_files", { minMb: 500, limit: 50 });
+      setLargeFiles(items);
+      setScannedLarge(true);
+    } catch (error) {
+      setAnalysisMessage({ type: "err", text: t("advanced.analysis.failed", { error: String(error) }) });
+    } finally {
+      setAnalysisBusy(null);
+    }
+  };
+
+  const scanResidue = async () => {
+    setAnalysisBusy("residue");
+    setAnalysisMessage(null);
+    try {
+      const items = await invoke<ResidueItem[]>("scan_uninstall_residue", { minMb: 100, days: 90 });
+      setResidue(items);
+      setResiduePicked({});
+      setScannedResidue(true);
+    } catch (error) {
+      setAnalysisMessage({ type: "err", text: t("advanced.analysis.failed", { error: String(error) }) });
+    } finally {
+      setAnalysisBusy(null);
+    }
+  };
+
+  const deleteResidue = async () => {
+    const paths = residue.filter((item) => residuePicked[item.path]).map((item) => item.path);
+    if (paths.length === 0) return;
+    setAnalysisBusy("delete");
+    setAnalysisMessage(null);
+    try {
+      const freed = await invoke<number>("delete_residue", { paths });
+      setAnalysisMessage({ type: "ok", text: t("advanced.analysis.deleted", { size: formatSize(freed) }) });
+      setResidue((prev) => prev.filter((item) => !residuePicked[item.path]));
+      setResiduePicked({});
+    } catch (error) {
+      setAnalysisMessage({ type: "err", text: t("advanced.analysis.failed", { error: String(error) }) });
+    } finally {
+      setAnalysisBusy(null);
+    }
+  };
 
   useEffect(() => {
     // Load folder list first (fast), then scan sizes (slow)
@@ -473,6 +575,14 @@ export default function AdvancedPanel() {
                 ? t("advanced.defender.turnOff")
                 : t("advanced.defender.turnOn")}
             />
+            <Button
+              appearance="outline"
+              icon={<ArrowUndo24Regular />}
+              disabled={loading || defenderBusy || defenderDisabled !== true}
+              onClick={() => toggleDefender(false)}
+            >
+              {t("advanced.restoreDefault")}
+            </Button>
           </div>
         </div>
 
@@ -520,6 +630,14 @@ export default function AdvancedPanel() {
                 ? t("advanced.update.turnOff")
                 : t("advanced.update.turnOn")}
             />
+            <Button
+              appearance="outline"
+              icon={<ArrowUndo24Regular />}
+              disabled={loading || updateBusy || (updateDisabled !== true && !updateServiceDisabled)}
+              onClick={() => toggleUpdate(false)}
+            >
+              {t("advanced.restoreDefault")}
+            </Button>
           </div>
         </div>
 
@@ -587,6 +705,13 @@ export default function AdvancedPanel() {
                 <div className={styles.row}>
                   <Button appearance="primary" onClick={applyPageFile}>
                     {t("advanced.virtualMemory.apply")}
+                  </Button>
+                  <Button
+                    appearance="outline"
+                    icon={<ArrowUndo24Regular />}
+                    onClick={resetPageFile}
+                  >
+                    {t("advanced.restoreDefault")}
                   </Button>
                 </div>
               </>
@@ -730,6 +855,96 @@ export default function AdvancedPanel() {
 
           {folderSizesLoading && (
             <Spinner size="tiny" label={t("advanced.folders.scanning")} />
+          )}
+        </div>
+
+        {/* ================================================================ */}
+        {/* Disk usage analysis                                              */}
+        {/* ================================================================ */}
+        <div className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <DataUsage24Regular className={styles.sectionIcon} />
+            <Text className={styles.sectionTitle}>{t("advanced.analysis.title")}</Text>
+          </div>
+          <Text className={styles.sectionDesc}>{t("advanced.analysis.desc")}</Text>
+
+          {analysisMessage && (
+            <div className={`${styles.folderToast} ${
+              analysisMessage.type === "ok" ? styles.folderToastSuccess : styles.folderToastError
+            }`}>
+              <Text style={{ fontSize: "13px", fontWeight: 600 }}>{analysisMessage.text}</Text>
+            </div>
+          )}
+
+          <div className={styles.row}>
+            <Button
+              appearance="secondary"
+              icon={<DocumentSearch24Regular />}
+              disabled={analysisBusy !== null}
+              onClick={scanLargeFiles}
+            >
+              {t("advanced.analysis.scanLarge")}
+            </Button>
+            <Button
+              appearance="secondary"
+              icon={<DocumentSearch24Regular />}
+              disabled={analysisBusy !== null}
+              onClick={scanResidue}
+            >
+              {t("advanced.analysis.scanResidue")}
+            </Button>
+            {analysisBusy && <Spinner size="tiny" label={t("advanced.analysis.scanning")} />}
+          </div>
+
+          {largeFiles.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+              {largeFiles.map((file) => (
+                <div key={file.path} className={styles.fileRow} title={file.path}>
+                  <Text className={styles.filePath}>{file.path}</Text>
+                  <Text className={styles.fileSize}>{formatSize(file.size)}</Text>
+                </div>
+              ))}
+            </div>
+          )}
+          {scannedLarge && largeFiles.length === 0 && (
+            <Text className={styles.emptyHint}>{t("advanced.analysis.largeEmpty")}</Text>
+          )}
+
+          {residue.length > 0 && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                {residue.map((item) => (
+                  <div key={item.path} className={styles.fileRow} title={item.path}>
+                    <Checkbox
+                      checked={Boolean(residuePicked[item.path])}
+                      onChange={(_, data) =>
+                        setResiduePicked((prev) => ({ ...prev, [item.path]: Boolean(data.checked) }))
+                      }
+                    />
+                    <Text className={styles.filePath}>{item.name}</Text>
+                    <Text style={{ fontSize: "11px", color: "var(--colorNeutralForeground3)" }}>
+                      {t("advanced.analysis.residueMeta", {
+                        size: formatSize(item.size),
+                        days: item.idle_days,
+                      })}
+                    </Text>
+                  </div>
+                ))}
+              </div>
+              <div className={styles.row}>
+                <Button
+                  appearance="primary"
+                  icon={<Delete24Regular />}
+                  disabled={analysisBusy !== null || !Object.values(residuePicked).some(Boolean)}
+                  onClick={deleteResidue}
+                >
+                  {t("advanced.analysis.deleteSelected")}
+                </Button>
+              </div>
+            </>
+          )}
+          {scannedResidue && residue.length === 0 && (
+            <Text className={styles.emptyHint}>{t("advanced.analysis.residueEmpty")}</Text>
           )}
         </div>
       </div>

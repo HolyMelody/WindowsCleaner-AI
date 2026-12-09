@@ -167,7 +167,17 @@
       "msp_files": {
         "title": "清理 .msp 文件",
         "description": "递归清理磁盘上的 Windows Installer patch 文件。"
-      }
+      },
+      "dev_caches": {
+        "title": "开发缓存清理",
+        "description": "清掉 npm、pnpm、Yarn、Bun、pip、uv、Cargo、Gradle、Go 的下载缓存与构建缓存。删掉只会让下次安装或编译重新下载，源码、lockfile、本地仓库和已装好的包一律不碰。装过开发环境的机器通常能腾出几个 GB。"
+      },
+      "system_leftovers": {
+        "title": "系统升级残留",
+        "description": "Windows.old、升级临时目录（$WINDOWS.~BT / ~WS）、内存转储 memory.dmp 与 Minidump。这些是重装或大版本升级后留下的旧文件，常有几 GB 到几十 GB，删掉不影响当前系统，但删了不可恢复，且需要管理员权限，所以默认不勾。"},
+      "ai_models": {
+        "title": "本地模型文件",
+        "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All 的模型权重。删掉不会丢任何对话记录，但下次要用得重新下载几个 GB，所以默认不勾，只在确实要腾空间时再清。"}
     }
   },
   "settings": {
@@ -217,6 +227,7 @@
     "cleanList": "清理项目",
     "cleanListHint": "以下为在常规清理中勾选的项目",
     "noOptions": "未选择任何清理项目，请先在常规清理中勾选",
+    "dangerSkipped": "已自动排除 {{count}} 个危险项：还原点、休眠文件、回收站、系统升级残留不会被自动清理。",
     "save": "保存设置",
     "saved": "设置已保存",
     "autostartDialog": {
@@ -323,6 +334,20 @@
       "targetDrive": "迁移到",
       "free": "可用",
       "noTargetDrive": "请先选择要迁移到哪个盘（当前没有可选的目标盘）"
+    },
+    "restoreDefault": "恢复默认",
+    "analysis": {
+      "title": "磁盘占用分析",
+      "desc": "只读扫描，不改动任何文件。大文件榜告诉你空间被谁吃了；卸载残留是 AppData 里很久没动、目录内已找不到可执行文件的候选，勾选删除后一律进回收站，可随时还原。",
+      "scanLarge": "扫描大文件",
+      "scanResidue": "扫描卸载残留",
+      "scanning": "扫描中，磁盘大的话需要几十秒…",
+      "largeEmpty": "没有找到超过 500 MB 的单个文件。",
+      "residueEmpty": "没有发现明显的卸载残留。",
+      "residueMeta": "{{size}} · {{days}} 天未改动",
+      "deleteSelected": "删除所选（进回收站）",
+      "deleted": "已释放 {{size}}，文件在回收站里可以还原。",
+      "failed": "操作失败：{{error}}"
     },
     "virtualMemory": {
       "title": "虚拟内存（页面文件）",

@@ -169,7 +169,18 @@
       "msp_files": {
         "title": "Recursive .msp Files",
         "description": "Recursively clean Windows Installer patch files on the disk."
-      }
+      },
+      "dev_caches": {
+        "title": "Developer Cache",
+        "description": "Clears download and build caches for npm, pnpm, Yarn, Bun, pip, uv, Cargo, Gradle and Go. Only the next install or build has to download again — source, lockfiles, local repositories and installed packages are never touched. Machines with a dev toolchain usually free several GB."
+      },
+      "system_leftovers": {
+        "title": "Upgrade Leftovers",
+        "description": "Windows.old, the upgrade staging folders ($WINDOWS.~BT / ~WS), memory.dmp and Minidump. These are leftovers from reinstalls or feature upgrades, often several GB. Removing them does not affect the running system, but it cannot be undone and requires administrator rights, so it is off by default."
+      },
+      "ai_models": {
+        "title": "Local Model Files",
+        "description": "Model weights for Ollama, Hugging Face, LM Studio, Jan and GPT4All. Deleting them never loses a conversation, but using a model again means downloading several GB, so it is off by default."}
     }
   },
   "settings": {
@@ -219,6 +230,7 @@
     "cleanList": "Clean items",
     "cleanListHint": "Items selected in General Clean",
     "noOptions": "No items selected. Go to General Clean to check items first.",
+    "dangerSkipped": "{{count}} dangerous item(s) excluded automatically: restore points, hibernation file, recycle bin and upgrade leftovers never run unattended.",
     "save": "Save Settings",
     "saved": "Settings saved",
     "autostartDialog": {
@@ -327,6 +339,20 @@
       "targetDrive": "Move to",
       "free": "free",
       "noTargetDrive": "Pick a target drive first (none available)"
+    },
+    "restoreDefault": "Restore default",
+    "analysis": {
+      "title": "Disk usage analysis",
+      "desc": "Read-only scan; nothing is modified. The large-file list shows what fills the disk. Uninstall residue lists AppData folders untouched for a long time that no longer contain any executable — anything you delete goes to the recycle bin and can be restored.",
+      "scanLarge": "Scan large files",
+      "scanResidue": "Scan uninstall residue",
+      "scanning": "Scanning — this takes a while on big disks…",
+      "largeEmpty": "No single file above 500 MB.",
+      "residueEmpty": "No obvious uninstall residue found.",
+      "residueMeta": "{{size}} · untouched {{days}} days",
+      "deleteSelected": "Delete selected (to recycle bin)",
+      "deleted": "Freed {{size}}; the files are in the recycle bin and can be restored.",
+      "failed": "Failed: {{error}}"
     },
     "virtualMemory": {
       "title": "Virtual Memory (Page File)",

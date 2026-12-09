@@ -21,8 +21,11 @@ export const GENERAL_CLEAN_OPTIONS: CleanOptionConfig[] = [
   { id: "wps_backups", defaultChecked: true },
   { id: "ai_tools", defaultChecked: true, featured: true },
   { id: "tencent_cache", defaultChecked: true, featured: true },
+  { id: "dev_caches", defaultChecked: true, featured: true },
   { id: "winapp2", defaultChecked: true },
   { id: "recycle_bin", defaultChecked: false, danger: true },
+  { id: "system_leftovers", defaultChecked: false, danger: true, permanent: true },
+  { id: "ai_models", defaultChecked: false, risky: true },
   { id: "msp_files", defaultChecked: false, risky: true },
 ];
 

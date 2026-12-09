@@ -167,6 +167,18 @@
       "msp_files": {
         "title": ".msp ファイルのクリーン",
         "description": "ディスク上の Windows Installer パッチファイルを再帰的にクリーンします。"
+      },
+      "dev_caches": {
+        "title": "開発キャッシュのクリーン",
+        "description": "npm、pnpm、Yarn、Bun、pip、uv、Cargo、Gradle、Go のダウンロード／ビルドキャッシュを削除します。次回のインストールやビルドで再取得されるだけで、ソース、lockfile、ローカルリポジトリ、インストール済みパッケージには触れません。"
+      },
+      "system_leftovers": {
+        "title": "アップグレード残骸",
+        "description": "Windows.old、アップグレード用の一時フォルダー（$WINDOWS.~BT / ~WS）、memory.dmp、Minidump。再インストールや大型アップデート後の残骸で数 GB になることがあります。現在のシステムには影響しませんが元に戻せず、管理者権限が必要なため既定ではオフです。"
+      },
+      "ai_models": {
+        "title": "ローカルモデルファイル",
+        "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All のモデルウェイト。削除しても会話履歴は失われませんが、再度使うには数 GB の再ダウンロードが必要なため既定ではオフです。"
       }
     }
   },
@@ -217,6 +229,7 @@
     "cleanList": "クリーン項目",
     "cleanListHint": "一般クリーンで選択した項目",
     "noOptions": "項目が選択されていません。一般クリーンで項目を選択してください。",
+    "dangerSkipped": "危険な項目 {{count}} 件を自動的に除外しました：復元ポイント、休止状態ファイル、ごみ箱、アップグレード残骸は自動実行されません。",
     "save": "設定を保存",
     "saved": "設定を保存しました",
     "autostartDialog": {
@@ -317,6 +330,20 @@
       "movedTo": "{{name}} を {{drive}}: ドライブに移動しました",
       "restoredTo": "{{name}} を {{drive}}: ドライブに戻しました",
       "noneOnC": "すべてのユーザーフォルダーは既に他のドライブにあります。"
+    },
+    "restoreDefault": "既定に戻す",
+    "analysis": {
+      "title": "ディスク使用状況の分析",
+      "desc": "読み取り専用のスキャンで、ファイルは一切変更しません。大きいファイル一覧は容量の内訳を示します。アンインストール残骸は、長期間触られておらず実行ファイルも含まない AppData フォルダーの候補で、削除してもごみ箱に入るため復元できます。",
+      "scanLarge": "大きいファイルをスキャン",
+      "scanResidue": "アンインストール残骸をスキャン",
+      "scanning": "スキャン中です。大きなディスクでは数十秒かかります…",
+      "largeEmpty": "500 MB を超える単一ファイルはありません。",
+      "residueEmpty": "明らかなアンインストール残骸は見つかりません。",
+      "residueMeta": "{{size}} · {{days}} 日間未変更",
+      "deleteSelected": "選択項目を削除（ごみ箱へ）",
+      "deleted": "{{size}} を解放しました。ごみ箱から復元できます。",
+      "failed": "失敗しました：{{error}}"
     },
     "virtualMemory": {
       "title": "仮想メモリ（ページファイル）",

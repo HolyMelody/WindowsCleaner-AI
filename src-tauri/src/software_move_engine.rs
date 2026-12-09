@@ -365,6 +365,57 @@ fn scan_common_install_roots(candidates: &mut HashMap<String, Candidate>) {
             add_candidate(candidates, path, None, None);
         }
     }
+
+    for root in green_roots() {
+        // 绿色软件根目录本身就可能是一个软件（如 D:\Tools\7-Zip 直接放 exe）
+        if directory_has_executable(&root, 1) && !protected_install_path(&root) {
+            add_candidate(candidates, root.clone(), None, None);
+        }
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir()) || is_link(&path);
+            if !is_directory || protected_install_path(&path) || is_link(&path) {
+                continue;
+            }
+            if directory_has_executable(&path, 2) {
+                add_candidate(candidates, path, None, None);
+            }
+        }
+    }
+}
+
+/// 免安装软件的常见落脚点：用户自选目录 + 各盘顶层形如 app / software / tools 的目录。
+/// 没有注册表记录的绿色软件只可能在这里被发现。
+fn green_roots() -> Vec<PathBuf> {
+    let mut roots = crate::config::extra_roots();
+    for letter in b'C'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", letter as char));
+        if !drive.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&drive) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "app" | "apps" | "application" | "applications" | "software" | "soft"
+                    | "green" | "portable" | "tools" | "tool" | "programs" | "mysoft"
+            ) {
+                roots.push(entry.path());
+            }
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
 }
 
 fn is_link(path: &Path) -> bool {

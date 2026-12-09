@@ -1,3 +1,6 @@
+> [!NOTE]
+> **这是自用增强版（不是上游原版）**：新增 AI 工具清理、微信/QQ 缓存、开发缓存、系统升级残留、绿色软件识别、回收站删除与一键撤销、危险项分级。
+> 功能与安全模型见 [AI-EDITION.md](AI-EDITION.md)。
 <div align=center>
 <img src="src-tauri/icons/logo.png" width="150" height="150">
 

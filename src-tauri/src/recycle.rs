@@ -46,6 +46,18 @@ pub(crate) fn delete(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Send a whole directory to the recycle bin (used by the residue cleaner).
+/// Falls back to recursive deletion when the shell refuses.
+pub(crate) fn delete_tree(path: &Path) -> io::Result<()> {
+    if crate::config::excluded(path) {
+        return Ok(());
+    }
+    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(path)
+}
+
 fn send_to_bin(path: &Path) -> io::Result<()> {
     let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
     if from.contains(&0) {

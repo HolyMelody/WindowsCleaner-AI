@@ -26,7 +26,10 @@ export type CleanOptionId =
   | "winapp2"
   | "msp_files"
   | "recycle_bin"
-  | "log_files_c";
+  | "log_files_c"
+  | "dev_caches"
+  | "system_leftovers"
+  | "ai_models";
 
 export interface CleanOptionConfig {
   id: CleanOptionId;

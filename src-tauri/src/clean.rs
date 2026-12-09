@@ -38,6 +38,22 @@ pub enum CleanOption {
     MspFiles,
     RecycleBin,
     LogFilesC,
+    DevCaches,
+    SystemLeftovers,
+    AiModels,
+}
+
+impl CleanOption {
+    /// 不可自动执行、需要人当场确认的项：自动清理一律跳过。
+    pub(crate) fn is_dangerous(self) -> bool {
+        matches!(
+            self,
+            CleanOption::RestorePoints
+                | CleanOption::Hibernation
+                | CleanOption::RecycleBin
+                | CleanOption::SystemLeftovers
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -145,8 +161,6 @@ const QUICK_CLEAN_OPTIONS: &[CleanOption] = &[
     CleanOption::SoftwareDistribution,
     CleanOption::BrowserCache,
     CleanOption::TempFilesC,
-    CleanOption::RestorePoints,
-    CleanOption::Hibernation,
     CleanOption::DeliveryOptimization,
     CleanOption::Thumbnails,
     CleanOption::Defender,
@@ -157,6 +171,7 @@ const QUICK_CLEAN_OPTIONS: &[CleanOption] = &[
     CleanOption::WpsBackups,
     CleanOption::AiTools,
     CleanOption::TencentCache,
+    CleanOption::DevCaches,
     CleanOption::Winapp2,
 ];
 
@@ -292,6 +307,9 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
             }
         }
         CleanOption::AiTools => crate::ai_tools::append_rules(plan),
+        CleanOption::DevCaches => crate::dev::append_rules(plan),
+        CleanOption::AiModels => crate::ai_models::append_rules(plan),
+        CleanOption::SystemLeftovers => crate::system_leftover::append_rules(plan),
         CleanOption::TencentCache => crate::tencent::append_rules(plan),
         CleanOption::RecycleBin => plan.add_folder(Path::new("C:\\$Recycle.Bin")),
         CleanOption::RestorePoints | CleanOption::Hibernation | CleanOption::Winapp2 => {}

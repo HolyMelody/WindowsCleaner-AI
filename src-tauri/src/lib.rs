@@ -1,13 +1,17 @@
 mod advanced;
+mod ai_models;
 mod ai_tools;
+mod analysis;
 mod auto_clean;
 mod clean;
 mod config;
+mod dev;
 mod file_cleanup;
 mod logger;
 mod manifest;
 mod paths;
 mod recycle;
+mod system_leftover;
 mod tencent;
 mod undo;
 #[path = "software_move_engine.rs"]
@@ -516,6 +520,9 @@ pub fn run() {
             clean::clean_selected,
             restore_last_clean,
             last_clean_entries,
+            analysis::scan_large_files,
+            analysis::scan_uninstall_residue,
+            analysis::delete_residue,
             winapp2::clean_winapp2,
             auto_clean::get_auto_clean_settings,
             auto_clean::save_auto_clean_settings,

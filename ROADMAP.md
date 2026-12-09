@@ -243,3 +243,27 @@
 - ~~S5 一键回滚~~ 已完成：`scripts/restore-clean.ps1`，按清单时间窗反查回收站 `$I` 记录还原
 - S6 SYSTEM 权限提权：未实现。SYSTEM 删除不进用户回收站，与「默认走回收站」冲突，待定方案为「系统缓存走管理员 + 报告仅提示」
 
+
+---
+
+## 十一、v0.4.0 落地情况（2026-12-10）
+
+| 编号 | 状态 | 说明 |
+| --- | --- | --- |
+| D1 Cargo registry | 已实现 | 只清 `registry\cache` 与 `index\.cache`，不动 `src` 解包目录与 lockfile |
+| D2 pnpm store | 已实现 | 直接清 `pnpm\store` / `pnpm-store` |
+| D3 Gradle | 已实现 | `caches` + `daemon` + `native`，保留 `wrapper` 与 `init.d` |
+| D4 pip | 已实现 | `%LOCALAPPDATA%\pip\Cache` 与 `~\.cache\pip` |
+| D5 npm | 已实现 | `npm-cache\_cacache`，另含 Yarn / Bun / node-gyp |
+| D6 Maven / NuGet | 未做 | 属本地仓库，删了要联网重下，价值低于风险 |
+| D7 Go | 已实现 | `go-build` + `pkg\mod\cache\download` |
+| D10 Ollama | 已实现 | 独立选项「本地模型文件」，默认不勾 |
+| D11 HuggingFace / LM Studio / Jan / GPT4All | 已实现 | 同上 |
+| Y1 Windows.old | 已实现 | 独立危险项「系统升级残留」，含 `$WINDOWS.~BT/~WS`、`$WinREAgent` |
+| Y4 内存转储 | 已实现 | `C:\Windows\*.dmp`、Minidump、LiveKernelReports |
+| E1 大文件榜 | 已实现 | 高级选项底部「磁盘占用分析」，500 MB 以上取前 50 |
+| E3 卸载残留 | 已实现 | AppData 一级目录，90 天未动、无可执行文件、>100 MB 的候选；删除进回收站 |
+| V1/V2 WSL vhdx | 未做 | `wsl --manage --set-sparse` 需管理员且易被 WSL 版本差异打断，留待单独验证 |
+| S6 SYSTEM 提权 | 未做 | 与「默认走回收站」冲突：SYSTEM 删除不进用户回收站，宁可不清也不给假的撤销承诺 |
+
+v0.4.0 同时补完上一轮遗留：高级选项三项各自带「恢复默认」；定时清理与一键清理在代码层拦截危险项；软件搬家新增绿色软件发现（本机 E:\app 下命中 57 个带 exe 的目录）。
