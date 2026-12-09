@@ -157,3 +157,17 @@ DaYe的朋友们的主页
 Copyright © 2021-2026.DaYe
 
 <p xmlns:cc="http://creativecommons.org/ns#" xmlns:dct="http://purl.org/dc/terms/"><a property="dct:title" rel="cc:attributionURL" href=#>WindowsCleaner</a> by <a rel="cc:attributionURL dct:creator" property="cc:attributionName" href="https://www.dyblog.online/">DaYe</a> is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/?ref=chooser-v1" target="_blank" rel="license noopener noreferrer" style="display:inline-block;">CC BY-NC-SA 4.0<img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/cc.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/by.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/nc.svg?ref=chooser-v1" alt=""><img style="height:22px!important;margin-left:3px;vertical-align:text-bottom;" src="https://mirrors.creativecommons.org/presskit/icons/sa.svg?ref=chooser-v1" alt=""></a></p>
+
+---
+
+## AI 工具清理与安全增强（本仓库新增）
+
+> 本仓库是 [WindowsCleaner](https://github.com/darkmatter2048/WindowsCleaner) 的派生版，遵循上游 CC BY-NC-SA 4.0：可修改、可分发，须署名原作者，禁止商用。
+
+- 「通用清理」新增 **AI 工具清理**（18 款客户端、97 条路径）与 **微信 / QQ 缓存**（自动识别移到其他盘的数据目录）。
+- 删除默认进回收站，可在 `%APPDATA%\wc.dyblog.online\config.json` 里关闭；支持路径黑名单与额外扫描根目录。
+- 每次清理把大小与路径记到 `%APPDATA%\wc.dyblog.online\last-clean.tsv`，便于事后核对。
+- 路径解析不写死：应用配置 → 注册表安装路径 → 全卷浅层探测 → 用户自定义根目录。
+- 只想跑脚本：`scripts/ai-cache-clean.ps1 -DryRun`。
+
+详见 [AI-TOOLS.md](AI-TOOLS.md) 与 [ROADMAP.md](ROADMAP.md)。
