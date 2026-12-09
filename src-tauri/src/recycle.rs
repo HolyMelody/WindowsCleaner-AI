@@ -70,3 +70,12 @@ fn send_to_bin(path: &Path) -> io::Result<()> {
         ))
     }
 }
+/// ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process holds it open.
+pub(crate) fn is_locked(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32) | Some(33))
+}
+
+/// ERROR_ACCESS_DENIED: needs higher privilege than the current process has.
+pub(crate) fn is_denied(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5))
+}

@@ -210,6 +210,8 @@ impl CleanupPlan {
                                 match crate::recycle::delete(&path) {
                                     Ok(true) => partial.add_freed(size),
                                     Ok(false) => {}
+                                    Err(error) if crate::recycle::is_locked(&error) => partial.add_locked(),
+                                    Err(error) if crate::recycle::is_denied(&error) => partial.add_denied(),
                                     Err(error) => partial.add_error(format!(
                                         "Skip {}: {}",
                                         path.display(),

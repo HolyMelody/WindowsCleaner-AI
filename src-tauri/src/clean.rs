@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 pub struct CleanResult {
     pub bytes_freed: u64,
     pub errors: Vec<String>,
+    /// 被其他进程占用而跳过的条目数
+    pub skipped_locked: u64,
+    /// 权限不足而跳过的条目数
+    pub skipped_denied: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +50,21 @@ impl CleanResult {
         CleanResult {
             bytes_freed: 0,
             errors: Vec::new(),
+            skipped_locked: 0,
+            skipped_denied: 0,
         }
     }
 
     pub(crate) fn add_freed(&mut self, bytes: u64) {
         self.bytes_freed += bytes;
+    }
+
+    pub(crate) fn add_locked(&mut self) {
+        self.skipped_locked += 1;
+    }
+
+    pub(crate) fn add_denied(&mut self) {
+        self.skipped_denied += 1;
     }
 
     pub(crate) fn add_error(&mut self, msg: String) {
@@ -60,6 +74,8 @@ impl CleanResult {
     pub(crate) fn merge(&mut self, other: CleanResult) {
         self.bytes_freed += other.bytes_freed;
         self.errors.extend(other.errors);
+        self.skipped_locked += other.skipped_locked;
+        self.skipped_denied += other.skipped_denied;
     }
 }
 
