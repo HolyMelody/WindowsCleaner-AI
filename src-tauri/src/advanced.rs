@@ -376,6 +376,79 @@ fn write_user_shell_folder(key_name: &str, new_path: &str) -> Result<(), String>
     Ok(())
 }
 
+/// 用户文件夹迁移记录：%APPDATA%\wc.dyblog.online\folder-moves.json
+/// 记录「迁前原路径」，程序重启后仍能撤回。
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderMoveRecord {
+    pub key: String,
+    pub display_name: String,
+    pub original_path: String,
+    pub current_path: String,
+}
+
+fn folder_moves_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|base| {
+        std::path::PathBuf::from(base)
+            .join("wc.dyblog.online")
+            .join("folder-moves.json")
+    })
+}
+
+fn read_folder_moves() -> Vec<FolderMoveRecord> {
+    let Some(path) = folder_moves_file() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn write_folder_moves(records: &[FolderMoveRecord]) {
+    let Some(path) = folder_moves_file() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(records) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+fn save_folder_move(key: &str, original: &str, current: &str) {
+    let mut records = read_folder_moves();
+    let display_name = KNOWN_FOLDERS
+        .iter()
+        .find(|(folder_key, _)| *folder_key == key)
+        .map(|(_, name)| name.to_string())
+        .unwrap_or_else(|| key.to_string());
+    records.retain(|record| record.key != key);
+    records.push(FolderMoveRecord {
+        key: key.to_string(),
+        display_name,
+        original_path: original.to_string(),
+        current_path: current.to_string(),
+    });
+    write_folder_moves(&records);
+}
+
+fn clear_folder_move(key: &str) {
+    let mut records = read_folder_moves();
+    records.retain(|record| record.key != key);
+    write_folder_moves(&records);
+}
+
+fn folder_move_record(key: &str) -> Option<FolderMoveRecord> {
+    read_folder_moves().into_iter().find(|record| record.key == key)
+}
+
+#[tauri::command]
+pub fn list_folder_moves() -> Vec<FolderMoveRecord> {
+    read_folder_moves()
+}
+
 fn dir_size_fast(path: &std::path::Path) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = std::fs::read_dir(path) {
@@ -462,13 +535,24 @@ pub async fn move_user_folder(
         if !src.exists() {
             return Err(format!("Source folder not found: {}", src_str));
         }
+        let drive_letter = target_drive
+            .trim()
+            .trim_end_matches(':')
+            .to_uppercase();
+        if drive_letter.len() != 1 || !drive_letter.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err(format!("目标磁盘无效: {}", target_drive));
+        }
+        let dst_root = std::path::PathBuf::from(format!("{}:\\", drive_letter));
+        if !dst_root.exists() {
+            return Err(format!("{} 盘不存在或未就绪", drive_letter));
+        }
 
         let folder_name = src
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&folder_key);
         let dst_str = format!("{}:\\Users\\{}\\{}",
-            target_drive,
+            drive_letter,
             std::env::var("USERNAME").unwrap_or_default(),
             folder_name,
         );
@@ -501,6 +585,8 @@ pub async fn move_user_folder(
         // Step 2: Update registry — after this, Windows uses the new path
         crate::logger::info("folders", &format!("迁移文件夹 {}: {} → {}", folder_key, src_str, dst_str), "");
         write_user_shell_folder(&folder_key, &dst_str)?;
+        // 记下原路径，重开程序也能撤回
+        save_folder_move(&folder_key, &src_str, &dst_str);
 
         // Step 3: Delete source to actually free up space on C:
         if let Err(e) = std::fs::remove_dir_all(src) {
@@ -539,6 +625,14 @@ pub async fn undo_user_folder(
     original_path: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        // 界面没传原路径时，用迁移记录里存的那份，避免重启后撤不回去
+        let original_path = if original_path.trim().is_empty() {
+            folder_move_record(&folder_key)
+                .map(|record| record.original_path)
+                .ok_or_else(|| "没有找到该文件夹的迁移记录，无法确定原始位置".to_string())?
+        } else {
+            original_path
+        };
         let current_path = read_user_shell_folder(&folder_key)?;
         let src = std::path::Path::new(&current_path);
         let dst = std::path::Path::new(&original_path);
@@ -549,6 +643,7 @@ pub async fn undo_user_folder(
         if !src.exists() {
             // Registry points somewhere but folder doesn't exist — just restore registry
             write_user_shell_folder(&folder_key, &original_path)?;
+            clear_folder_move(&folder_key);
             return Ok(());
         }
 
@@ -565,6 +660,7 @@ pub async fn undo_user_folder(
         // Update registry to original path
         crate::logger::info("folders", &format!("还原文件夹 {}: {} → {}", folder_key, current_path, original_path), "");
         write_user_shell_folder(&folder_key, &original_path)?;
+        clear_folder_move(&folder_key);
 
         // Remove the moved copy
         let _ = std::fs::remove_dir_all(src);
@@ -622,7 +718,19 @@ fn copy_dir_with_progress(
                     }));
                 }
                 Err(_) => {
-                    skipped.push(sp.display().to_string());
+                    // 桌面这类目录常年被 Explorer 占着，重试几次往往就过了
+                    let mut ok = false;
+                    for _ in 0..3 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        if std::fs::copy(&sp, &dp).is_ok() {
+                            *copied += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                            ok = true;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        skipped.push(sp.display().to_string());
+                    }
                 }
             }
         }

@@ -70,7 +70,12 @@
       "undoEmpty": "Nothing to undo: the manifest is empty or no cleanup has run yet.",
       "undoNothing": "Checked {{count}} recycle bin records, nothing could be restored. Items deleted with the recycle bin turned off are gone.",
       "undoDone": "Restored {{count}} items ({{size}}) from the recycle bin.",
-      "permanent": "No undo"
+      "permanent": "No undo",
+      "danger": "Risky",
+      "dangerTitle": "These cannot be undone",
+      "dangerBody": "The selected items are not recoverable: they skip the recycle bin. Continue?",
+      "dangerCancel": "Cancel and uncheck",
+      "dangerConfirm": "Continue anyway"
     },
     "options": {
       "prefetch": {
@@ -106,12 +111,12 @@
         "description": "Recursively clean .log files on C:. "
       },
       "restore_points": {
-        "title": "Restore Points",
-        "description": "Delete restore points on drive C:."
+        "title": "Restore points (risky)",
+        "description": "Deletes all restore points and shadow copies. Cannot roll the system back afterwards. Off by default."
       },
       "hibernation": {
-        "title": "Hibernation File",
-        "description": "Turn off hibernation and release hiberfil.sys."
+        "title": "Hibernation file (risky)",
+        "description": "Deletes hiberfil.sys and turns off hibernation/fast startup. Frees GBs but needs a command to re-enable. Off by default."
       },
       "delivery_optimization": {
         "title": "Delivery Optimization",
@@ -158,8 +163,8 @@
         "description": "Clean WeChat mini-program runtime, QQ embedded browser cache and Tencent Meeting cache, including data folders moved to another drive. Chats and received files are kept."
       },
       "recycle_bin": {
-        "title": "Recycle Bin",
-        "description": "Empty all files in the C: drive Recycle Bin."
+        "title": "Empty recycle bin (risky)",
+        "description": "Deletes everything in the recycle bin, including files you deleted yourself. Cannot be undone. Off by default."
       },
       "msp_files": {
         "title": "Recursive .msp Files",
@@ -279,7 +284,10 @@
       "firefox": "Firefox",
       "steam": "Steam",
       "vscode": "VS Code"
-    }
+    },
+    "recordsSection": "Move records (undo from here)",
+    "recordsHint": "Read straight from the MovedApps manifests on each drive, so you can undo even when the app is no longer listed above.",
+    "recordTargetMissing": "Target copy is gone, cannot undo"
   },
   "advanced": {
     "title": "Advanced Options",
@@ -315,7 +323,10 @@
       "calculating": "Calculating...",
       "movedTo": "{{name}} moved to {{drive}}:",
       "restoredTo": "{{name}} restored to {{drive}}:",
-      "noneOnC": "All user folders are already on other drives."
+      "noneOnC": "All user folders are already on other drives.",
+      "targetDrive": "Move to",
+      "free": "free",
+      "noTargetDrive": "Pick a target drive first (none available)"
     },
     "virtualMemory": {
       "title": "Virtual Memory (Page File)",

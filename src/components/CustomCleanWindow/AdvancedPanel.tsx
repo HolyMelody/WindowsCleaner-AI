@@ -6,6 +6,8 @@ import {
   Button,
   Text,
   Spinner,
+  Dropdown,
+  Option,
 } from "@fluentui/react-components";
 import {
   ShieldDismiss24Regular,
@@ -240,6 +242,8 @@ export default function AdvancedPanel() {
     onCDrive: boolean;
   }
   const [userFolders, setUserFolders] = useState<UserFolder[]>([]);
+  const [folderDrives, setFolderDrives] = useState<{ letter: string; freeBytes: number }[]>([]);
+  const [folderTargetDrive, setFolderTargetDrive] = useState<string>("");
   const [folderSizesLoading, setFolderSizesLoading] = useState(false);
   const [folderMoving, setFolderMoving] = useState<string | null>(null);
   const [folderProgress, setFolderProgress] = useState(0);
@@ -257,6 +261,15 @@ export default function AdvancedPanel() {
     invoke<UserFolder[]>("scan_user_folder_sizes")
       .then((f) => { setUserFolders(f); setFolderSizesLoading(false); })
       .catch(() => setFolderSizesLoading(false));
+    invoke<{ letter: string; freeBytes: number }[]>("get_available_drives")
+      .then((drives) => {
+        setFolderDrives(drives);
+        if (drives.length > 0) {
+          const best = drives.reduce((a, b) => (a.freeBytes > b.freeBytes ? a : b));
+          setFolderTargetDrive(best.letter);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Listen for folder move progress
@@ -349,6 +362,11 @@ export default function AdvancedPanel() {
 
   // ---- User Folder Move ----
   const moveFolder = async (folder: UserFolder) => {
+    if (!folderTargetDrive) {
+      setFolderNotification({ type: "error", message: t("advanced.folders.noTargetDrive") });
+      setTimeout(() => setFolderNotification(null), 6000);
+      return;
+    }
     setFolderMoving(folder.key);
     setFolderProgress(0);
     setFolderNotification(null);
@@ -357,13 +375,13 @@ export default function AdvancedPanel() {
     try {
       await invoke("move_user_folder", {
         folderKey: folder.key,
-        targetDrive: "D",
+        targetDrive: folderTargetDrive,
       });
       setFolderNotification({
         type: "success",
         message: t("advanced.folders.movedTo", {
           name: folder.displayName,
-          drive: "D",
+          drive: folderTargetDrive,
         }),
       });
       setTimeout(() => setFolderNotification(null), 4000);
@@ -375,10 +393,9 @@ export default function AdvancedPanel() {
   };
 
   const undoFolder = async (folder: UserFolder) => {
-    // Prefer stored original path; fall back to default C: location
-    const originalPath =
-      folderOriginalPaths[folder.key] ||
-      folder.currentPath.replace(/^[A-Z]:/, "C:");
+    // 优先用本次会话记住的原路径；没有就交给后端读迁移记录，
+    // 这样关掉程序再打开也还能撤回。
+    const originalPath = folderOriginalPaths[folder.key] || "";
     setFolderMoving(folder.key);
     setFolderProgress(0);
     setFolderNotification(null);
@@ -607,6 +624,24 @@ export default function AdvancedPanel() {
           )}
 
           {/* Movable folders (on C:) */}
+          {folderDrives.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
+              <Text style={{ fontSize: "13px" }}>{t("advanced.folders.targetDrive")}</Text>
+              <Dropdown
+                value={folderTargetDrive ? `${folderTargetDrive}:` : ""}
+                selectedOptions={folderTargetDrive ? [folderTargetDrive] : []}
+                onOptionSelect={(_, data) => setFolderTargetDrive(data.optionValue ?? "")}
+                style={{ minWidth: "200px" }}
+              >
+                {folderDrives.map((drive) => (
+                  <Option key={drive.letter} value={drive.letter}>
+                    {`${drive.letter}: (${(drive.freeBytes / (1024 * 1024 * 1024)).toFixed(0)} GB ${t("advanced.folders.free")})`}
+                  </Option>
+                ))}
+              </Dropdown>
+            </div>
+          )}
+
           {userFolders.filter((f) => f.onCDrive).map((f) => {
             const isMoving = folderMoving === f.key;
             const sizeStr = f.sizeBytes >= 1024 * 1024 * 1024

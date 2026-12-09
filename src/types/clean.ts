@@ -36,6 +36,8 @@ export interface CleanOptionConfig {
   featured?: boolean;
   /** 系统目录，直接删除，不进回收站、不可撤销 */
   permanent?: boolean;
+  /** 危险项：红色标记，默认不勾，执行前需二次确认 */
+  danger?: boolean;
 }
 
 export interface RestoreReport {

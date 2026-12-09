@@ -39,6 +39,20 @@ pub struct DriveInfo {
     pub total_bytes: u64,
 }
 
+/// 迁移清单里的一条记录，用于「不论软件是否还在列表里都能撤回」
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRecord {
+    pub key: String,
+    pub display_name: String,
+    pub source_path: String,
+    pub target_path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub source_is_link: bool,
+    pub target_exists: bool,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveResult {
@@ -339,7 +353,10 @@ fn scan_common_install_roots(candidates: &mut HashMap<String, Candidate>) {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            // 搬移过的目录会变成目录联接，file_type() 报的是 symlink 而不是 dir，
+            // 以前这里直接 continue，于是搬走的软件从列表里消失、也就无法撤回。
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir()) || is_link(&path);
+            if !is_directory
                 || protected_install_path(&path)
                 || !directory_has_executable(&path, 2)
             {
@@ -806,6 +823,40 @@ pub async fn scan_software() -> Result<Vec<SoftwareInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || Ok(load_all_candidates()))
         .await
         .unwrap_or_else(|_| Err("软件扫描任务失败".into()))
+}
+
+/// 直接读各盘 MovedApps 下的迁移清单。
+/// 这一份列表不依赖软件识别，所以搬走的软件即使没被重新扫到，也仍能在这里撤回。
+#[tauri::command]
+pub async fn list_move_records() -> Result<Vec<MoveRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut records: Vec<MoveRecord> = manifests_for_installed_drives()
+            .into_values()
+            .map(|manifest| {
+                let source = PathBuf::from(&manifest.source_path);
+                let target = PathBuf::from(&manifest.target_path);
+                let (size_bytes, file_count) = if target.is_dir() {
+                    directory_size_and_count(&target)
+                } else {
+                    (0, 0)
+                };
+                MoveRecord {
+                    key: manifest.key,
+                    display_name: manifest.display_name,
+                    source_path: manifest.source_path,
+                    target_path: manifest.target_path,
+                    size_bytes,
+                    file_count,
+                    source_is_link: is_link(&source),
+                    target_exists: target.is_dir(),
+                }
+            })
+            .collect();
+        records.sort_by(|left, right| right.size_bytes.cmp(&left.size_bytes));
+        Ok(records)
+    })
+    .await
+    .unwrap_or_else(|_| Err("读取迁移清单失败".into()))
 }
 
 #[tauri::command]

@@ -342,6 +342,18 @@ interface MoveResult {
   recoveryRequired: boolean;
 }
 
+/** 迁移清单里的一条记录：不依赖软件识别，可直接撤回 */
+interface MoveRecord {
+  key: string;
+  displayName: string;
+  sourcePath: string;
+  targetPath: string;
+  sizeBytes: number;
+  fileCount: number;
+  sourceIsLink: boolean;
+  targetExists: boolean;
+}
+
 type MoveState =
   | { phase: "idle" }
   | { phase: "confirming"; app: SoftwareInfo; checking: boolean; runningProcs: ProcessInfo[] }
@@ -373,6 +385,7 @@ export default function SoftwareMovePanel() {
   const [scanning, setScanning] = useState(true);
   const [apps, setApps] = useState<SoftwareInfo[]>([]);
   const [drives, setDrives] = useState<DriveInfo[]>([]);
+  const [records, setRecords] = useState<MoveRecord[]>([]);
   const [targetDrive, setTargetDrive] = useState("");
   const [moveState, setMoveState] = useState<MoveState>({ phase: "idle" });
   const [notification, setNotification] = useState<{
@@ -388,6 +401,8 @@ export default function SoftwareMovePanel() {
   const refresh = useCallback(async () => {
     const software = await invoke<SoftwareInfo[]>("scan_software").catch(() => [] as SoftwareInfo[]);
     setApps(software.filter((item) => item.exists));
+    const moveRecords = await invoke<MoveRecord[]>("list_move_records").catch(() => [] as MoveRecord[]);
+    setRecords(moveRecords);
   }, []);
 
   // -------------------- Initial scan --------------------
@@ -395,14 +410,16 @@ export default function SoftwareMovePanel() {
     let mounted = true;
 
     const run = async () => {
-      const [software, driveList] = await Promise.all([
+      const [software, driveList, moveRecords] = await Promise.all([
         invoke<SoftwareInfo[]>("scan_software").catch(() => [] as SoftwareInfo[]),
         invoke<DriveInfo[]>("get_available_drives").catch(() => [] as DriveInfo[]),
+        invoke<MoveRecord[]>("list_move_records").catch(() => [] as MoveRecord[]),
       ]);
       if (!mounted) return;
       // Only show apps that exist and are not already moved (we'll show those separately)
       const present = software.filter((s) => s.exists);
       setApps(present);
+      setRecords(moveRecords);
       setDrives(driveList);
       if (driveList.length > 0) {
         // Default to the drive with most free space
@@ -510,6 +527,27 @@ export default function SoftwareMovePanel() {
       setNotification({
         type: "success",
         message: t("softwareMove.undoSuccess", { name: appName(app) }),
+      });
+      setTimeout(() => setNotification(null), 4000);
+    } catch (e) {
+      setNotification({ type: "error", message: String(e) });
+      setTimeout(() => setNotification(null), 8000);
+    }
+    setMoveState({ phase: "idle" });
+  };
+
+  const undoRecord = async (record: MoveRecord) => {
+    setMoveState({ phase: "undoing", key: record.key, percent: 0 });
+    setNotification(null);
+    try {
+      await invoke("undo_software_move", {
+        key: record.key,
+        sourcePath: record.sourcePath,
+      });
+      await refresh();
+      setNotification({
+        type: "success",
+        message: t("softwareMove.undoSuccess", { name: record.displayName }),
       });
       setTimeout(() => setNotification(null), 4000);
     } catch (e) {
@@ -707,6 +745,58 @@ export default function SoftwareMovePanel() {
                           icon={<ArrowUndo24Regular />}
                           disabled={moveState.phase !== "idle"}
                           onClick={() => startUndo(app)}
+                        >
+                          {t("softwareMove.undo")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Move records — works even when the app is no longer detected above */}
+        {!scanning && records.length > 0 && (
+          <>
+            <Text style={{ fontWeight: 600, fontSize: "14px", marginTop: "12px" }}>
+              {t("softwareMove.recordsSection")}
+            </Text>
+            <Text className={styles.desc} style={{ fontSize: "12px", marginBottom: "4px" }}>
+              {t("softwareMove.recordsHint")}
+            </Text>
+            <div className={styles.table}>
+              {records.map((record) => {
+                const isUndoing =
+                  moveState.phase === "undoing" && moveState.key === record.key;
+                return (
+                  <div key={`${record.key}:${record.sourcePath}`} className={`${styles.appRow} ${styles.movedRow}`}>
+                    <div className={styles.appInfo}>
+                      <Text className={styles.appName}>{record.displayName}</Text>
+                      <Text className={styles.appPath}>
+                        {record.sourcePath} → {record.targetPath}
+                      </Text>
+                      {!record.targetExists && (
+                        <Text className={styles.fileCount}>
+                          {t("softwareMove.recordTargetMissing")}
+                        </Text>
+                      )}
+                    </div>
+                    <Text className={styles.sizeText}>{formatBytes(record.sizeBytes)}</Text>
+                    <div>
+                      {isUndoing ? (
+                        <div className={styles.progressCell}>
+                          <ProgressBar value={moveState.percent / 100} />
+                          <Text style={{ fontSize: "11px" }}>{moveState.percent}%</Text>
+                        </div>
+                      ) : (
+                        <Button
+                          size="small"
+                          appearance="outline"
+                          icon={<ArrowUndo24Regular />}
+                          disabled={moveState.phase !== "idle" || !record.targetExists}
+                          onClick={() => undoRecord(record)}
                         >
                           {t("softwareMove.undo")}
                         </Button>

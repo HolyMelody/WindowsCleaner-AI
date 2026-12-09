@@ -68,7 +68,12 @@
       "undoEmpty": "没有可撤销的记录：清单为空，或者程序还没执行过清理。",
       "undoNothing": "已在回收站里查过 {{count}} 条记录，没有找到能还原的条目。如果清理时关闭了回收站，文件无法找回。",
       "undoDone": "已从回收站还原 {{count}} 项，共 {{size}}。",
-      "permanent": "不进回收站"
+      "permanent": "不进回收站",
+      "danger": "危险",
+      "dangerTitle": "这几项删掉就找不回来了",
+      "dangerBody": "你勾选的项目属于不可恢复类型：不进回收站，删除后无法还原。确认要继续吗？",
+      "dangerCancel": "取消，我去取消勾选",
+      "dangerConfirm": "我知道风险，继续清理"
     },
     "options": {
       "prefetch": {
@@ -104,12 +109,12 @@
         "description": "递归清理 C 盘上的 .log 文件。"
       },
       "restore_points": {
-        "title": "系统还原点",
-        "description": "删除 C 盘系统还原点。"
+        "title": "系统还原点（危险）",
+        "description": "删除所有系统还原点和卷影副本。删掉后无法用系统还原回滚到之前的状态，中毒或驱动装坏时就没退路了。默认不勾。"
       },
       "hibernation": {
-        "title": "休眠文件",
-        "description": "关闭系统休眠并释放 hiberfil.sys。"
+        "title": "休眠文件（危险）",
+        "description": "删除 hiberfil.sys，同时会关闭系统的休眠和快速启动功能。可释放数 GB，但之后要重新开启需要命令行操作。默认不勾。"
       },
       "delivery_optimization": {
         "title": "分发优化缓存",
@@ -156,8 +161,8 @@
         "description": "清理微信小程序运行时、QQ 内置浏览器缓存、腾讯会议缓存，自动识别装在非默认盘的数据目录；聊天记录与收到的文件不动。"
       },
       "recycle_bin": {
-        "title": "回收站",
-        "description": "清空 C 盘回收站中的所有文件。"
+        "title": "清空回收站（危险）",
+        "description": "删除回收站里的所有文件，包括你自己手动删的东西，以及本工具清理进去的文件，删完无法还原。默认不勾。"
       },
       "msp_files": {
         "title": "清理 .msp 文件",
@@ -275,7 +280,10 @@
       "firefox": "Firefox",
       "steam": "Steam",
       "vscode": "VS Code"
-    }
+    },
+    "recordsSection": "迁移记录（可直接撤回）",
+    "recordsHint": "这里直接读各盘 MovedApps 下的迁移清单。即使软件因为改名、被删启动项等原因不在上面的列表里，也能从这里撤回。",
+    "recordTargetMissing": "目标副本不在了，无法撤回"
   },
   "advanced": {
     "title": "高级选项",
@@ -311,7 +319,10 @@
       "calculating": "正在计算...",
       "movedTo": "{{name}} 已迁移到 {{drive}}: 盘",
       "restoredTo": "{{name}} 已还原到 {{drive}}: 盘",
-      "noneOnC": "所有文件夹已在其他驱动器，无需迁移。"
+      "noneOnC": "所有文件夹已在其他驱动器，无需迁移。",
+      "targetDrive": "迁移到",
+      "free": "可用",
+      "noTargetDrive": "请先选择要迁移到哪个盘（当前没有可选的目标盘）"
     },
     "virtualMemory": {
       "title": "虚拟内存（页面文件）",

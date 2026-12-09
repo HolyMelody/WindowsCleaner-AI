@@ -114,6 +114,21 @@ const useStyles = makeStyles({
   risky: {
     color: tokens.colorPaletteYellowForeground2,
   },
+  dangerOption: {
+    border: `1px solid ${tokens.colorPaletteRedBorder2}`,
+    backgroundColor: tokens.colorPaletteRedBackground1,
+  },
+  dangerTitle: {
+    color: tokens.colorPaletteRedForeground1,
+  },
+  dangerTag: {
+    fontSize: "11px",
+    lineHeight: "16px",
+    padding: "0 6px",
+    borderRadius: tokens.borderRadiusSmall,
+    color: tokens.colorNeutralForegroundOnBrand,
+    backgroundColor: tokens.colorPaletteRedBackground3,
+  },
   footer: {
     display: "flex",
     alignItems: "center",
@@ -174,6 +189,7 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
   const styles = useStyles();
   const { t } = useTranslation();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [dangerPending, setDangerPending] = useState<CleanOptionId[] | null>(null);
   const [supportError, setSupportError] = useState<string | null>(null);
   const [dialogResult, setDialogResult] = useState<{ ok: boolean; message: string }>({
     ok: true,
@@ -192,6 +208,18 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
   };
 
   const runClean = async () => {
+    if (cleaning || selectedOptions.length === 0) return;
+    const dangers = GENERAL_CLEAN_OPTIONS.filter(
+      (option) => option.danger && selectedOptions.includes(option.id),
+    );
+    if (dangers.length > 0) {
+      setDangerPending(dangers.map((option) => option.id));
+      return;
+    }
+    await doClean();
+  };
+
+  const doClean = async () => {
     if (cleaning || selectedOptions.length === 0) return;
 
     onCleaningChange(true);
@@ -267,7 +295,7 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       <div className={styles.list}>
         {[...GENERAL_CLEAN_OPTIONS].sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured))).map((option) => (
           <label
-            className={`${styles.option} ${option.featured ? styles.featuredOption : ""}`}
+            className={`${styles.option} ${option.featured ? styles.featuredOption : ""} ${option.danger ? styles.dangerOption : ""}`}
             key={option.id}
           >
             <Checkbox
@@ -277,9 +305,12 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
             />
             <span className={styles.optionText}>
               <span className={styles.titleRow}>
-                <Text className={`${option.featured ? styles.featuredTitle : styles.optionTitle} ${option.risky ? styles.risky : ""}`}>
+                <Text className={`${option.featured ? styles.featuredTitle : styles.optionTitle} ${option.danger ? styles.dangerTitle : option.risky ? styles.risky : ""}`}>
                   {t(`customClean.options.${option.id}.title`)}
                 </Text>
+                {option.danger && (
+                  <Text className={styles.dangerTag}>{t("customClean.general.danger")}</Text>
+                )}
                 {option.permanent && (
                   <Text className={styles.tag}>{t("customClean.general.permanent")}</Text>
                 )}
@@ -309,6 +340,39 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
           </Button>
         </div>
       </footer>
+
+      <Dialog open={dangerPending !== null} onOpenChange={(_, data) => { if (!data.open) setDangerPending(null); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("customClean.general.dangerTitle")}</DialogTitle>
+            <DialogContent>
+              <Text block>{t("customClean.general.dangerBody")}</Text>
+              <ul style={{ margin: "8px 0 0", paddingLeft: "20px" }}>
+                {(dangerPending ?? []).map((id) => (
+                  <li key={id}>
+                    <Text weight="semibold">{t(`customClean.options.${id}.title`)}</Text>
+                    <Text> — {t(`customClean.options.${id}.description`)}</Text>
+                  </li>
+                ))}
+              </ul>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDangerPending(null)}>
+                {t("customClean.general.dangerCancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => {
+                  setDangerPending(null);
+                  void doClean();
+                }}
+              >
+                {t("customClean.general.dangerConfirm")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
       <Dialog open={dialogOpen} onOpenChange={(_, data) => setDialogOpen(data.open)}>
         <DialogSurface>

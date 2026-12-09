@@ -9,8 +9,8 @@ export const GENERAL_CLEAN_OPTIONS: CleanOptionConfig[] = [
   { id: "browser_cache", defaultChecked: true },
   { id: "temp_files_c", defaultChecked: true },
   { id: "log_files_c", defaultChecked: false },
-  { id: "restore_points", defaultChecked: true, risky: true },
-  { id: "hibernation", defaultChecked: true, risky: true },
+  { id: "restore_points", defaultChecked: false, danger: true },
+  { id: "hibernation", defaultChecked: false, danger: true },
   { id: "delivery_optimization", defaultChecked: true, permanent: true },
   { id: "thumbnails", defaultChecked: true },
   { id: "defender", defaultChecked: true, permanent: true },
@@ -22,11 +22,12 @@ export const GENERAL_CLEAN_OPTIONS: CleanOptionConfig[] = [
   { id: "ai_tools", defaultChecked: true, featured: true },
   { id: "tencent_cache", defaultChecked: true, featured: true },
   { id: "winapp2", defaultChecked: true },
-  { id: "recycle_bin", defaultChecked: false },
+  { id: "recycle_bin", defaultChecked: false, danger: true },
   { id: "msp_files", defaultChecked: false, risky: true },
 ];
 
 export const DEFAULT_GENERAL_CLEAN_OPTION_IDS = GENERAL_CLEAN_OPTIONS
   .filter((option) => option.defaultChecked)
   .map((option) => option.id);
+
 

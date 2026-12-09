@@ -68,7 +68,12 @@
       "undoEmpty": "元に戻せる記録がありません。",
       "undoNothing": "ごみ箱の {{count}} 件を確認しましたが、復元できる項目はありませんでした。",
       "undoDone": "{{count}} 件（{{size}}）をごみ箱から復元しました。",
-      "permanent": "復元不可"
+      "permanent": "復元不可",
+      "danger": "危険",
+      "dangerTitle": "元に戻せない項目です",
+      "dangerBody": "選択した項目は復元できません（ごみ箱に入りません）。続行しますか？",
+      "dangerCancel": "キャンセル",
+      "dangerConfirm": "理解して続行"
     },
     "options": {
       "prefetch": {
