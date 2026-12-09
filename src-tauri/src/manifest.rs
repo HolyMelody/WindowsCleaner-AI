@@ -28,5 +28,7 @@ pub(crate) fn record(path: &Path) {
     if let Some(file) = guard.as_mut() {
         let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let _ = writeln!(file, "{}\t{}", size, path.display());
+        // 立刻落盘，撤销功能要在同一进程内读到刚写的清单。
+        let _ = file.flush();
     }
 }

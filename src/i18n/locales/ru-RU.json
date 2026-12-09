@@ -1,5 +1,7 @@
 {
-  "_meta": { "nativeName": "Русский" },
+  "_meta": {
+    "nativeName": "Русский"
+  },
   "common": {
     "dismiss": "Закрыть"
   },
@@ -67,32 +69,105 @@
       "errors_one": "{{count}} элемент завершился с ошибкой",
       "errors_few": "{{count}} элемента завершились с ошибкой",
       "errors_many": "{{count}} элементов завершились с ошибкой",
-      "errors_other": "{{count}} элемента завершились с ошибкой"
+      "errors_other": "{{count}} элемента завершились с ошибкой",
+      "undo": "Отменить очистку",
+      "undoEmpty": "Нечего отменять: список пуст.",
+      "undoNothing": "Проверено {{count}} записей корзины, восстановить нечего.",
+      "undoDone": "Восстановлено {{count}} объектов ({{size}})."
     },
     "options": {
-      "prefetch": { "title": "Кэш Prefetch", "description": "Удалить файлы .pf в C:\\Windows\\Prefetch." },
-      "user_temp": { "title": "Временные файлы пользователя", "description": "Очистить каталог TEMP текущего пользователя." },
-      "windows_temp": { "title": "Временные файлы Windows", "description": "Очистить содержимое C:\\Windows\\Temp." },
-      "system_logs": { "title": "Системные журналы", "description": "Очистить файлы в C:\\Windows\\Logs." },
-      "software_distribution": { "title": "Кэш загрузок обновлений", "description": "Очистить кэш загрузок Windows Update." },
-      "browser_cache": { "title": "Кэш браузеров", "description": "Очистить стандартные каталоги кэша Chrome и Edge." },
-      "temp_files_c": { "title": "Временные файлы диска C", "description": "Рекурсивно удалить файлы .tmp и .cache на диске C:." },
-      "log_files_c": { "title": "Журналы диска C", "description": "Рекурсивно удалить файлы .log на диске C:." },
-      "restore_points": { "title": "Точки восстановления", "description": "Удалить точки восстановления на диске C:." },
-      "hibernation": { "title": "Файл гибернации", "description": "Отключить гибернацию и освободить hiberfil.sys." },
-      "delivery_optimization": { "title": "Оптимизация доставки", "description": "Очистить кэш оптимизации доставки." },
-      "thumbnails": { "title": "Кэш миниатюр", "description": "Очистить базы данных миниатюр Проводника." },
-      "defender": { "title": "История Defender", "description": "Очистить историю и кэш проверок Microsoft Defender." },
-      "inet_cache": { "title": "INetCache", "description": "Очистить кэш временных файлов Интернета." },
-      "wer_reports": { "title": "Отчёты об ошибках", "description": "Очистить файлы Windows Error Reporting." },
-      "shader_cache": { "title": "Кэш шейдеров", "description": "Очистить кэш шейдеров DirectX и GPU." },
-      "nvidia_debug_logs": { "title": "Журналы NVIDIA", "description": "Очистить файлы debug.log NVIDIA." },
-      "wps_backups": { "title": "Резервные копии WPS", "description": "Очистить папки резервных копий WPS и файлы .bak / .wbk." },
-      "winapp2": { "title": "Кэш программ", "description": "Очистить кэш обнаруженных программ по правилам winapp2." },
-      "ai_tools": { "title": "Кэш AI-инструментов", "description": "Очистить кэш, журналы и пакеты обновлений 30+ AI-клиентов: Doubao, Cursor, Trae, Codex, Claude и других. Чаты и рабочие области не затрагиваются." },
-      "tencent_cache": { "title": "Кэш WeChat / QQ", "description": "Очистка рантайма мини-программ WeChat, кэша встроенного браузера QQ и кэша Tencent Meeting, включая папки данных на других дисках." },
-      "recycle_bin": { "title": "Корзина", "description": "Очистить все файлы в корзине диска C:." },
-      "msp_files": { "title": "Файлы .msp", "description": "Рекурсивно удалить файлы исправлений Windows Installer на диске." }
+      "prefetch": {
+        "title": "Кэш Prefetch",
+        "description": "Удалить файлы .pf в C:\\Windows\\Prefetch."
+      },
+      "user_temp": {
+        "title": "Временные файлы пользователя",
+        "description": "Очистить каталог TEMP текущего пользователя."
+      },
+      "windows_temp": {
+        "title": "Временные файлы Windows",
+        "description": "Очистить содержимое C:\\Windows\\Temp."
+      },
+      "system_logs": {
+        "title": "Системные журналы",
+        "description": "Очистить файлы в C:\\Windows\\Logs."
+      },
+      "software_distribution": {
+        "title": "Кэш загрузок обновлений",
+        "description": "Очистить кэш загрузок Windows Update."
+      },
+      "browser_cache": {
+        "title": "Кэш браузеров",
+        "description": "Очистить стандартные каталоги кэша Chrome и Edge."
+      },
+      "temp_files_c": {
+        "title": "Временные файлы диска C",
+        "description": "Рекурсивно удалить файлы .tmp и .cache на диске C:."
+      },
+      "log_files_c": {
+        "title": "Журналы диска C",
+        "description": "Рекурсивно удалить файлы .log на диске C:."
+      },
+      "restore_points": {
+        "title": "Точки восстановления",
+        "description": "Удалить точки восстановления на диске C:."
+      },
+      "hibernation": {
+        "title": "Файл гибернации",
+        "description": "Отключить гибернацию и освободить hiberfil.sys."
+      },
+      "delivery_optimization": {
+        "title": "Оптимизация доставки",
+        "description": "Очистить кэш оптимизации доставки."
+      },
+      "thumbnails": {
+        "title": "Кэш миниатюр",
+        "description": "Очистить базы данных миниатюр Проводника."
+      },
+      "defender": {
+        "title": "История Defender",
+        "description": "Очистить историю и кэш проверок Microsoft Defender."
+      },
+      "inet_cache": {
+        "title": "INetCache",
+        "description": "Очистить кэш временных файлов Интернета."
+      },
+      "wer_reports": {
+        "title": "Отчёты об ошибках",
+        "description": "Очистить файлы Windows Error Reporting."
+      },
+      "shader_cache": {
+        "title": "Кэш шейдеров",
+        "description": "Очистить кэш шейдеров DirectX и GPU."
+      },
+      "nvidia_debug_logs": {
+        "title": "Журналы NVIDIA",
+        "description": "Очистить файлы debug.log NVIDIA."
+      },
+      "wps_backups": {
+        "title": "Резервные копии WPS",
+        "description": "Очистить папки резервных копий WPS и файлы .bak / .wbk."
+      },
+      "winapp2": {
+        "title": "Кэш программ",
+        "description": "Очистить кэш обнаруженных программ по правилам winapp2."
+      },
+      "ai_tools": {
+        "title": "Кэш AI-инструментов",
+        "description": "Очищает кэш, журналы, пакеты обновлений и остатки моделей 18 AI-клиентов: Doubao, Cursor, Trae, Kiro, Codex, Claude, Kimi, Devin, Windsurf, Gemini, Chatbox, WorkBuddy и других. Находит клиентов, установленных не в папку по умолчанию (D:, E: ...). История чатов, вход, рабочие папки, код и заметки не затрагиваются."
+      },
+      "tencent_cache": {
+        "title": "Кэш WeChat / QQ",
+        "description": "Очистка рантайма мини-программ WeChat, кэша встроенного браузера QQ и кэша Tencent Meeting, включая папки данных на других дисках."
+      },
+      "recycle_bin": {
+        "title": "Корзина",
+        "description": "Очистить все файлы в корзине диска C:."
+      },
+      "msp_files": {
+        "title": "Файлы .msp",
+        "description": "Рекурсивно удалить файлы исправлений Windows Installer на диске."
+      }
     }
   },
   "settings": {

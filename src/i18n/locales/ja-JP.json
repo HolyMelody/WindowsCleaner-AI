@@ -1,5 +1,7 @@
 {
-  "_meta": { "nativeName": "日本語" },
+  "_meta": {
+    "nativeName": "日本語"
+  },
   "common": {
     "dismiss": "閉じる"
   },
@@ -61,32 +63,105 @@
       "reset": "デフォルトに戻す",
       "run": "クリーン開始",
       "errors": "{{count}} 項目でエラーが発生しました",
-      "errors_other": "{{count}} 項目でエラーが発生しました"
+      "errors_other": "{{count}} 項目でエラーが発生しました",
+      "undo": "前回のクリーンを元に戻す",
+      "undoEmpty": "元に戻せる記録がありません。",
+      "undoNothing": "ごみ箱の {{count}} 件を確認しましたが、復元できる項目はありませんでした。",
+      "undoDone": "{{count}} 件（{{size}}）をごみ箱から復元しました。"
     },
     "options": {
-      "prefetch": { "title": "プリフェッチキャッシュ", "description": "C:\\Windows\\Prefetch 内の .pf ファイルを削除します。" },
-      "user_temp": { "title": "ユーザー一時ファイル", "description": "現在のユーザーの TEMP ディレクトリをクリーンします。" },
-      "windows_temp": { "title": "システム一時ファイル", "description": "C:\\Windows\\Temp の内容をクリーンします。" },
-      "system_logs": { "title": "システムログ", "description": "C:\\Windows\\Logs 内のファイルをクリーンします。" },
-      "software_distribution": { "title": "更新ダウンロードキャッシュ", "description": "Windows Update のダウンロードキャッシュをクリーンします。" },
-      "browser_cache": { "title": "ブラウザキャッシュ", "description": "Chrome と Edge のデフォルトキャッシュディレクトリをクリーンします。" },
-      "temp_files_c": { "title": "Cドライブ一時ファイル", "description": "Cドライブ上の .tmp および .cache ファイルを再帰的にクリーンします。" },
-      "log_files_c": { "title": "Cドライブログファイル", "description": "Cドライブ上の .log ファイルを再帰的に削除します。" },
-      "restore_points": { "title": "システム復元ポイント", "description": "Cドライブのシステム復元ポイントを削除します。" },
-      "hibernation": { "title": "休止状態ファイル", "description": "休止状態を無効にして hiberfil.sys を解放します。" },
-      "delivery_optimization": { "title": "配信最適化キャッシュ", "description": "Delivery Optimization のダウンロードキャッシュをクリーンします。" },
-      "thumbnails": { "title": "サムネイルキャッシュ", "description": "エクスプローラーのサムネイルデータベースをクリーンします。" },
-      "defender": { "title": "Defender スキャン履歴", "description": "Microsoft Defender のスキャン履歴とキャッシュをクリーンします。" },
-      "inet_cache": { "title": "INetCache", "description": "Internet 一時ファイルキャッシュをクリーンします。" },
-      "wer_reports": { "title": "エラーレポート", "description": "Windows Error Reporting ファイルをクリーンします。" },
-      "shader_cache": { "title": "シェーダーキャッシュ", "description": "DirectX および GPU シェーダーキャッシュをクリーンします。" },
-      "nvidia_debug_logs": { "title": "NVIDIA デバッグログ", "description": "NVIDIA debug.log ファイルをクリーンします。" },
-      "wps_backups": { "title": "WPS バックアップ", "description": "WPS バックアップディレクトリと .bak / .wbk ファイルをクリーンします。" },
-      "winapp2": { "title": "ソフトウェアキャッシュ", "description": "検出されたソフトウェアキャッシュルールをクリーンします。" },
-      "ai_tools": { "title": "AI ツールのキャッシュ", "description": "Doubao、Cursor、Trae、Codex、Claude など 30 以上の AI クライアントのキャッシュ・ログ・更新パッケージをクリーンします。会話とワークスペースは保持します。" },
-      "tencent_cache": { "title": "WeChat / QQ キャッシュ", "description": "WeChat ミニプログラムのランタイム、QQ 内蔵ブラウザのキャッシュ、Tencent Meeting のキャッシュをクリーンします。別ドライブに移動したデータフォルダも自動検出します。" },
-      "recycle_bin": { "title": "ごみ箱", "description": "C ドライブのごみ箱内の全ファイルを空にします。" },
-      "msp_files": { "title": ".msp ファイルのクリーン", "description": "ディスク上の Windows Installer パッチファイルを再帰的にクリーンします。" }
+      "prefetch": {
+        "title": "プリフェッチキャッシュ",
+        "description": "C:\\Windows\\Prefetch 内の .pf ファイルを削除します。"
+      },
+      "user_temp": {
+        "title": "ユーザー一時ファイル",
+        "description": "現在のユーザーの TEMP ディレクトリをクリーンします。"
+      },
+      "windows_temp": {
+        "title": "システム一時ファイル",
+        "description": "C:\\Windows\\Temp の内容をクリーンします。"
+      },
+      "system_logs": {
+        "title": "システムログ",
+        "description": "C:\\Windows\\Logs 内のファイルをクリーンします。"
+      },
+      "software_distribution": {
+        "title": "更新ダウンロードキャッシュ",
+        "description": "Windows Update のダウンロードキャッシュをクリーンします。"
+      },
+      "browser_cache": {
+        "title": "ブラウザキャッシュ",
+        "description": "Chrome と Edge のデフォルトキャッシュディレクトリをクリーンします。"
+      },
+      "temp_files_c": {
+        "title": "Cドライブ一時ファイル",
+        "description": "Cドライブ上の .tmp および .cache ファイルを再帰的にクリーンします。"
+      },
+      "log_files_c": {
+        "title": "Cドライブログファイル",
+        "description": "Cドライブ上の .log ファイルを再帰的に削除します。"
+      },
+      "restore_points": {
+        "title": "システム復元ポイント",
+        "description": "Cドライブのシステム復元ポイントを削除します。"
+      },
+      "hibernation": {
+        "title": "休止状態ファイル",
+        "description": "休止状態を無効にして hiberfil.sys を解放します。"
+      },
+      "delivery_optimization": {
+        "title": "配信最適化キャッシュ",
+        "description": "Delivery Optimization のダウンロードキャッシュをクリーンします。"
+      },
+      "thumbnails": {
+        "title": "サムネイルキャッシュ",
+        "description": "エクスプローラーのサムネイルデータベースをクリーンします。"
+      },
+      "defender": {
+        "title": "Defender スキャン履歴",
+        "description": "Microsoft Defender のスキャン履歴とキャッシュをクリーンします。"
+      },
+      "inet_cache": {
+        "title": "INetCache",
+        "description": "Internet 一時ファイルキャッシュをクリーンします。"
+      },
+      "wer_reports": {
+        "title": "エラーレポート",
+        "description": "Windows Error Reporting ファイルをクリーンします。"
+      },
+      "shader_cache": {
+        "title": "シェーダーキャッシュ",
+        "description": "DirectX および GPU シェーダーキャッシュをクリーンします。"
+      },
+      "nvidia_debug_logs": {
+        "title": "NVIDIA デバッグログ",
+        "description": "NVIDIA debug.log ファイルをクリーンします。"
+      },
+      "wps_backups": {
+        "title": "WPS バックアップ",
+        "description": "WPS バックアップディレクトリと .bak / .wbk ファイルをクリーンします。"
+      },
+      "winapp2": {
+        "title": "ソフトウェアキャッシュ",
+        "description": "検出されたソフトウェアキャッシュルールをクリーンします。"
+      },
+      "ai_tools": {
+        "title": "AI ツールのキャッシュ",
+        "description": "Doubao、Cursor、Trae、Kiro、Codex、Claude、Kimi、Devin、Windsurf、Gemini、Chatbox、WorkBuddy など 18 の AI クライアントのキャッシュ・ログ・更新パッケージ・モデル残骸を削除します。D: や E: など既定以外の場所にインストールされたものも検出します。会話履歴、ログイン状態、作業フォルダ、コードやメモには触れません。"
+      },
+      "tencent_cache": {
+        "title": "WeChat / QQ キャッシュ",
+        "description": "WeChat ミニプログラムのランタイム、QQ 内蔵ブラウザのキャッシュ、Tencent Meeting のキャッシュをクリーンします。別ドライブに移動したデータフォルダも自動検出します。"
+      },
+      "recycle_bin": {
+        "title": "ごみ箱",
+        "description": "C ドライブのごみ箱内の全ファイルを空にします。"
+      },
+      "msp_files": {
+        "title": ".msp ファイルのクリーン",
+        "description": "ディスク上の Windows Installer パッチファイルを再帰的にクリーンします。"
+      }
     }
   },
   "settings": {

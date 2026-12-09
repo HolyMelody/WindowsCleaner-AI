@@ -32,6 +32,17 @@ export interface CleanOptionConfig {
   id: CleanOptionId;
   defaultChecked: boolean;
   risky?: boolean;
+  /** 重点项：整行宽卡片，标题更大 */
+  featured?: boolean;
+}
+
+export interface RestoreReport {
+  restored: number;
+  bytes: number;
+  skipped: number;
+  scanned: number;
+  items: string[];
+  empty: boolean;
 }
 
 export interface CleanRequest {

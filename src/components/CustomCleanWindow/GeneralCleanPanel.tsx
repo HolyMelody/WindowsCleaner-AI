@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import FreeSupportButton from "../Support/FreeSupportButton";
 import { openFreeSupport } from "../../constants/support";
 import { GENERAL_CLEAN_OPTIONS, DEFAULT_GENERAL_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
-import type { CleanOptionId, CleanResult } from "../../types/clean";
+import type { CleanOptionId, CleanResult, RestoreReport } from "../../types/clean";
 
 const useStyles = makeStyles({
   root: {
@@ -78,6 +78,23 @@ const useStyles = makeStyles({
     fontSize: "12px",
     color: tokens.colorNeutralForeground3,
     lineHeight: "18px",
+  },
+  featuredOption: {
+    gridColumn: "1 / -1",
+    minHeight: "auto",
+    padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalL}`,
+    gap: tokens.spacingHorizontalM,
+    border: `1px solid ${tokens.colorBrandStroke1}`,
+    backgroundColor: tokens.colorBrandBackground2,
+  },
+  featuredTitle: {
+    fontSize: "16px",
+    fontWeight: 700,
+  },
+  featuredDesc: {
+    fontSize: "13px",
+    lineHeight: "20px",
+    color: tokens.colorNeutralForeground2,
   },
   risky: {
     color: tokens.colorPaletteYellowForeground2,
@@ -187,6 +204,33 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
     }
   };
 
+  const runUndo = async () => {
+    if (cleaning) return;
+    onCleaningChange(true);
+    setSupportError(null);
+    try {
+      const report = await invoke<RestoreReport>("restore_last_clean");
+      if (report.empty) {
+        setDialogResult({ ok: false, message: t("customClean.general.undoEmpty") });
+      } else if (report.restored === 0) {
+        setDialogResult({ ok: false, message: t("customClean.general.undoNothing", { count: report.scanned }) });
+      } else {
+        setDialogResult({
+          ok: true,
+          message: t("customClean.general.undoDone", {
+            count: report.restored,
+            size: formatFreed(report.bytes),
+          }),
+        });
+      }
+    } catch (err) {
+      setDialogResult({ ok: false, message: `${t("clean.failed")}: ${String(err)}` });
+    } finally {
+      onCleaningChange(false);
+      setDialogOpen(true);
+    }
+  };
+
   const handleFreeSupport = () => {
     setDialogOpen(false);
     window.requestAnimationFrame(() => {
@@ -206,18 +250,21 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       </header>
 
       <div className={styles.list}>
-        {GENERAL_CLEAN_OPTIONS.map((option) => (
-          <label className={styles.option} key={option.id}>
+        {[...GENERAL_CLEAN_OPTIONS].sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured))).map((option) => (
+          <label
+            className={`${styles.option} ${option.featured ? styles.featuredOption : ""}`}
+            key={option.id}
+          >
             <Checkbox
               checked={selectedSet.has(option.id)}
               disabled={cleaning}
               onChange={(_, data) => toggleOption(option.id, Boolean(data.checked))}
             />
             <span className={styles.optionText}>
-              <Text className={`${styles.optionTitle} ${option.risky ? styles.risky : ""}`}>
+              <Text className={`${option.featured ? styles.featuredTitle : styles.optionTitle} ${option.risky ? styles.risky : ""}`}>
                 {t(`customClean.options.${option.id}.title`)}
               </Text>
-              <Text className={styles.optionDesc}>
+              <Text className={option.featured ? styles.featuredDesc : styles.optionDesc}>
                 {t(`customClean.options.${option.id}.description`)}
               </Text>
             </span>
@@ -228,6 +275,9 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       <footer className={styles.footer}>
         <Text className={styles.count}>{t("customClean.general.selected", { count: selectedOptions.length })}</Text>
         <div className={styles.footerActions}>
+          <Button appearance="subtle" onClick={runUndo} disabled={cleaning}>
+            {t("customClean.general.undo")}
+          </Button>
           <Button appearance="subtle" onClick={() => onSelectedOptionsChange(DEFAULT_GENERAL_CLEAN_OPTION_IDS)} disabled={cleaning}>
             {t("customClean.general.reset")}
           </Button>

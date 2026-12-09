@@ -1,5 +1,7 @@
 {
-  "_meta": { "nativeName": "简体中文" },
+  "_meta": {
+    "nativeName": "简体中文"
+  },
   "common": {
     "dismiss": "关闭"
   },
@@ -61,32 +63,105 @@
       "reset": "重置默认",
       "run": "开始清理",
       "errors": "还有 {{count}} 个项目返回了错误",
-      "errors_other": "还有 {{count}} 个项目返回了错误"
+      "errors_other": "还有 {{count}} 个项目返回了错误",
+      "undo": "撤销上次清理",
+      "undoEmpty": "没有可撤销的记录：清单为空，或者程序还没执行过清理。",
+      "undoNothing": "已在回收站里查过 {{count}} 条记录，没有找到能还原的条目。如果清理时关闭了回收站，文件无法找回。",
+      "undoDone": "已从回收站还原 {{count}} 项，共 {{size}}。"
     },
     "options": {
-      "prefetch": { "title": "预读取缓存", "description": "清理 C:\\Windows\\Prefetch 中的 .pf 文件。" },
-      "user_temp": { "title": "用户临时文件", "description": "清理当前用户 TEMP 目录内容。" },
-      "windows_temp": { "title": "系统临时文件", "description": "清理 C:\\Windows\\Temp 中的内容。" },
-      "system_logs": { "title": "系统日志", "description": "清理 C:\\Windows\\Logs 中的内容。" },
-      "software_distribution": { "title": "更新下载缓存", "description": "清理 Windows Update 下载缓存。" },
-      "browser_cache": { "title": "浏览器缓存", "description": "清理 Chrome 和 Edge 的默认缓存目录。" },
-      "temp_files_c": { "title": "C 盘临时文件", "description": "递归清理 C 盘上的 .tmp 和 .cache 文件。" },
-      "log_files_c": { "title": "C 盘日志文件", "description": "递归清理 C 盘上的 .log 文件。" },
-      "restore_points": { "title": "系统还原点", "description": "删除 C 盘系统还原点。" },
-      "hibernation": { "title": "休眠文件", "description": "关闭系统休眠并释放 hiberfil.sys。" },
-      "delivery_optimization": { "title": "分发优化缓存", "description": "清理 Delivery Optimization 下载缓存。" },
-      "thumbnails": { "title": "缩略图缓存", "description": "清理 Explorer 缩略图数据库。" },
-      "defender": { "title": "Defender 扫描历史", "description": "清理 Microsoft Defender 扫描历史和缓存。" },
-      "inet_cache": { "title": "INetCache", "description": "清理 Internet 临时文件缓存。" },
-      "wer_reports": { "title": "错误报告", "description": "清理 Windows Error Reporting 报告。" },
-      "shader_cache": { "title": "着色器缓存", "description": "清理 DirectX 和显卡驱动着色器缓存。" },
-      "nvidia_debug_logs": { "title": "NVIDIA 调试日志", "description": "清理 NVIDIA debug.log 文件。" },
-      "wps_backups": { "title": "WPS 备份", "description": "清理 WPS 备份目录。" },
-      "winapp2": { "title": "软件缓存", "description": "清理常用软件缓存。" },
-      "ai_tools": { "title": "AI 工具清理", "description": "清理豆包、Cursor、Trae、Kiro、Codex、Claude 等 30 余款 AI 客户端的缓存、日志与更新包，不动会话和工作区。" },
-      "tencent_cache": { "title": "微信 / QQ 缓存", "description": "清理微信小程序运行时、QQ 内置浏览器缓存、腾讯会议缓存，自动识别装在非默认盘的数据目录；聊天记录与收到的文件不动。" },
-      "recycle_bin": { "title": "回收站", "description": "清空 C 盘回收站中的所有文件。" },
-      "msp_files": { "title": "清理 .msp 文件", "description": "递归清理磁盘上的 Windows Installer patch 文件。" }
+      "prefetch": {
+        "title": "预读取缓存",
+        "description": "清理 C:\\Windows\\Prefetch 中的 .pf 文件。"
+      },
+      "user_temp": {
+        "title": "用户临时文件",
+        "description": "清理当前用户 TEMP 目录内容。"
+      },
+      "windows_temp": {
+        "title": "系统临时文件",
+        "description": "清理 C:\\Windows\\Temp 中的内容。"
+      },
+      "system_logs": {
+        "title": "系统日志",
+        "description": "清理 C:\\Windows\\Logs 中的内容。"
+      },
+      "software_distribution": {
+        "title": "更新下载缓存",
+        "description": "清理 Windows Update 下载缓存。"
+      },
+      "browser_cache": {
+        "title": "浏览器缓存",
+        "description": "清理 Chrome 和 Edge 的默认缓存目录。"
+      },
+      "temp_files_c": {
+        "title": "C 盘临时文件",
+        "description": "递归清理 C 盘上的 .tmp 和 .cache 文件。"
+      },
+      "log_files_c": {
+        "title": "C 盘日志文件",
+        "description": "递归清理 C 盘上的 .log 文件。"
+      },
+      "restore_points": {
+        "title": "系统还原点",
+        "description": "删除 C 盘系统还原点。"
+      },
+      "hibernation": {
+        "title": "休眠文件",
+        "description": "关闭系统休眠并释放 hiberfil.sys。"
+      },
+      "delivery_optimization": {
+        "title": "分发优化缓存",
+        "description": "清理 Delivery Optimization 下载缓存。"
+      },
+      "thumbnails": {
+        "title": "缩略图缓存",
+        "description": "清理 Explorer 缩略图数据库。"
+      },
+      "defender": {
+        "title": "Defender 扫描历史",
+        "description": "清理 Microsoft Defender 扫描历史和缓存。"
+      },
+      "inet_cache": {
+        "title": "INetCache",
+        "description": "清理 Internet 临时文件缓存。"
+      },
+      "wer_reports": {
+        "title": "错误报告",
+        "description": "清理 Windows Error Reporting 报告。"
+      },
+      "shader_cache": {
+        "title": "着色器缓存",
+        "description": "清理 DirectX 和显卡驱动着色器缓存。"
+      },
+      "nvidia_debug_logs": {
+        "title": "NVIDIA 调试日志",
+        "description": "清理 NVIDIA debug.log 文件。"
+      },
+      "wps_backups": {
+        "title": "WPS 备份",
+        "description": "清理 WPS 备份目录。"
+      },
+      "winapp2": {
+        "title": "软件缓存",
+        "description": "清理常用软件缓存。"
+      },
+      "ai_tools": {
+        "title": "AI 工具清理",
+        "description": "清理豆包、豆包办公、Cursor、Trae、Kiro、Codex、Claude、Kimi、Devin、Windsurf、Gemini、Chatbox、WorkBuddy 等 18 款 AI 客户端的缓存、日志、更新包与模型残留。自动识别装在 D:、E: 等非默认目录的客户端；会话记录、登录状态、本地工作区、你写的代码和笔记都不会被动到。"
+      },
+      "tencent_cache": {
+        "title": "微信 / QQ 缓存",
+        "description": "清理微信小程序运行时、QQ 内置浏览器缓存、腾讯会议缓存，自动识别装在非默认盘的数据目录；聊天记录与收到的文件不动。"
+      },
+      "recycle_bin": {
+        "title": "回收站",
+        "description": "清空 C 盘回收站中的所有文件。"
+      },
+      "msp_files": {
+        "title": "清理 .msp 文件",
+        "description": "递归清理磁盘上的 Windows Installer patch 文件。"
+      }
     }
   },
   "settings": {

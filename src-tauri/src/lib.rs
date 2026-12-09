@@ -9,6 +9,7 @@ mod manifest;
 mod paths;
 mod recycle;
 mod tencent;
+mod undo;
 #[path = "software_move_engine.rs"]
 mod software_move;
 mod winapp2;
@@ -213,6 +214,18 @@ fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> 
     }
 
     Err(format!("Window not found: {label}"))
+}
+
+#[tauri::command]
+async fn restore_last_clean() -> Result<undo::RestoreReport, String> {
+    tauri::async_runtime::spawn_blocking(undo::restore_last_clean)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn last_clean_entries() -> u64 {
+    undo::last_clean_entry_count()
 }
 
 #[tauri::command]
@@ -501,6 +514,8 @@ pub fn run() {
             clean::quick_clean,
             clean::deep_clean,
             clean::clean_selected,
+            restore_last_clean,
+            last_clean_entries,
             winapp2::clean_winapp2,
             auto_clean::get_auto_clean_settings,
             auto_clean::save_auto_clean_settings,
