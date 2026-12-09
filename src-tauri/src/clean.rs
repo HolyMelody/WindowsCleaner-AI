@@ -28,6 +28,7 @@ pub enum CleanOption {
     ShaderCache,
     NvidiaDebugLogs,
     WpsBackups,
+    AiTools,
     Winapp2,
     MspFiles,
     RecycleBin,
@@ -137,6 +138,7 @@ const QUICK_CLEAN_OPTIONS: &[CleanOption] = &[
     CleanOption::ShaderCache,
     CleanOption::NvidiaDebugLogs,
     CleanOption::WpsBackups,
+    CleanOption::AiTools,
     CleanOption::Winapp2,
 ];
 
@@ -271,6 +273,7 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
                 }
             }
         }
+        CleanOption::AiTools => crate::ai_tools::append_rules(plan),
         CleanOption::RecycleBin => plan.add_folder(Path::new("C:\\$Recycle.Bin")),
         CleanOption::RestorePoints | CleanOption::Hibernation | CleanOption::Winapp2 => {}
     }

@@ -83,6 +83,7 @@
       "nvidia_debug_logs": { "title": "NVIDIA 调试日志", "description": "清理 NVIDIA debug.log 文件。" },
       "wps_backups": { "title": "WPS 备份", "description": "清理 WPS 备份目录。" },
       "winapp2": { "title": "软件缓存", "description": "清理常用软件缓存。" },
+      "ai_tools": { "title": "AI 工具清理", "description": "清理豆包、Cursor、Trae、Kiro、Codex、Claude 等 30 余款 AI 客户端的缓存、日志与更新包，不动会话和工作区。" },
       "recycle_bin": { "title": "回收站", "description": "清空 C 盘回收站中的所有文件。" },
       "msp_files": { "title": "清理 .msp 文件", "description": "递归清理磁盘上的 Windows Installer patch 文件。" }
     }

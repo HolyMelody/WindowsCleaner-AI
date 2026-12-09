@@ -1,4 +1,5 @@
 mod advanced;
+mod ai_tools;
 mod auto_clean;
 mod clean;
 mod file_cleanup;

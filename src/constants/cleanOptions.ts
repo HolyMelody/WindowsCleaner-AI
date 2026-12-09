@@ -19,6 +19,7 @@ export const GENERAL_CLEAN_OPTIONS: CleanOptionConfig[] = [
   { id: "shader_cache", defaultChecked: true },
   { id: "nvidia_debug_logs", defaultChecked: true },
   { id: "wps_backups", defaultChecked: true },
+  { id: "ai_tools", defaultChecked: true },
   { id: "winapp2", defaultChecked: true },
   { id: "recycle_bin", defaultChecked: false },
   { id: "msp_files", defaultChecked: false, risky: true },

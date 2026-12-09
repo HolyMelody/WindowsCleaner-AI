@@ -85,6 +85,7 @@
       "nvidia_debug_logs": { "title": "NVIDIA Debug Logs", "description": "Clean NVIDIA debug.log files." },
       "wps_backups": { "title": "WPS Backups", "description": "Clean WPS backup folders and .bak / .wbk files." },
       "winapp2": { "title": "Software Cache", "description": "Clean detected software cache rules." },
+      "ai_tools": { "title": "AI Tool Cache", "description": "Clean caches, logs and update packages of 30+ AI clients such as Doubao, Cursor, Trae, Codex and Claude. Chats and workspaces are kept." },
       "recycle_bin": { "title": "Recycle Bin", "description": "Empty all files in the C: drive Recycle Bin." },
       "msp_files": { "title": "Recursive .msp Files", "description": "Recursively clean Windows Installer patch files on the disk." }
     }

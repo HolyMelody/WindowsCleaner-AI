@@ -89,6 +89,7 @@
       "nvidia_debug_logs": { "title": "Журналы NVIDIA", "description": "Очистить файлы debug.log NVIDIA." },
       "wps_backups": { "title": "Резервные копии WPS", "description": "Очистить папки резервных копий WPS и файлы .bak / .wbk." },
       "winapp2": { "title": "Кэш программ", "description": "Очистить кэш обнаруженных программ по правилам winapp2." },
+      "ai_tools": { "title": "Кэш AI-инструментов", "description": "Очистить кэш, журналы и пакеты обновлений 30+ AI-клиентов: Doubao, Cursor, Trae, Codex, Claude и других. Чаты и рабочие области не затрагиваются." },
       "recycle_bin": { "title": "Корзина", "description": "Очистить все файлы в корзине диска C:." },
       "msp_files": { "title": "Файлы .msp", "description": "Рекурсивно удалить файлы исправлений Windows Installer на диске." }
     }

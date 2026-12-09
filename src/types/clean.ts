@@ -21,6 +21,7 @@ export type CleanOptionId =
   | "shader_cache"
   | "nvidia_debug_logs"
   | "wps_backups"
+  | "ai_tools"
   | "winapp2"
   | "msp_files"
   | "recycle_bin"
