@@ -300,7 +300,7 @@ v0.4.0 同时补完上一轮遗留：高级选项三项各自带「恢复默认�
 | 浏览器缓存 `browser_cache` | 10 个 Chromium 系浏览器 × 全部 Profile × 6 个缓存子目录；Opera 单独；Firefox cache2 / startupCache / crashes | 勾上 |
 | 开发缓存扩容 | NuGet v3-cache / plugins-cache / NuGetScratch、Maven `.m2\repository\.cache` 与 wrapper\dists、VS Code 系 CachedExtensionVSIXs / Cache / CachedData / logs、Unity cache / PackageCache、`.android\cache`、`.gradle\kotlin-profile`、vcpkg downloads | 勾上 |
 
-清单项从 28 类增至 30 类。`QUICK_CLEAN_OPTIONS` 只纳入 `apps_cache`，`store_cache` 不进一键清理。
+清单项从 26 类增至 28 类。`QUICK_CLEAN_OPTIONS` 只纳入 `apps_cache`，`store_cache` 不进一键清理。
 
 ### 2. AI 分析（A 导出 + B MCP）
 

@@ -1,8 +1,8 @@
-# Windows Cleaner · 增强自用版
+# OmniSweep · 自用增强版
 
 基于上游 [darkmatter2048/WindowsCleaner](https://github.com/darkmatter2048/WindowsCleaner) 6.6.4（Tauri 2 + Rust）改的本地增强版。给自用和朋友用，不商用、不改上游许可证。
 
-当前版本 `v0.7.0`（tag `v6.6.4-ai.9`），清理项 30 类。
+当前版本 `v0.7.0`（tag `v6.6.4-ai.9`），清理项 28 类。
 
 ## 这个版本多了什么
 
@@ -47,7 +47,7 @@
 
 **B. 本机 MCP，让 AI 直接问**
 
-`wc-mcp.exe` 是一个 stdio MCP 服务器，四个工具：
+`omnisweep-mcp.exe` 是一个 stdio MCP 服务器，四个工具：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -62,7 +62,7 @@
 {
   "mcpServers": {
     "windows-cleaner": {
-      "command": "C:\\path\\to\\wc-mcp.exe",
+      "command": "D:\\Wu\\OmniSweep\\release\\omnisweep-mcp-v0.7.0.exe",
       "args": []
     }
   }
@@ -89,7 +89,7 @@
 
 # MCP 服务端单独构建
 cargo build --release --bin wc-mcp
-# 产物：src-tauri\target\release\wc-mcp.exe
+# 产物：src-tauri\target\release\wc-mcp.exe，发布时改名 omnisweep-mcp-v版本号.exe
 ```
 
 ## 配置
