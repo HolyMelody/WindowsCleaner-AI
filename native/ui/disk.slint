@@ -37,6 +37,8 @@ export component DiskWindow inherits Window {
     callback rescan();
 
     VerticalLayout {
+        width: parent.width;
+        height: parent.height;
         padding: 40px;
         padding-top: 80px;
         spacing: 0px;
@@ -101,6 +103,9 @@ export component DiskWindow inherits Window {
 
         if root.show-areas : VerticalLayout {
             spacing: 0px;
+            // 这一块是固定内容，别让它去分剩下的空（分出来的空会把几行拉开）
+            alignment: start;
+            height: 46px + 22px * root.areas.length;
             Text {
                 text: "空间都去哪了 · 只读";
                 color: #7a7a81;
