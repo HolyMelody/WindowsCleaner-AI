@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::clean::CleanResult;
 use crate::file_cleanup::{CleanupPlan, FileFilter};
 
 // ─── INI Parsing ───

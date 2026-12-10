@@ -1,25 +1,31 @@
 import "../fonts/ui-serif.ttf";
 
 export component SettingsWindow inherits Window {
+    no-frame: true;
     title: "OmniSweep · 设置";
     width: 720px;
-    height: 560px;
+    height: 700px;
     background: #0b0b0d;
     default-font-family: "OmniSerif";
 
     in-out property <bool> recycle: true;
     in-out property <bool> manifest: true;
     in-out property <bool> tray-on-close: true;
+    in-out property <[string]> exclusions;
     in-out property <string> version: "";
     in-out property <string> hint: "";
 
     callback toggle-recycle();
+    callback win-cmd(string);
     callback toggle-manifest();
     callback toggle-tray();
     callback open-path(string);
+    callback add-exclusion();
+    callback remove-exclusion(int);
 
     VerticalLayout {
         padding: 36px;
+        padding-top: 76px;
         spacing: 0px;
 
         Text {
@@ -118,15 +124,78 @@ export component SettingsWindow inherits Window {
         Rectangle { height: 1px; background: #1c1c21; }
 
         // 排除路径
-        Rectangle { height: 20px; }
-        Text { text: "永不清理的路径"; color: #ddd9d2; font-size: 14px; }
-        Rectangle { height: 6px; }
+        Rectangle { height: 22px; }
+
+        HorizontalLayout {
+            Text {
+                text: "永不清理的路径";
+                color: #ddd9d2;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "添加文件夹";
+                color: #b8b6b1;
+                font-size: 12px;
+                vertical-alignment: center;
+                TouchArea {
+                    clicked => { root.add-exclusion(); }
+                }
+            }
+        }
+
+        Rectangle { height: 5px; }
+
         Text {
-            text: "在 config.json 的 exclude 里加前缀，一行一个";
+            text: "这些目录及其子目录一律跳过删除，前缀匹配、不区分大小写";
             color: #7a7a81;
             font-size: 12px;
         }
+
         Rectangle { height: 8px; }
+
+        if root.exclusions.length == 0 : Text {
+            text: "还没有排除路径 —— 点右上角添加";
+            color: #4a4a50;
+            font-size: 12px;
+            height: 30px;
+            vertical-alignment: center;
+        }
+
+        flick := Flickable {
+            height: min(32px * root.exclusions.length, 96px);
+            viewport-height: max(32px * root.exclusions.length, self.height);
+            viewport-width: self.width;
+
+            for p[i] in root.exclusions : Rectangle {
+                width: flick.width;
+                height: 32px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: p;
+                        color: #a8a6a2;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "移除";
+                        color: #6f6f76;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        TouchArea {
+                            clicked => { root.remove-exclusion(i); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 6px; }
+
         Text {
             text: "打开配置目录";
             color: #b8b6b1;
@@ -142,4 +211,87 @@ export component SettingsWindow inherits Window {
             Text { text: root.version; color: #4a4a50; font-size: 12px; vertical-alignment: center; }
         }
     }
+
+    // ── 自绘标题栏 ─────────────────────────────────
+    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 40px;
+        background: #0c0c0e;
+
+        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
+
+        Text {
+            x: 20px;
+            y: 0;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.title;
+            color: #82828a;
+            font-size: 11px;
+            letter-spacing: 2px;
+        }
+
+        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width - 88px;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.win-cmd("drag");
+                }
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 88px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("min"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "—";
+                color: #8f8f96;
+                font-size: 11px;
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 44px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("close"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "×";
+                color: #a2a2a9;
+                font-size: 15px;
+            }
+        }
+    }
+
+
+    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        border-width: 1px;
+        border-color: #22222a;
+    }
+
 }

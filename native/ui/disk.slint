@@ -11,9 +11,10 @@ export struct CleanRow {
 }
 
 export component DiskWindow inherits Window {
+    no-frame: true;
     title: root.page-title;
     width: 1080px;
-    height: 720px;
+    height: 760px;
     background: #0b0b0d;
     default-font-family: "OmniSerif";
 
@@ -31,11 +32,13 @@ export component DiskWindow inherits Window {
     in-out property <string> selection-label: "没有勾选";
 
     callback toggle(int);
+    callback win-cmd(string);
     callback run();
     callback rescan();
 
     VerticalLayout {
         padding: 40px;
+        padding-top: 80px;
         spacing: 0px;
 
         // ── 标题 ────────────────────────────────
@@ -270,4 +273,87 @@ export component DiskWindow inherits Window {
             }
         }
     }
+
+    // ── 自绘标题栏 ─────────────────────────────────
+    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 40px;
+        background: #0c0c0e;
+
+        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
+
+        Text {
+            x: 20px;
+            y: 0;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.title;
+            color: #82828a;
+            font-size: 11px;
+            letter-spacing: 2px;
+        }
+
+        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width - 88px;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.win-cmd("drag");
+                }
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 88px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("min"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "—";
+                color: #8f8f96;
+                font-size: 11px;
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 44px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("close"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "×";
+                color: #a2a2a9;
+                font-size: 15px;
+            }
+        }
+    }
+
+
+    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        border-width: 1px;
+        border-color: #22222a;
+    }
+
 }

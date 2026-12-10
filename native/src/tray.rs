@@ -91,6 +91,34 @@ extern "system" {
     fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
     fn LoadIconW(instance: isize, name: *const u16) -> isize;
     fn Shell_NotifyIconW(action: u32, data: *const NotifyIconDataW) -> i32;
+    fn CreatePopupMenu() -> isize;
+    fn AppendMenuW(menu: isize, flags: u32, item: usize, text: *const u16) -> i32;
+    fn TrackPopupMenu(
+        menu: isize,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        hwnd: isize,
+        rect: *const c_void,
+    ) -> i32;
+    fn DestroyMenu(menu: isize) -> i32;
+    fn GetCursorPos(point: *mut Point) -> i32;
+    fn CreateIconFromResourceEx(
+        bits: *const u8,
+        size: u32,
+        verbatim: i32,
+        version: u32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> isize;
+}
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
 }
 
 #[link(name = "kernel32")]
@@ -169,13 +197,7 @@ unsafe extern "system" fn tray_proc(hwnd: isize, msg: u32, w: usize, l: isize) -
     if msg == WM_APP + 1 {
         match l as u32 {
             WM_LBUTTONUP => show_main(),
-            WM_RBUTTONUP => {
-                EXITING.store(true, Ordering::SeqCst);
-                let main = main_hwnd();
-                if main != 0 {
-                    PostMessageW(main, WM_CLOSE, 0, 0);
-                }
-            }
+            WM_RBUTTONUP => show_menu(hwnd),
             _ => {}
         }
         return 0;
@@ -246,14 +268,14 @@ pub fn start_tray() {
         }
 
         let mut tip = [0u16; 128];
-        for (i, c) in "OmniSweep · 左键打开，右键退出"
+        for (i, c) in "OmniSweep · 左键打开，右键菜单"
             .encode_utf16()
             .take(127)
             .enumerate()
         {
             tip[i] = c;
         }
-        let icon = LoadIconW(0, 32512 as *const u16); // IDI_APPLICATION
+        let icon = load_icon();
         let mut data = NotifyIconDataW {
             cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
             hwnd,
@@ -285,7 +307,124 @@ pub fn start_tray() {
     });
 }
 
+
+/// 内嵌的 ICO：挑 32×32 那一档交给系统缩放，比默认的记事本图标像样。
+fn load_icon() -> isize {
+    const ICO: &[u8] = include_bytes!("../resources/omnisweep.ico");
+    if ICO.len() < 6 {
+        return unsafe { LoadIconW(0, 32512 as *const u16) };
+    }
+    let count = u16::from_le_bytes([ICO[4], ICO[5]]) as usize;
+    for index in 0..count {
+        let base = 6 + index * 16;
+        if base + 16 > ICO.len() {
+            break;
+        }
+        let width = ICO[base];
+        let size = u32::from_le_bytes([
+            ICO[base + 8],
+            ICO[base + 9],
+            ICO[base + 10],
+            ICO[base + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            ICO[base + 12],
+            ICO[base + 13],
+            ICO[base + 14],
+            ICO[base + 15],
+        ]) as usize;
+        if width != 32 || offset + size > ICO.len() {
+            continue;
+        }
+        let handle = unsafe {
+            CreateIconFromResourceEx(
+                ICO[offset..].as_ptr(),
+                size as u32,
+                1,
+                0x0003_0000,
+                32,
+                32,
+                0,
+            )
+        };
+        if handle != 0 {
+            return handle;
+        }
+    }
+    unsafe { LoadIconW(0, 32512 as *const u16) }
+}
+
+const MF_STRING: u32 = 0x0000;
+const MF_SEPARATOR: u32 = 0x0800;
+const TPM_RIGHTBUTTON: u32 = 0x0002;
+const TPM_RETURNCMD: u32 = 0x0100;
+
+const CMD_OPEN: usize = 1;
+const CMD_DISK: usize = 2;
+const CMD_MOVE: usize = 3;
+const CMD_SETTINGS: usize = 4;
+const CMD_QUIT: usize = 5;
+
+/// 右键菜单：打开 / 三个常用页 / 退出。
+fn show_menu(hwnd: isize) {
+    let items: [(&str, usize); 4] = [
+        ("打开主界面", CMD_OPEN),
+        ("C 盘专清", CMD_DISK),
+        ("搬家迁移", CMD_MOVE),
+        ("设置", CMD_SETTINGS),
+    ];
+    let quit = wide("退出");
+    let texts: Vec<Vec<u16>> = items.iter().map(|(label, _)| wide(label)).collect();
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu == 0 {
+            return;
+        }
+        for (index, (_, id)) in items.iter().enumerate() {
+            AppendMenuW(menu, MF_STRING, *id, texts[index].as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, CMD_QUIT, quit.as_ptr());
+
+        let mut point = Point { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        SetForegroundWindow(hwnd);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+
+        match picked as usize {
+            CMD_OPEN => show_main(),
+            CMD_DISK => {
+                let _ = slint::invoke_from_event_loop(|| crate::open_disk("C 盘专清", true));
+            }
+            CMD_MOVE => {
+                let _ = slint::invoke_from_event_loop(crate::open_move);
+            }
+            CMD_SETTINGS => {
+                let _ = slint::invoke_from_event_loop(crate::open_settings);
+            }
+            CMD_QUIT => {
+                EXITING.store(true, Ordering::SeqCst);
+                let main = main_hwnd();
+                if main != 0 {
+                    PostMessageW(main, WM_CLOSE, 0, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 在主窗口出现后调用（UI 线程）：接管 WM_CLOSE，改成隐藏。
+
 pub fn hook_close_to_tray() {
     let hwnd = main_hwnd();
     if hwnd == 0 {

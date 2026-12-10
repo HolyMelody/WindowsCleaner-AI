@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock, RwLock};
 
 use serde::Deserialize;
 
@@ -45,16 +45,70 @@ pub(crate) fn manifest_enabled() -> bool {
 
 /// 命中的路径一律跳过删除，用于保护用户自己的目录。
 pub(crate) fn excluded(path: &Path) -> bool {
-    if config().exclude.is_empty() {
+    let list = exclusions();
+    if list.is_empty() {
         return false;
     }
     let text = path.to_string_lossy().to_lowercase();
-    config()
-        .exclude
-        .iter()
+    list.iter()
         .map(|prefix| prefix.trim().to_lowercase())
         .filter(|prefix| !prefix.is_empty())
         .any(|prefix| text.starts_with(&prefix))
+}
+
+// ── 排除路径：设置页要能增删，所以单独放一份可写副本 ──
+static EXCLUSIONS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static EXCLUSIONS_READY: Once = Once::new();
+
+fn ensure_exclusions() {
+    EXCLUSIONS_READY.call_once(|| {
+        let list = config().exclude.clone();
+        if let Ok(mut slot) = EXCLUSIONS.write() {
+            *slot = list;
+        }
+    });
+}
+
+pub(crate) fn exclusions() -> Vec<String> {
+    ensure_exclusions();
+    EXCLUSIONS
+        .read()
+        .map(|list| list.clone())
+        .unwrap_or_default()
+}
+
+fn config_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("wc.dyblog.online")
+            .join("config.json")
+    })
+}
+
+/// 只改 exclude 一个字段，其余键原样保留。
+pub(crate) fn set_exclusions(list: Vec<String>) -> bool {
+    ensure_exclusions();
+    if let Ok(mut slot) = EXCLUSIONS.write() {
+        *slot = list.clone();
+    }
+    let Some(path) = config_file() else {
+        return false;
+    };
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !value.is_object() {
+        value = serde_json::json!({});
+    }
+    value["exclude"] = serde_json::json!(list);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_string_pretty(&value) {
+        Ok(text) => std::fs::write(&path, text).is_ok(),
+        Err(_) => false,
+    }
 }
 
 pub(crate) fn extra_roots() -> Vec<PathBuf> {

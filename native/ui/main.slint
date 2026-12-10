@@ -11,9 +11,10 @@ export struct DriveRow {
 }
 
 export component MainWindow inherits Window {
+    no-frame: true;
     title: "OmniSweep";
     width: 1080px;
-    height: 720px;
+    height: 760px;
     background: #0a0a0b;
     default-font-family: "OmniSerif";
     default-font-size: 12px;
@@ -27,12 +28,15 @@ export component MainWindow inherits Window {
     in property <bool> busy: false;
 
     callback clean-clicked();
+    callback win-cmd(string);
+    callback undo-clicked();
     callback open-pane(string);
+    callback open-drive(string);
 
     VerticalLayout {
         padding-left: 48px;
         padding-right: 48px;
-        padding-top: 26px;
+        padding-top: 66px;
         padding-bottom: 22px;
         spacing: 0px;
 
@@ -85,6 +89,11 @@ export component MainWindow inherits Window {
                 border-radius: 14px;
                 border-width: 1px;
                 border-color: #232329;
+
+                // 整卡点击先声明，压在内容下面，免得吃掉按钮和撤销的点击
+                TouchArea {
+                    clicked => { root.open-pane("disk"); }
+                }
 
                 VerticalLayout {
                     padding: 30px;
@@ -150,26 +159,38 @@ export component MainWindow inherits Window {
 
                     Rectangle { vertical-stretch: 1; }
 
-                    Rectangle {
-                        height: 54px;
-                        width: 258px;
-                        border-radius: 10px;
-                        background: #f0f0f2;
+                    HorizontalLayout {
+                        spacing: 16px;
+
                         Text {
-                            text: "一键清理";
-                            color: #0a0a0b;
-                            font-size: 15px;
-                            horizontal-alignment: center;
+                            text: "撤销上次清理";
+                            color: #6f6f76;
+                            font-size: 11px;
                             vertical-alignment: center;
+                            TouchArea {
+                                clicked => { root.undo-clicked(); }
+                            }
                         }
-                        TouchArea {
-                            clicked => { root.clean-clicked(); }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        Rectangle {
+                            height: 54px;
+                            width: 258px;
+                            border-radius: 10px;
+                            background: #f0f0f2;
+                            Text {
+                                text: "一键清理";
+                                color: #0a0a0b;
+                                font-size: 15px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.clean-clicked(); }
+                            }
                         }
                     }
-                }
-
-                TouchArea {
-                    clicked => { root.open-pane("disk"); }
                 }
             }
 
@@ -220,6 +241,9 @@ export component MainWindow inherits Window {
                             width: 100%;
                             height: 1px;
                             background: #1e1e23;
+                        }
+                        TouchArea {
+                            clicked => { root.open-drive(d.letter); }
                         }
                     }
 
@@ -298,4 +322,87 @@ export component MainWindow inherits Window {
             font-size: 11px;
         }
     }
+
+    // ── 自绘标题栏 ─────────────────────────────────
+    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 40px;
+        background: #0c0c0e;
+
+        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
+
+        Text {
+            x: 20px;
+            y: 0;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.title;
+            color: #82828a;
+            font-size: 11px;
+            letter-spacing: 2px;
+        }
+
+        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width - 88px;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.win-cmd("drag");
+                }
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 88px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("min"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "—";
+                color: #8f8f96;
+                font-size: 11px;
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 44px;
+            y: 0;
+            width: 44px;
+            height: parent.height;
+            TouchArea { clicked => { root.win-cmd("close"); } }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "×";
+                color: #a2a2a9;
+                font-size: 15px;
+            }
+        }
+    }
+
+
+    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        border-width: 1px;
+        border-color: #22222a;
+    }
+
 }

@@ -4,6 +4,7 @@
 > 新增 AI 工具清理（19 款客户端）、微信/QQ 缓存、第三方软件缓存、开发缓存、系统升级残留、本地模型清理、绿色软件识别、回收站删除与一键撤销、危险项分级、C 盘空间体检、AI 分析（CLI / 导出诊断包 / 本机 MCP）。
 > v0.10.0：主界面重做为深色极简（偈子标题、可用空间大字、C 盘卡直达专清），修好"托盘点不回来"，加单实例保护。
 > v0.11.0：主窗改成 3:2 横版，偈子单行、内嵌宋体子集，右侧留出第二层；撤掉捐赠，关于页只留上游与本仓库两个地址。
+> v0.12.0：界面从 Tauri（Rust + WebView2 + React）换成**纯 Rust + Slint 原生渲染**——同一个窗口不再需要浏览器内核，包体约 7 MB、常驻内存约为上一版的四分之一；补齐搬家迁移、撤销上次清理、托盘右键菜单、设置页排除路径可编辑，C 盘专清改成真清（先算再清，清完报数字）。
 > 下载：[GitHub Releases](https://github.com/HolyMelody/WindowsCleaner-AI/releases) · [Gitee Releases](https://gitee.com/xyh0817/WindowsCleaner-AI/releases)
 > 功能与安全模型见 [AI-EDITION.md](AI-EDITION.md)，能力边界与未做项见 [ROADMAP.md](ROADMAP.md)，外部工具外包清单见下方"外部工具"一节，完整用法见下方[「用法」](#用法)。
 <div align=center>
@@ -42,7 +43,8 @@ Windows 一站式清理：系统垃圾 + AI 客户端 + 社交软件缓存 + 开
 
 | 文件 | 说明 |
 | --- | --- |
-| `OmniSweep-v0.11.0.exe` | 主程序。便携版，约 18 MB，双击即用，不装服务、不写注册表、不常驻后台 |
+| `OmniSweep-v0.12.0.exe` | 主程序（原生版）。纯 Rust + Slint，约 7 MB，双击即用，不装服务、不写注册表、不常驻后台 |
+| `OmniSweep-v0.11.0.exe` | 上一版（Tauri / WebView2 界面），约 18 MB。原生版出问题时可对照 |
 | `omnisweep-cli-v0.11.0.exe` | 命令行。给脚本、定时任务、任何有终端的 AI 用；只读清单 + 提建议 |
 | `omnisweep-mcp-v0.11.0.exe` | 可选。MCP 服务端，给只有聊天界面、开不了终端的 AI 客户端用 |
 
