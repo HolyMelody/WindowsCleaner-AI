@@ -1,16 +1,11 @@
-import { useEffect, useState, useCallback, Suspense, lazy } from "react";
-import { makeStyles, tokens } from "@fluentui/react-components";
+import { useEffect, Suspense, lazy } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import TitleBar from "./components/TitleBar/TitleBar";
-import DiskInfo from "./components/DiskInfo/DiskInfo";
-import ActionButtons from "./components/ActionButtons/ActionButtons";
-import Footer from "./components/Footer/Footer";
+import HomeScreen from "./components/Home/HomeScreen";
 import { useTheme } from "./contexts/ThemeContext";
 import { loadSettings, saveSettings } from "./constants/settings";
 import type { AppSettings, AppTheme } from "./types/settings";
-import { useAutoSizeWindow } from "./hooks/useAutoSizeWindow";
 
 // 每个窗口都加载同一份 HTML，但只有自己的路由会被解析。
 // 主窗口因此不再需要下载和解析设置、关于、捐赠、自定义清理四套代码。
@@ -19,35 +14,9 @@ const SettingsWindow = lazy(() => import("./components/SettingsWindow/SettingsWi
 const AboutWindow = lazy(() => import("./components/AboutWindow/AboutWindow"));
 const DonateWindow = lazy(() => import("./components/DonateWindow/DonateWindow"));
 
-const useStyles = makeStyles({
-  root: {
-    display: "grid",
-    gridTemplateRows: "auto 1fr auto",
-    height: "100vh",
-    backgroundColor: tokens.colorNeutralBackground1,
-    overflow: "hidden",
-  },
-  main: {
-    display: "flex",
-    flexDirection: "column",
-    justifyContent: "center",
-    gap: "12px",
-    overflow: "hidden",
-  },
-});
-
 function App() {
-  const styles = useStyles();
   const { i18n } = useTranslation();
   const { setTheme } = useTheme();
-  const [refreshKey, setRefreshKey] = useState(0);
-  const isMainWindow = window.location.hash === "";
-
-  useAutoSizeWindow(isMainWindow);
-
-  const handleCleaned = useCallback(() => {
-    setRefreshKey((k) => k + 1);
-  }, []);
 
   useEffect(() => {
     const settings = loadSettings();
@@ -103,16 +72,7 @@ function App() {
     }
   }
 
-  return (
-    <div className={styles.root} data-auto-size-root>
-      <TitleBar />
-      <div className={styles.main} data-auto-size-main>
-        <DiskInfo key={refreshKey} />
-        <ActionButtons onCleaned={handleCleaned} />
-      </div>
-      <Footer />
-    </div>
-  );
+  return <HomeScreen />;
 }
 
 export default App;

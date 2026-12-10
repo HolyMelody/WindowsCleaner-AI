@@ -26,6 +26,8 @@
 | 用户文件夹迁移 | 可选目标盘（默认剩余空间最大的），原路径持久化，重启程序也能撤回；复制失败自动重试 |
 | C 盘空间体检 | 独立一页，只读：空间去向（Windows / Program Files / ProgramData / AppData / 回收站 / 页面文件）、能搬走的地方（npm、pnpm、pip、Cargo、Go、Gradle、Maven、NuGet、HuggingFace、Ollama、VS Code 扩展、Android 虚拟设备、Docker WSL、WSL vhdx）、新装软件默认位置（读注册表现值 + 一条可复制的 `reg add`）、四项只报告（Windows.old、Maven 仓库、NuGet 包、`C:\Windows\Installer`） |
 | 按需建窗 | 启动只建主窗口，其余窗口点进去才建；主 JS 包从 763 KB 拆到 622 KB + 按需面板；更新检查推到启动 15 秒后 |
+| 主界面（v0.10.0） | 480×640 深色极简：偈子标题、C 盘可用空间大字、D/E 次卡、一个主按钮；C 盘卡整块可点，直达「C 盘专清」并自动开扫；其余入口收进底部一行文字 |
+| 托盘与单实例（v0.10.0） | 托盘左键单击直接唤回主界面（还原 + 置顶 + 聚焦），右键才是菜单；Local\OmniSweep.SingleInstance 保证只有一个进程，重复打开只把老窗口叫出来 |
 | AI 分析 | 导出诊断快照给任意 AI 判断该删哪些；也可挂 MCP，让本机 AI 直接查询候选清单并提建议 |
 
 ## 命令行（首选入口）
@@ -133,3 +135,4 @@ cargo build --release --bin wc-cli --bin wc-mcp
 ## 许可证
 
 沿用上游 `v2` 分支的 CC BY-NC-SA 4.0：可自用、可改、可分享，禁止商用；转发衍生版本需保留署名并以相同协议共享。
+

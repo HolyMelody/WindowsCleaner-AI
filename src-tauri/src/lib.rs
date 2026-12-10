@@ -26,16 +26,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::sync::Mutex;
 use sysinfo::Disks;
-use tauri::{Manager, WindowEvent, Wry};
+use tauri::{Emitter, Manager, WindowEvent, Wry};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri_plugin_notification::NotificationExt;
 use winreg::enums::*;
 use winreg::RegKey;
 
 const APP_RUN_KEY: &str = "WindowsCleaner";
-const MAIN_WINDOW_WIDTH: f64 = 320.0;
-const MAIN_WINDOW_HEIGHT: f64 = 400.0;
+const MAIN_WINDOW_WIDTH: f64 = 480.0;
+const MAIN_WINDOW_HEIGHT: f64 = 640.0;
 
 fn windows_text_scale_factor() -> f64 {
     let value = RegKey::predef(HKEY_CURRENT_USER)
@@ -95,6 +95,9 @@ struct AppState {
     update_check_on_startup: Mutex<bool>,
     should_exit: Mutex<bool>,
     hide_on_startup: Mutex<bool>,
+    /// 主界面点了「C 盘专清」时，先把目标页记在这里。
+    /// 自定义清理窗口是点了才创建的，前端挂载完才拿到事件，先存后取比抢时序可靠。
+    pending_pane: Mutex<Option<String>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +217,60 @@ fn get_disk_info() -> Result<DiskInfo, String> {
     Err("C: drive not found".into())
 }
 
+/// 所有本地固定磁盘。主界面要一次列出 C/D/E，不再只盯着 C 盘。
+#[derive(Serialize)]
+struct DriveInfo {
+    mount: String,
+    letter: String,
+    label: String,
+    total: u64,
+    used: u64,
+    free: u64,
+}
+
+#[tauri::command]
+fn get_drives() -> Vec<DriveInfo> {
+    let disks = Disks::new_with_refreshed_list();
+    let mut out: Vec<DriveInfo> = Vec::new();
+    for disk in disks.list() {
+        // U 盘、移动硬盘不进主界面：它们不参与清理，列出来只会让人以为能清
+        if disk.is_removable() || disk.total_space() == 0 {
+            continue;
+        }
+        let mount = disk.mount_point().to_string_lossy().to_string();
+        let letter = mount.trim_end_matches('\\').to_string();
+        let name = disk.name().to_string_lossy().trim().to_string();
+        // sysinfo 在 Windows 上给的是"卷标＋盘符"（如"西涌客栈E"），
+        // 界面还要补一个 (E:)，不剥掉就成了"西涌客栈E (E:)"。
+        let bare = letter.trim_end_matches(':');
+        let mut label = name;
+        if !bare.is_empty() && label.len() > bare.len() && label.ends_with(bare) {
+            label.truncate(label.len() - bare.len());
+            label = label.trim().to_string();
+        }
+        if label.is_empty() {
+            label = format!("本地磁盘 ({letter})");
+        }
+        let total = disk.total_space();
+        let free = disk.available_space();
+        out.push(DriveInfo {
+            mount,
+            letter,
+            label,
+            total,
+            used: total.saturating_sub(free),
+            free,
+        });
+    }
+    // C 盘永远排第一
+    out.sort_by(|a, b| {
+        let a_sys = a.letter.eq_ignore_ascii_case("C:");
+        let b_sys = b.letter.eq_ignore_ascii_case("C:");
+        b_sys.cmp(&a_sys).then_with(|| a.letter.cmp(&b.letter))
+    });
+    out
+}
+
 fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(label) {
         // 自定义清理要放 26 张卡片，尺寸按屏幕工作区收一次，
@@ -230,6 +287,7 @@ fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> 
                 let _ = window.center();
             }
         }
+        let _ = window.unminimize();
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
@@ -353,8 +411,50 @@ fn last_clean_entries() -> u64 {
 }
 
 #[tauri::command]
-async fn open_custom_clean_window(app: tauri::AppHandle) -> Result<(), String> {
-    open_named_window(&app, "custom-clean")
+async fn open_custom_clean_window(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    pane: Option<String>,
+) -> Result<(), String> {
+    // 先把目标页存下来再建窗：窗口是点了才创建的，
+    // 建窗那一刻前端还没开始监听，早发的事件会掉在地上。
+    if let Some(section) = pane.clone() {
+        if let Ok(mut pending) = state.pending_pane.lock() {
+            *pending = Some(section);
+        }
+    }
+    open_named_window(&app, "custom-clean")?;
+    // 不管是新建还是早就开着，最后都再确认一次"还原 + 显示 + 聚焦"。
+    // 建窗路径里 Tauri 有时会把窗口留在隐藏态（等首帧），这里兜住。
+    if let Some(window) = app.get_webview_window("custom-clean") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(section) = pane.as_deref() {
+            // 任务栏上能看出停在哪一节，标题也就不再是笼统的"自定义清理"
+            let title = match section {
+                "disk" => "自定义清理 · C 盘",
+                "softwareMove" => "自定义清理 · 搬家迁移",
+                _ => "自定义清理",
+            };
+            let _ = window.set_title(title);
+        }
+    }
+    // 窗口已经开着的情况：直接推事件，切页不用等它重新挂载
+    if let Some(section) = pane {
+        let _ = app.emit("custom-clean-pane", section);
+    }
+    Ok(())
+}
+
+/// 自定义清理窗口挂载时取走主界面留下目标页（取一次即清空）
+#[tauri::command]
+fn take_pending_pane(state: tauri::State<'_, AppState>) -> Option<String> {
+    state
+        .pending_pane
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
 }
 
 #[tauri::command]
@@ -501,6 +601,21 @@ fn check_startup_update(app: &tauri::AppHandle) {
     });
 }
 
+fn wake_main(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        // 最小化过的窗口只 show 不会还原，必须显式 unminimize
+        let _ = window.unminimize();
+        window.show().map_err(|e| e.to_string())?;
+        // 无边框窗口偶尔 show 完还在别的窗口后面，用一次 topmost 开关顶上来
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_always_on_top(false);
+        window.set_focus().map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        open_named_window(app, "main")
+    }
+}
+
 fn build_tray(
     app: &tauri::AppHandle<Wry>,
     icon: tauri::image::Image<'_>,
@@ -517,9 +632,26 @@ fn build_tray(
         .icon(icon)
         .tooltip(tooltip)
         .menu(&menu)
+        // 左键直接唤回窗口，右键才出菜单。之前左键只弹菜单，
+        // 用户点完图标还得在菜单里再找一次，等于要两下。
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Err(err) = wake_main(tray.app_handle()) {
+                    logger::warn("tray", "唤回主界面失败", &err);
+                }
+            }
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
-                let _ = open_named_window(app, "main");
+                if let Err(err) = wake_main(app) {
+                    logger::warn("tray", "唤回主界面失败", &err);
+                }
             }
             "settings" => {
                 let _ = open_named_window(app, "settings");
@@ -550,8 +682,67 @@ pub fn c_drive_report(use_cache: bool) -> serde_json::Value {
     serde_json::to_value(disk::cached(true, !use_cache)).unwrap_or(JsonValue::Null)
 }
 
+#[cfg(windows)]
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(
+        attributes: *mut std::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn GetLastError() -> u32;
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut std::ffi::c_void;
+    fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd_show: i32) -> i32;
+    fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+}
+
+/// 单实例：第二次双击 exe 不再起新进程，而是把已经在跑的那个叫出来。
+/// 多开会让托盘里叠出好几个图标，点哪个都不像"自己"那个，看起来就像唤不回主界面。
+#[cfg(windows)]
+fn claim_single_instance() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let name = std::ffi::OsStr::new("Local\\OmniSweep.SingleInstance")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<u16>>();
+    let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        // 拿不到互斥体就别把自己拦在外面
+        return true;
+    }
+    // 句柄故意不释放：进程活着期间它就是那把锁
+    unsafe { GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
+/// 把已经存在的那个主窗口还原并顶到最前
+#[cfg(windows)]
+fn wake_existing_window() {
+    use std::os::windows::ffi::OsStrExt;
+    const SW_RESTORE: i32 = 9;
+    let title = std::ffi::OsStr::new("OmniSweep")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<u16>>();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if !claim_single_instance() {
+        wake_existing_window();
+        return;
+    }
+
     tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_opener::init())
@@ -580,7 +771,10 @@ pub fn run() {
             // show it only if hide_on_startup is disabled
             {
                 if let Some(main) = app.get_webview_window("main") {
+                    // 系统字号放大（125%/150%）时按同比例放大窗口，
+                    // 免得大字号用户被挤在 480×640 里看半截。
                     size_main_window_for_text(&main);
+                    let _ = main.set_min_size(Some(tauri::LogicalSize::new(420.0, 560.0)));
                 }
                 let config = load_startup_config(&app.handle());
                 if let Ok(mut hide) = app.state::<AppState>().hide_on_startup.lock() {
@@ -632,8 +826,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_windows_text_scale_factor,
             get_disk_info,
+            get_drives,
             fetch_app_version,
             open_custom_clean_window,
+            take_pending_pane,
             open_settings_window,
             open_about_window,
             open_donate_window,

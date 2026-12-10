@@ -1,6 +1,6 @@
 [package]
 name = "wc"
-version = "0.9.0"
+version = "0.10.0"
 description = "Windows Cleaner"
 authors = ["DaYe"]
 edition = "2021"

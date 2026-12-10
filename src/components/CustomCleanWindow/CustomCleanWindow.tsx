@@ -1,5 +1,7 @@
-import { Component, Suspense, lazy, useCallback, useState } from "react";
+import { Component, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { makeStyles, tokens, Text, Spinner } from "@fluentui/react-components";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import TitleBar from "../TitleBar/TitleBar";
 import GeneralCleanPanel from "./GeneralCleanPanel";
@@ -86,6 +88,20 @@ function saveOptions(options: CleanOptionId[]) {
   localStorage.setItem(CC_OPTIONS_KEY, JSON.stringify(options));
 }
 
+const SECTIONS: CustomCleanSection[] = [
+  "general",
+  "scheduled",
+  "disk",
+  "advanced",
+  "softwareMove",
+];
+
+function asSection(value: unknown): CustomCleanSection | null {
+  return typeof value === "string" && SECTIONS.includes(value as CustomCleanSection)
+    ? (value as CustomCleanSection)
+    : null;
+}
+
 export default function CustomCleanWindow() {
   const styles = useStyles();
   const { t } = useTranslation();
@@ -100,6 +116,28 @@ export default function CustomCleanWindow() {
   const handleSelectedOptionsChange = useCallback((options: CleanOptionId[]) => {
     setSelectedOptions(options);
     saveOptions(options);
+  }, []);
+
+  // 从主界面的 C 盘卡点进来时，直接停在「C 盘专清」。
+  // 挂载前就存进后端的用 take_pending_pane 取，窗口已开着的用事件当场切。
+  useEffect(() => {
+    let alive = true;
+    invoke<string | null>("take_pending_pane")
+      .then((pane) => {
+        const target = asSection(pane);
+        if (alive && target) setSection(target);
+      })
+      .catch(() => {});
+
+    const unlisten = listen<string>("custom-clean-pane", (event) => {
+      const target = asSection(event.payload);
+      if (alive && target) setSection(target);
+    }).catch(() => {});
+
+    return () => {
+      alive = false;
+      unlisten.then((fn) => fn?.()).catch(() => {});
+    };
   }, []);
 
   const renderContent = () => {

@@ -12,12 +12,12 @@
     "windows": [
       {
         "label": "main",
-        "title": "WindowsCleaner",
-        "width": 320,
-        "height": 400,
-        "resizable": false,
-        "minWidth": 320,
-        "minHeight": 360,
+        "title": "OmniSweep",
+        "width": 480,
+        "height": 640,
+        "resizable": true,
+        "minWidth": 420,
+        "minHeight": 560,
         "decorations": false,
         "transparent": false,
         "center": true,
