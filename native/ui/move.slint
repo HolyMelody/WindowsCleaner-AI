@@ -1,41 +1,17 @@
-// OmniSweep 原生版 · 搬家迁移
-// 把装在 C 盘的软件搬到别的盘，原位留目录联接，路径不变。
+// 搬家迁移（徙）：把装在 C 盘的软件搬到别的盘，原位留目录联接，路径不变。
+import { T } from "theme.slint";
+import { AppRow, RecRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
 
-export struct AppRow {
-    key: string,
-    name: string,
-    path: string,
-    size: string,
-    state: string,
-    moved: bool,
-    src: string,
-}
+export component MovePane inherits Rectangle {
+    background: transparent;
 
-export struct RecRow {
-    key: string,
-    name: string,
-    from: string,
-    to: string,
-    size: string,
-}
-
-export component MoveWindow inherits Window {
-    no-frame: true;
-    title: "OmniSweep · 搬家迁移";
-    width: 1120px;
-    height: 900px;
-    background: #0a0a0b;
-    default-font-family: "OmniSerif";
-    default-font-size: 12px;
-
-    in property <[AppRow]> apps;
-    in property <[RecRow]> records;
-    in property <[string]> drives;
+    in property <[AppRow]> apps: [];
+    in property <[RecRow]> records: [];
+    in property <[string]> drives: [];
     in property <bool> busy: false;
     in property <string> hint: "";
     in property <float> progress: 0;
-
     in property <int> picked: -1;
     in property <int> drive-index: 0;
     in property <string> sel-name: "";
@@ -44,7 +20,6 @@ export component MoveWindow inherits Window {
     in property <bool> sel-moved: false;
 
     callback pick(int);
-    callback win-cmd(string);
     callback pick-drive(int);
     callback start();
     callback undo(string);
@@ -53,106 +28,111 @@ export component MoveWindow inherits Window {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 44px;
-        padding-right: 44px;
-        padding-top: 70px;
-        padding-bottom: 26px;
+        padding-left: 36px;
+        padding-right: 36px;
+        padding-top: 22px;
+        padding-bottom: 20px;
         spacing: 0px;
 
         HorizontalLayout {
+            spacing: 12px;
             Text {
-                text: "搬家迁移";
-                color: #f4f4f6;
-                font-size: 26px;
-                letter-spacing: 2px;
-                vertical-alignment: bottom;
+                text: "徙";
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
+                vertical-alignment: center;
             }
-            Rectangle { width: 16px; }
+            Rectangle { width: 4px; }
             Text {
                 text: "把软件搬到别的盘，原位留一个目录联接，路径不变、图标不换";
-                color: #6f6f76;
-                font-size: 12px;
-                vertical-alignment: bottom;
+                color: T.ink-3;
+                font-size: 11.5px;
+                vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.busy ? "处理中…" : "重新扫描";
-                color: root.busy ? #3f3f45 : #8a8a90;
+                color: root.busy ? #C6C3BD : T.ink-2;
                 font-size: 12px;
-                vertical-alignment: bottom;
+                letter-spacing: 1px;
+                vertical-alignment: center;
                 rescan-hit := TouchArea {
                     clicked => { if (!root.busy) { root.rescan(); } }
                 }
             }
         }
 
-        Rectangle { height: 22px; }
+        Rectangle { height: 18px; }
 
         HorizontalLayout {
+            vertical-stretch: 1;
             spacing: 24px;
 
             // ── 左：可搬移的软件 ──
             Rectangle {
                 horizontal-stretch: 1;
-                background: #0e0e11;
-                border-radius: 12px;
+                background: T.card;
+                border-radius: 6px;
                 border-width: 1px;
-                border-color: #1f1f25;
+                border-color: T.hair;
 
                 VerticalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 10px;
-                    padding-bottom: 10px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 14px;
+                    padding-bottom: 8px;
                     spacing: 0px;
 
                     Text {
                         text: "装在 C 盘的软件 · 按占用排序";
-                        color: #4f4f56;
-                        font-size: 11px;
+                        color: T.ink-3;
+                        font-size: 10px;
                         letter-spacing: 2px;
                     }
 
-                    Rectangle { height: 8px; }
+                    Rectangle { height: 10px; }
 
                     Rectangle {
                         vertical-stretch: 1;
+                        clip: true;
 
                         flick-a := Flickable {
                             width: parent.width;
                             height: parent.height;
                             interactive: true;
                             viewport-width: self.width;
-                            viewport-height: max(48px * root.apps.length, self.height);
+                            viewport-height: max(42px * root.apps.length, self.height);
 
                             list-a := VerticalLayout {
                                 width: flick-a.viewport-width;
-                                height: 48px * root.apps.length;
+                                height: 42px * root.apps.length;
 
                                 for a[i] in root.apps : Rectangle {
-                                    height: 48px;
-                                    border-radius: 8px;
-                                    background: root.picked == i ? #18181d : transparent;
+                                    height: 42px;
+                                    border-radius: 4px;
+                                    background: root.picked == i ? #F3F0EB : (hit-a.has-hover ? #F8F6F2 : transparent);
 
                                     HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
+                                        padding-left: 8px;
+                                        padding-right: 8px;
                                         spacing: 10px;
 
                                         VerticalLayout {
                                             alignment: center;
-                                            spacing: 2px;
+                                            spacing: 1px;
 
                                             Text {
                                                 text: a.name;
-                                                color: a.moved ? #6f6f76 : #dedee2;
-                                                font-size: 13px;
+                                                color: a.moved ? T.ink-3 : T.ink;
+                                                font-size: 12.5px;
                                                 overflow: elide;
                                             }
                                             Text {
                                                 text: a.path;
-                                                color: #4a4a50;
-                                                font-size: 10px;
+                                                color: T.ink-3;
+                                                font-size: 9.5px;
                                                 overflow: elide;
                                             }
                                         }
@@ -161,13 +141,13 @@ export component MoveWindow inherits Window {
 
                                         Text {
                                             text: a.state;
-                                            color: #6f6f76;
-                                            font-size: 11px;
+                                            color: T.accent;
+                                            font-size: 10.5px;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: a.size;
-                                            color: #8a8a90;
+                                            color: T.ink-2;
                                             font-size: 12px;
                                             vertical-alignment: center;
                                             min-width: 62px;
@@ -175,11 +155,18 @@ export component MoveWindow inherits Window {
                                         }
                                     }
 
-                                    TouchArea {
-                                        clicked => { root.pick(i); }
-                                    }
+                                    hit-a := TouchArea { clicked => { root.pick(i); } }
                                 }
                             }
+
+                        Rectangle {
+                            x: parent.width - 2px;
+                            width: 2px;
+                            visible: flick-a.viewport-height > flick-a.height;
+                            height: max(20px, parent.height * (flick-a.height / flick-a.viewport-height));
+                            y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick-a.viewport-y / (flick-a.viewport-height - flick-a.height)));
+                            background: #DCD8D1;
+                        }
                         }
                     }
                 }
@@ -187,71 +174,69 @@ export component MoveWindow inherits Window {
 
             // ── 右：目标 + 操作 ──
             Rectangle {
-                width: 316px;
-                background: #0e0e11;
-                border-radius: 12px;
+                width: 272px;
+                background: T.card;
+                border-radius: 6px;
                 border-width: 1px;
-                border-color: #1f1f25;
+                border-color: T.hair;
 
                 VerticalLayout {
-                    padding: 22px;
+                    padding: 20px;
                     spacing: 0px;
 
                     Text {
                         text: "搬到哪里";
-                        color: #4f4f56;
-                        font-size: 11px;
+                        color: T.ink-3;
+                        font-size: 10px;
                         letter-spacing: 2px;
                     }
 
                     Rectangle { height: 10px; }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         for d[j] in root.drives : Rectangle {
-                            width: 54px;
-                            height: 32px;
-                            border-radius: 8px;
-                            background: root.drive-index == j ? #f0f0f2 : #16161a;
-                            border-width: 1px;
-                            border-color: root.drive-index == j ? #f0f0f2 : #232329;
+                            width: 50px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: root.drive-index == j ? T.ink : #F4F1EC;
                             Text {
+                                width: parent.width;
+                                height: parent.height;
                                 text: d;
-                                color: root.drive-index == j ? #0a0a0b : #a0a0a6;
-                                font-size: 12px;
+                                color: root.drive-index == j ? #FAF9F7 : T.ink-2;
+                                font-size: 11.5px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
-                            TouchArea {
-                                clicked => { root.pick-drive(j); }
-                            }
+                            TouchArea { clicked => { root.pick-drive(j); } }
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
 
-                    Rectangle { height: 22px; }
-                    Rectangle { height: 1px; background: #1c1c21; }
                     Rectangle { height: 18px; }
+                    Rectangle { height: 1px; background: T.hair; }
+                    Rectangle { height: 16px; }
 
                     Text {
                         text: root.sel-name == "" ? "还没选软件" : root.sel-name;
-                        color: #e6e6e8;
-                        font-size: 15px;
+                        color: root.sel-name == "" ? T.ink-3 : T.ink;
+                        font-size: 14px;
                         overflow: elide;
                     }
-                    Rectangle { height: 6px; }
+                    Rectangle { height: 5px; }
                     Text {
                         text: root.sel-path;
-                        color: #56565c;
-                        font-size: 10px;
+                        color: T.ink-3;
+                        font-size: 9.5px;
                         wrap: word-wrap;
-                        max-height: 44px;
+                        max-height: 40px;
                         overflow: elide;
                     }
                     Rectangle { height: 10px; }
                     Text {
-                        text: root.sel-size == "" ? "" : root.sel-size + " · 搬走后 C 盘腾出这么多";
-                        color: #7a7a81;
+                        text: root.sel-size == "" ? "" : "搬走后 C 盘腾出 " + root.sel-size;
+                        color: T.ink-2;
                         font-size: 11px;
                     }
 
@@ -259,30 +244,31 @@ export component MoveWindow inherits Window {
 
                     Rectangle {
                         visible: root.progress > 0 && root.progress < 1;
-                        height: 3px;
-                        border-radius: 2px;
-                        background: #1c1c21;
+                        height: 2px;
+                        background: T.hair;
                         Rectangle {
                             width: parent.width * root.progress;
                             height: parent.height;
-                            border-radius: 2px;
-                            background: #e8e8ea;
+                            background: T.accent;
                         }
                     }
-                    Rectangle { height: 10px; }
+                    Rectangle { height: 12px; }
 
                     Rectangle {
-                        height: 48px;
-                        border-radius: 10px;
-                        background: root.busy ? #2a2a31 : #f0f0f2;
+                        height: 40px;
+                        border-radius: 6px;
+                        background: (root.busy || root.picked < 0) ? #EFECE7 : (go.has-hover ? #2C2C33 : T.ink);
                         Text {
+                            width: parent.width;
+                            height: parent.height;
                             text: root.sel-moved ? "已经搬过了" : (root.busy ? "正在搬…" : "开始搬移");
-                            color: root.busy ? #6f6f76 : #0a0a0b;
-                            font-size: 14px;
+                            color: (root.busy || root.picked < 0) ? #B4B1AB : #FAF9F7;
+                            font-size: 12.5px;
+                            letter-spacing: 1.5px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
-                        TouchArea {
+                        go := TouchArea {
                             clicked => {
                                 if (!root.busy && root.picked >= 0 && !root.sel-moved) {
                                     root.start();
@@ -295,183 +281,101 @@ export component MoveWindow inherits Window {
 
                     Text {
                         text: root.hint;
-                        color: #6f6f76;
-                        font-size: 11px;
+                        color: T.ink-3;
+                        font-size: 10.5px;
                         wrap: word-wrap;
-                        max-height: 64px;
+                        max-height: 56px;
+                        overflow: elide;
                     }
                 }
             }
         }
 
-        Rectangle { height: 20px; }
+        Rectangle { height: 10px; }
 
         // ── 已迁移 ──
-        Rectangle {
-            height: 46px;
-            HorizontalLayout {
-                Text {
-                    text: "已迁移 " + root.records.length + " 项";
-                    color: #4f4f56;
-                    font-size: 11px;
-                    letter-spacing: 2px;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: "撤回想换回原位就点这里";
-                    color: #3f3f45;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
+        HorizontalLayout {
+            height: 26px;
+            Text {
+                text: "已迁移 " + root.records.length + " 项";
+                color: T.ink-3;
+                font-size: 10px;
+                letter-spacing: 2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "撤回就是换回原位";
+                color: #C0BCB5;
+                font-size: 10px;
+                vertical-alignment: center;
             }
         }
 
         flick-b := Flickable {
-            height: min(44px * root.records.length, 88px);
+            height: min(38px * root.records.length, 80px);
             interactive: true;
-            viewport-height: max(44px * root.records.length, self.height);
+            viewport-height: max(38px * root.records.length, self.height);
             viewport-width: self.width;
 
             list-b := VerticalLayout {
                 width: flick-b.viewport-width;
-                height: 44px * root.records.length;
+                height: 38px * root.records.length;
 
                 for r[k] in root.records : Rectangle {
-                    height: 44px;
-                HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    spacing: 10px;
-                    Text {
-                        text: r.name;
-                        color: #cfcfd4;
-                        font-size: 12px;
-                        min-width: 140px;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: r.from + "  →  " + r.to;
-                        color: #4f4f56;
-                        font-size: 10px;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: r.size;
-                        color: #7a7a81;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
+                    height: 40px;
                     Rectangle {
-                        width: 52px;
-                        height: 26px;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: #2a2a31;
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: T.hair;
+                    }
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 2px;
+                        spacing: 10px;
                         Text {
-                            text: "撤回";
-                            color: #b8b6b1;
-                            font-size: 11px;
-                            horizontal-alignment: center;
+                            text: r.name;
+                            color: T.ink;
+                            font-size: 11.5px;
+                            min-width: 130px;
+                            overflow: elide;
                             vertical-alignment: center;
                         }
-                        TouchArea {
-                            clicked => { root.undo(r.key); }
+                        Text {
+                            text: r.from + "  →  " + r.to;
+                            color: T.ink-3;
+                            font-size: 9.5px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: r.size;
+                            color: T.ink-2;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 50px;
+                            height: 24px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: #DCD8D1;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "撤回";
+                                color: T.ink-2;
+                                font-size: 10.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea { clicked => { root.undo(r.key); } }
                         }
                     }
                 }
-                Rectangle {
-                    y: parent.height - 1px;
-                    width: 100%;
-                    height: 1px;
-                    background: #17171b;
-                }
-            }
             }
         }
     }
-
-    // ── 自绘标题栏 ─────────────────────────────────
-    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 40px;
-        background: #0c0c0e;
-
-        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
-
-        Text {
-            x: 20px;
-            y: 0;
-            height: parent.height;
-            vertical-alignment: center;
-            text: root.title;
-            color: #82828a;
-            font-size: 11px;
-            letter-spacing: 2px;
-        }
-
-        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
-        TouchArea {
-            x: 0;
-            y: 0;
-            width: parent.width - 88px;
-            height: parent.height;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) {
-                    root.win-cmd("drag");
-                }
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 88px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("min"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "—";
-                color: #8f8f96;
-                font-size: 11px;
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 44px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("close"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "×";
-                color: #a2a2a9;
-                font-size: 15px;
-            }
-        }
-    }
-
-
-    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        background: transparent;
-        border-width: 1px;
-        border-color: #22222a;
-    }
-
 }

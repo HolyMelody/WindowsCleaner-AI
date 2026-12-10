@@ -1,0 +1,407 @@
+// OmniSweep · 单窗口外壳
+// 一个窗口、一条标题栏、一个左栏；切页只换右边那块内容，不再开新窗口。
+import { T } from "theme.slint";
+import { DriveRow, CleanRow, AppRow, RecRow } from "types.slint";
+import { HomePane } from "home.slint";
+import { DiskPane } from "disk.slint";
+import { MovePane } from "move.slint";
+import { SettingsPane } from "settings.slint";
+import { AboutPane } from "about.slint";
+import "../fonts/ui-serif.ttf";
+import "../fonts/ui-latin-italic.ttf";
+
+component NavRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> tag: "";
+    in property <bool> active: false;
+    callback picked();
+
+    height: 36px;
+    border-radius: 6px;
+    background: root.active ? T.rail-active : (hit.has-hover ? #1A1A1D : transparent);
+
+    hit := TouchArea { clicked => { root.picked(); } }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: root.active ? T.rail-strong : #9A9BA3;
+            font-size: 13px;
+            letter-spacing: 1px;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.tag;
+            color: root.active ? #6E6F78 : #4E4F56;
+            font-size: 10px;
+            letter-spacing: 0.5px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Shell inherits Window {
+    no-frame: true;
+    title: "OmniSweep";
+    width: 1040px;
+    height: 680px;
+    background: root.page == 0 ? T.night : T.paper;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+
+    in-out property <int> page: 0;
+    in-out property <string> page-name: "概览";
+
+    // ── 概览 ──
+    in-out property <string> home-left: "—";
+    in-out property <string> home-used: "—";
+    in-out property <string> home-total: "—";
+    in-out property <string> home-foot: "";
+    in-out property <string> home-arc: "";
+    in-out property <[DriveRow]> home-others: [];
+    in-out property <bool> home-busy: false;
+
+    // ── 涤除 ──
+    in-out property <string> disk-title: "涤除";
+    in-out property <bool> disk-areas-on: true;
+    in-out property <[CleanRow]> disk-rows: [];
+    in-out property <[CleanRow]> disk-areas: [];
+    in-out property <string> disk-left: "—";
+    in-out property <string> disk-sub: "";
+    in-out property <float> disk-pct: 0;
+    in-out property <bool> disk-busy: false;
+    in-out property <float> disk-progress: 0;
+    in-out property <string> disk-hint: "";
+    in-out property <int> disk-count: 0;
+    in-out property <string> disk-selection: "没有勾选";
+
+    // ── 徙 ──
+    in-out property <[AppRow]> move-apps: [];
+    in-out property <[RecRow]> move-records: [];
+    in-out property <[string]> move-drives: [];
+    in-out property <bool> move-busy: false;
+    in-out property <string> move-hint: "";
+    in-out property <float> move-progress: 0;
+    in-out property <int> move-picked: -1;
+    in-out property <int> move-drive: 0;
+    in-out property <string> move-name: "";
+    in-out property <string> move-path: "";
+    in-out property <string> move-size: "";
+    in-out property <bool> move-moved: false;
+
+    // ── 守静 ──
+    in-out property <bool> set-recycle: true;
+    in-out property <bool> set-manifest: true;
+    in-out property <bool> set-tray: true;
+    in-out property <[string]> set-exclusions: [];
+    in-out property <string> set-version: "";
+    in-out property <string> set-hint: "";
+
+    // ── 玄同 ──
+    in-out property <string> about-version: "";
+
+    callback win-cmd(string);
+    callback goto(int);
+    callback home-clean();
+    callback home-undo();
+    callback home-open(string);
+    callback home-drive(string);
+    callback disk-toggle(int);
+    callback disk-run();
+    callback disk-rescan();
+    callback move-pick(int);
+    callback move-drive-index(int);
+    callback move-start();
+    callback move-undo(string);
+    callback move-rescan();
+    callback set-recycle-toggle();
+    callback set-manifest-toggle();
+    callback set-tray-toggle();
+    callback set-open-path(string);
+    callback set-add-exclusion();
+    callback set-remove-exclusion(int);
+    callback about-open-url(string);
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        // ── 自绘标题栏（40px，随页面明暗）──
+        Rectangle {
+            height: 40px;
+            background: root.page == 0 ? T.night : T.paper;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: root.page == 0 ? T.night-hair : T.hair;
+            }
+            Text {
+                x: 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.page == 0 ? "" : "OMNISWEEP  ·  " + root.page-name;
+                color: root.page == 0 ? #5A5B63 : #A2A1A0;
+                font-size: 10px;
+                letter-spacing: 2px;
+            }
+            // 拖拽区
+            TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width - 88px;
+                height: parent.height;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) {
+                        root.win-cmd("drag");
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - 88px;
+                width: 44px;
+                height: parent.height;
+                TouchArea { clicked => { root.win-cmd("min"); } }
+                Rectangle {
+                    width: 9px; height: 1px;
+                    x: (parent.width - 9px) / 2;
+                    y: (parent.height - 1px) / 2;
+                    background: root.page == 0 ? #5A5B63 : #A2A1A0;
+                }
+            }
+            Rectangle {
+                x: parent.width - 44px;
+                width: 44px;
+                height: parent.height;
+                TouchArea { clicked => { root.win-cmd("close"); } }
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: "×";
+                    color: root.page == 0 ? #5A5B63 : #A2A1A0;
+                    font-size: 14px;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // ── 左栏：常驻深色 ──
+            Rectangle {
+                width: 200px;
+                background: T.rail;
+
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 22px;
+                    padding-bottom: 18px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 34px;
+                        padding-left: 12px;
+                        spacing: 9px;
+                        Rectangle {
+                            width: 17px;
+                            height: 17px;
+                            Path {
+                                width: 17px;
+                                height: 17px;
+                                viewbox-width: 20;
+                                viewbox-height: 20;
+                                commands: "M 10 2 A 8 8 0 1 1 10 18 A 8 8 0 1 1 10 2";
+                                fill: transparent;
+                                stroke: #EDECEA;
+                                stroke-width: 1.2px;
+                            }
+                            Path {
+                                width: 17px;
+                                height: 17px;
+                                viewbox-width: 20;
+                                viewbox-height: 20;
+                                commands: "M 10 2 A 8 8 0 0 1 10 18 A 4 4 0 0 1 10 10 A 4 4 0 0 0 10 2 Z";
+                                fill: #EDECEA;
+                            }
+                        }
+                        Text {
+                            text: "OMNISWEEP";
+                            color: #4C4D54;
+                            font-size: 9.5px;
+                            letter-spacing: 2.2px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { height: 10px; }
+
+                    NavRow {
+                        label: "虚室";
+                        tag: "概览";
+                        active: root.page == 0;
+                        picked => { root.goto(0); }
+                    }
+                    NavRow {
+                        label: "涤除";
+                        tag: "C 盘";
+                        active: root.page == 1;
+                        picked => { root.goto(1); }
+                    }
+                    NavRow {
+                        label: "徙";
+                        tag: "搬家";
+                        active: root.page == 2;
+                        picked => { root.goto(2); }
+                    }
+                    NavRow {
+                        label: "守静";
+                        tag: "设置";
+                        active: root.page == 3;
+                        picked => { root.goto(3); }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    NavRow {
+                        label: "玄同";
+                        tag: "关于";
+                        active: root.page == 4;
+                        picked => { root.goto(4); }
+                    }
+
+                    Rectangle { height: 16px; }
+
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 4px;
+                        spacing: 9px;
+                        Text {
+                            text: "时时勤拂拭，勿使惹尘埃。";
+                            color: #787981;
+                            font-size: 11.5px;
+                            font-family: "OmniSerif";
+                            letter-spacing: 0.5px;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "Sweep each day, lest dust gather.";
+                            color: #5A5B63;
+                            font-size: 10px;
+                            font-family: "OmniSerif Italic";
+                            letter-spacing: 0.2px;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // ── 右侧内容区：只换这一块 ──
+            content := Rectangle {
+                horizontal-stretch: 1;
+
+                if root.page == 0 : HomePane {
+                    width: content.width;
+                    height: content.height;
+                    left: root.home-left;
+                    used: root.home-used;
+                    total: root.home-total;
+                    foot: root.home-foot;
+                    arc: root.home-arc;
+                    others: root.home-others;
+                    busy: root.home-busy;
+                    clean => { root.home-clean(); }
+                    undo => { root.home-undo(); }
+                    open => { root.home-open("disk"); }
+                    open-drive(l) => { root.home-drive(l); }
+                }
+
+                if root.page == 1 : DiskPane {
+                    width: content.width;
+                    height: content.height;
+                    title: root.disk-title;
+                    areas-on: root.disk-areas-on;
+                    rows: root.disk-rows;
+                    areas: root.disk-areas;
+                    left: root.disk-left;
+                    sub: root.disk-sub;
+                    pct: root.disk-pct;
+                    busy: root.disk-busy;
+                    progress: root.disk-progress;
+                    hint: root.disk-hint;
+                    count: root.disk-count;
+                    selection: root.disk-selection;
+                    toggle(i) => { root.disk-toggle(i); }
+                    run => { root.disk-run(); }
+                    rescan => { root.disk-rescan(); }
+                }
+
+                if root.page == 2 : MovePane {
+                    width: content.width;
+                    height: content.height;
+                    apps: root.move-apps;
+                    records: root.move-records;
+                    drives: root.move-drives;
+                    busy: root.move-busy;
+                    hint: root.move-hint;
+                    progress: root.move-progress;
+                    picked: root.move-picked;
+                    drive-index: root.move-drive;
+                    sel-name: root.move-name;
+                    sel-path: root.move-path;
+                    sel-size: root.move-size;
+                    sel-moved: root.move-moved;
+                    pick(i) => { root.move-pick(i); }
+                    pick-drive(i) => { root.move-drive-index(i); }
+                    start => { root.move-start(); }
+                    undo(k) => { root.move-undo(k); }
+                    rescan => { root.move-rescan(); }
+                }
+
+                if root.page == 3 : SettingsPane {
+                    width: content.width;
+                    height: content.height;
+                    recycle: root.set-recycle;
+                    manifest: root.set-manifest;
+                    tray-on-close: root.set-tray;
+                    exclusions: root.set-exclusions;
+                    version: root.set-version;
+                    hint: root.set-hint;
+                    toggle-recycle => { root.set-recycle-toggle(); }
+                    toggle-manifest => { root.set-manifest-toggle(); }
+                    toggle-tray => { root.set-tray-toggle(); }
+                    open-path(k) => { root.set-open-path(k); }
+                    add-exclusion => { root.set-add-exclusion(); }
+                    remove-exclusion(i) => { root.set-remove-exclusion(i); }
+                }
+
+                if root.page == 4 : AboutPane {
+                    width: content.width;
+                    height: content.height;
+                    version: root.about-version;
+                    open-url(k) => { root.about-open-url(k); }
+                }
+            }
+        }
+    }
+
+    // 没有系统边框，自己描一圈
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        border-width: 1px;
+        border-color: root.page == 0 ? #232328 : #E2DED7;
+    }
+}

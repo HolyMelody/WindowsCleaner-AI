@@ -1,0 +1,34 @@
+// 全局数值系统：颜色、圆角、间距都从这里取，禁止在页面里手写新色号。
+// 深色只给「概览」和左栏；其余页面用纸白 + 墨。
+
+export global T {
+    // 纸白一侧
+    out property <color> paper: #FAF9F7;
+    out property <color> card: #FFFFFF;
+    out property <color> ink: #1B1B1F;
+    out property <color> ink-2: #6B6B70;
+    out property <color> ink-3: #9B9B9F;
+    out property <color> hair: #E9E6E0;
+    out property <color> hair-2: #F1EEE9;
+    out property <color> accent: #2F6B57;
+    out property <color> accent-2: #4E8A74;
+
+    // 左栏（常驻深色）
+    out property <color> rail: #131315;
+    out property <color> rail-2: #101012;
+    out property <color> rail-text: #84858E;
+    out property <color> rail-text-2: #55565E;
+    out property <color> rail-strong: #EDECEA;
+    out property <color> rail-active: #1E1E22;
+
+    // 夜侧（概览）
+    out property <color> night: #141416;
+    out property <color> night-2: #17171A;
+    out property <color> night-hair: #25252A;
+    out property <color> night-text: #EDECEA;
+    out property <color> night-text-2: #8B8D98;
+    out property <color> night-text-3: #5F6068;
+    out property <color> night-accent: #6FA28C;
+
+    out property <length> r: 6px;
+}

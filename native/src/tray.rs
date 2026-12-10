@@ -403,13 +403,13 @@ fn show_menu(hwnd: isize) {
         match picked as usize {
             CMD_OPEN => show_main(),
             CMD_DISK => {
-                let _ = slint::invoke_from_event_loop(|| crate::open_disk("C 盘专清", true));
+                crate::request_page(1);
             }
             CMD_MOVE => {
-                let _ = slint::invoke_from_event_loop(crate::open_move);
+                crate::request_page(2);
             }
             CMD_SETTINGS => {
-                let _ = slint::invoke_from_event_loop(crate::open_settings);
+                crate::request_page(3);
             }
             CMD_QUIT => {
                 EXITING.store(true, Ordering::SeqCst);

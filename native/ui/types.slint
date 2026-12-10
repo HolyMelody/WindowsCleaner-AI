@@ -1,0 +1,36 @@
+// 各页共用的行结构。字段一律由 Rust 侧算好后填进来。
+
+export struct DriveRow {
+    letter: string,
+    used: string,
+    total: string,
+    left: string,
+}
+
+export struct CleanRow {
+    title: string,
+    size: string,
+    note: string,
+    checked: bool,
+    danger: bool,
+    key: int,
+    bytes: float,
+}
+
+export struct AppRow {
+    key: string,
+    name: string,
+    path: string,
+    size: string,
+    state: string,
+    moved: bool,
+    src: string,
+}
+
+export struct RecRow {
+    key: string,
+    name: string,
+    from: string,
+    to: string,
+    size: string,
+}

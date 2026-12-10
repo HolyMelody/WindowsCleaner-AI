@@ -44,6 +44,13 @@ const DRIVE_FIXED: u32 = 3;
 const MB: f64 = 1024.0 * 1024.0;
 const GB: f64 = MB * 1024.0;
 
+/// 左侧栏的五个页：0 概览 / 1 涤除 / 2 徙 / 3 守静 / 4 玄同
+const PAGE_HOME: i32 = 0;
+const PAGE_DISK: i32 = 1;
+const PAGE_MOVE: i32 = 2;
+const PAGE_SETTINGS: i32 = 3;
+const PAGE_ABOUT: i32 = 4;
+
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
@@ -97,6 +104,17 @@ fn human(bytes: u64) -> String {
     }
 }
 
+/// 量环那段弧：从正上方顺时针画 frac 圈。传的是 SVG path，直接喂给 Slint 的 Path。
+fn arc_path(frac: f64) -> String {
+    let f = frac.clamp(0.0005, 0.9995);
+    let (cx, cy, r) = (120.0f64, 120.0f64, 104.0f64);
+    let a = f * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
+    let x = cx + r * a.cos();
+    let y = cy + r * a.sin();
+    let large = if f > 0.5 { 1 } else { 0 };
+    format!("M 120 16 A 104 104 0 {large} 1 {x:.2} {y:.2}")
+}
+
 /// C 盘专清这一页拿到的全部条目，下标即界面的 key。
 fn all_options() -> Vec<CleanOption> {
     let mut v: Vec<CleanOption> = clean::quick_options().to_vec();
@@ -142,13 +160,64 @@ fn note_of(o: CleanOption) -> &'static str {
     }
 }
 
-fn fill_c_usage(ui: &MainWindow) {
-    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
-        ui.set_c_used(format!("{:.1}", c.used).into());
-        ui.set_c_total(format!("{:.1}", c.total).into());
-        ui.set_c_pct((c.used / c.total * 100.0) as f32);
-        ui.set_c_pct_label(format!("{:.0}%", c.used / c.total * 100.0).into());
+/// 概览页的全部数字：主数字是「剩余」，不是「已用」。
+fn fill_home(ui: &Shell) {
+    let disks = read_disks();
+    if let Some(c) = disks.iter().find(|d| d.letter == "C:") {
+        let left = c.total - c.used;
+        ui.set_home_used(format!("{:.1}", c.used).into());
+        ui.set_home_total(format!("{:.1}", c.total).into());
+        ui.set_home_left(format!("{:.1}", left).into());
+        ui.set_home_arc(arc_path(left / c.total).into());
     }
+    let others: Vec<DriveRow> = disks
+        .iter()
+        .filter(|d| d.letter != "C:")
+        .map(|d| DriveRow {
+            letter: d.letter.clone().into(),
+            used: format!("{:.1}", d.used).into(),
+            total: format!("{:.1}", d.total).into(),
+            left: format!("{:.1}", d.total - d.used).into(),
+        })
+        .collect();
+    ui.set_home_others(ModelRc::new(VecModel::from(others)));
+}
+
+/// 涤除页的容量口径：主数字同样是「剩余」。
+fn fill_disk_usage(ui: &Shell) {
+    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
+        let left = c.total - c.used;
+        ui.set_disk_left(format!("{:.1}", left).into());
+        ui.set_disk_sub(
+            format!(
+                "共 {:.1} GB · 已用 {:.1} GB（{:.0}%）",
+                c.total,
+                c.used,
+                c.used / c.total * 100.0
+            )
+            .into(),
+        );
+        ui.set_disk_pct((c.used / c.total * 100.0) as f32);
+    }
+}
+
+// 托盘在别的线程上，拿不到窗口句柄；把弱引用挂在 UI 线程的 thread-local 里，
+// 由托盘发一条「切到第几页」的请求，闭包回到 UI 线程再取。
+thread_local! {
+    static UI_HANDLE: std::cell::RefCell<Option<slint::Weak<Shell>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub(crate) fn request_page(page: i32) {
+    let _ = slint::invoke_from_event_loop(move || {
+        UI_HANDLE.with(|h| {
+            if let Some(w) = h.borrow().as_ref() {
+                if let Some(ui) = w.upgrade() {
+                    goto(&ui, page);
+                }
+            }
+        });
+    });
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -157,50 +226,45 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
-    let ui = MainWindow::new()?;
+    let ui = Shell::new()?;
+    UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
     tray::set_close_to_tray(cfg_bool(&read_cfg(), "tray_on_close", true));
     tray::start_tray();
 
-    let disks = read_disks();
-    let system = disks
-        .iter()
-        .find(|d| d.letter == "C:")
-        .or_else(|| disks.first());
-    let others: Vec<DriveRow> = disks
-        .iter()
-        .filter(|d| Some(d.letter.as_str()) != system.map(|s| s.letter.as_str()))
-        .map(|d| DriveRow {
-            letter: d.letter.clone().into(),
-            used: format!("{:.0}", d.used).into(),
-            total: format!("{:.0}", d.total).into(),
-            pct: (d.used / d.total * 100.0) as f32,
-        })
-        .collect();
-
-    fill_c_usage(&ui);
-    ui.set_others(ModelRc::new(VecModel::from(others)));
-
     let started = Instant::now();
-    ui.set_foot_note(
+    fill_home(&ui);
+    fill_disk_usage(&ui);
+    ui.set_set_version(VERSION.into());
+    ui.set_about_version(VERSION.into());
+    ui.set_home_foot(
         format!(
-            "原生版 {} · 盘符实时读取，用时 {} ms",
-            env!("CARGO_PKG_VERSION"),
+            "本地运行，不联网 · 用时 {} ms",
             started.elapsed().as_millis().max(1)
         )
         .into(),
     );
 
-    // 一键清理：勾推荐项直接清
+    // ── 导航：只切页，不开窗口 ──
     {
         let weak = ui.as_weak();
-        ui.on_clean_clicked(move || {
+        ui.on_goto(move |p| {
+            if let Some(ui) = weak.upgrade() {
+                goto(&ui, p);
+            }
+        });
+    }
+
+    // ── 概览：拂拭 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_home_clean(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_busy() {
+            if ui.get_home_busy() {
                 return;
             }
-            ui.set_busy(true);
-            ui.set_foot_note("正在清理推荐项…".into());
+            ui.set_home_busy(true);
+            ui.set_home_foot("正在拂拭推荐项…".into());
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 let opts: Vec<CleanOption> = clean::quick_options()
@@ -211,58 +275,32 @@ fn main() -> Result<(), slint::PlatformError> {
                 let r = clean::run(&opts);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        ui.set_busy(false);
-                        ui.set_foot_note(summary(&r).into());
-                        fill_c_usage(&ui);
+                        ui.set_home_busy(false);
+                        ui.set_home_foot(summary(&r).into());
+                        fill_home(&ui);
+                        fill_disk_usage(&ui);
                     }
                 });
             });
         });
     }
 
-    // 入口：C 盘体检 → 专清页
+    // ── 概览：复归（从回收站捞回上一次删的）──
     {
         let weak = ui.as_weak();
-        ui.on_open_pane(move |pane| {
+        ui.on_home_undo(move || {
             let Some(ui) = weak.upgrade() else { return };
-            match pane.as_str() {
-                "disk" => open_disk("C 盘专清", true),
-                "custom" => open_disk("自定义清理", false),
-                "move" => open_move(),
-                "settings" => open_settings(),
-                "about" => open_about(),
-                other => ui.set_foot_note(format!("{other}：这一页还没做").into()),
-            }
-        });
-    }
-
-    // 其他盘：点一下直接开资源管理器
-    {
-        let weak = ui.as_weak();
-        ui.on_open_drive(move |letter| {
-            let Some(ui) = weak.upgrade() else { return };
-            let target = format!("{}\\", letter.trim_end_matches('\\'));
-            shell_open(&target);
-            ui.set_foot_note(format!("已打开 {target}").into());
-        });
-    }
-
-    // 撤销上一次清理：从回收站按清单捞回来
-    {
-        let weak = ui.as_weak();
-        ui.on_undo_clicked(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if ui.get_busy() {
+            if ui.get_home_busy() {
                 return;
             }
-            ui.set_busy(true);
-            ui.set_foot_note("正在从回收站找回上一次删掉的东西…".into());
+            ui.set_home_busy(true);
+            ui.set_home_foot("正在从回收站找回上一次删掉的东西…".into());
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 let report = std::panic::catch_unwind(undo::restore_last_clean).ok();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        ui.set_busy(false);
+                        ui.set_home_busy(false);
                         let note = match report {
                             Some(r) if r.empty => "没有可撤销的清单".to_string(),
                             Some(r) => format!(
@@ -273,13 +311,48 @@ fn main() -> Result<(), slint::PlatformError> {
                             ),
                             None => "撤销过程出错，详见日志".to_string(),
                         };
-                        ui.set_foot_note(note.into());
-                        fill_c_usage(&ui);
+                        ui.set_home_foot(note.into());
+                        fill_home(&ui);
                     }
                 });
             });
         });
     }
+
+    // ── 概览：进专清页 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_home_open(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                goto(&ui, PAGE_DISK);
+            }
+        });
+    }
+
+    // ── 概览：其他盘直接开资源管理器 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_home_drive(move |letter| {
+            let Some(ui) = weak.upgrade() else { return };
+            let target = format!("{}\\", letter.trim_end_matches('\\'));
+            shell_open(&target);
+            ui.set_home_foot(format!("已打开 {target}").into());
+        });
+    }
+
+    wire_disk(&ui);
+    wire_move(&ui);
+    wire_settings(&ui);
+
+    // ── 玄同：两个仓库地址 ──
+    ui.on_about_open_url(|kind| {
+        let url = if kind == "upstream" {
+            "https://github.com/darkmatter2048/WindowsCleaner"
+        } else {
+            "https://github.com/HolyMelody/WindowsCleaner-AI"
+        };
+        shell_open(url);
+    });
 
     // 自检入口：--clean-test 走一遍清理引擎（只动可再生的缓存）
     if std::env::args().any(|a| a == "--clean-test") {
@@ -311,39 +384,69 @@ fn main() -> Result<(), slint::PlatformError> {
         );
         return Ok(());
     }
-    // 自检入口：--disk / --custom / --move / --settings / --about 直接开对应窗口
+    // 自检入口：--disk / --custom / --move / --settings / --about 直接切到对应页
     for arg in std::env::args().skip(1) {
-        let launch: fn() = match arg.as_str() {
-            "--disk" => || open_disk("C 盘专清", true),
-            "--custom" => || open_disk("自定义清理", false),
-            "--move" => open_move,
-            "--settings" => open_settings,
-            "--about" => open_about,
+        let page = match arg.as_str() {
+            "--disk" | "--custom" => PAGE_DISK,
+            "--move" => PAGE_MOVE,
+            "--settings" => PAGE_SETTINGS,
+            "--about" => PAGE_ABOUT,
             _ => continue,
         };
-        slint::Timer::single_shot(std::time::Duration::from_millis(400), launch);
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(400), move || {
+            if let Some(ui) = weak.upgrade() {
+                goto(&ui, page);
+            }
+        });
     }
 
     // 主窗口出现后接管 WM_CLOSE：关窗 = 收进托盘
-    slint::Timer::single_shot(std::time::Duration::from_millis(700), || {
+    slint::Timer::single_shot(Duration::from_millis(700), || {
         tray::hook_close_to_tray();
     });
 
-    // 深色标题栏：系统那条白边和深色界面之间太跳，统一刷一遍
-    // Slint 的窗口是后建的，一次性刷会漏，所以挂一个 2 秒的循环兜住
-    let dark = slint::Timer::default();
-    dark.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(2000),
-        dark_title_bars,
-    );
-    // 同一个调用在事件循环线程上试过没效果，换独立线程再补一次
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(2500));
-        dark_title_bars();
-    });
-
     ui.run()
+}
+
+/// 切页。只换右侧内容，左栏和标题栏都不动。
+fn goto(ui: &Shell, page: i32) {
+    match page {
+        PAGE_HOME => {
+            fill_home(ui);
+            fill_disk_usage(ui);
+            ui.set_page_name("概览".into());
+        }
+        PAGE_DISK => {
+            ui.set_page_name("涤除".into());
+            fill_disk_usage(ui);
+            if ui.get_disk_rows().row_count() == 0 && !ui.get_disk_busy() {
+                ui.set_disk_progress(0.0);
+                ui.set_disk_hint("正在扫描…".into());
+                start_scan(ui.as_weak(), Arc::new(all_options()), true);
+            }
+        }
+        PAGE_MOVE => {
+            ui.set_page_name("徙".into());
+            if ui.get_move_drives().row_count() == 0 {
+                load_move_drives(ui);
+            }
+            if ui.get_move_apps().row_count() == 0 && !ui.get_move_busy() {
+                start_move_scan(ui.as_weak());
+            }
+            refresh_move_records(ui.as_weak());
+        }
+        PAGE_SETTINGS => {
+            ui.set_page_name("守静".into());
+            load_settings(ui);
+        }
+        PAGE_ABOUT => {
+            ui.set_page_name("玄同".into());
+            ui.set_about_version(VERSION.into());
+        }
+        _ => return,
+    }
+    ui.set_page(page);
 }
 
 fn summary(r: &CleanResult) -> String {
@@ -360,67 +463,50 @@ fn summary(r: &CleanResult) -> String {
     s
 }
 
-/// 打开 C 盘专清窗口：先出占用，再逐项量体积。
-pub(crate) fn open_disk(title: &str, show_areas: bool) {
-    let Ok(win) = DiskWindow::new() else { return };
-    win.on_win_cmd(|c| window_cmd(c.as_str()));
+// ── 涤除页 ───────────────────────────────────────────
+fn wire_disk(ui: &Shell) {
     let all = Arc::new(all_options());
-    win.set_page_title(title.into());
-    win.set_show_areas(show_areas);
-
-    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
-        win.set_headline(format!("{:.1} GB / {:.1} GB", c.used, c.total).into());
-        win.set_pct((c.used / c.total * 100.0) as f32);
-        win.set_pct_label(
-            format!(
-                "{:.0}% 已用 · 剩 {:.1} GB",
-                c.used / c.total * 100.0,
-                c.total - c.used
-            )
-            .into(),
-        );
-    }
 
     // 勾选：直接改模型里的 checked，勾选状态以界面为准
     {
-        let weak = win.as_weak();
+        let weak = ui.as_weak();
         let all = all.clone();
-        win.on_toggle(move |idx| {
+        ui.on_disk_toggle(move |idx| {
             let Some(ui) = weak.upgrade() else { return };
             let i = idx as usize;
             if i >= all.len() || read_only(all[i]) {
                 return;
             }
-            let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+            let mut rows: Vec<CleanRow> = ui.get_disk_rows().iter().collect();
             if let Some(r) = rows.get_mut(i) {
                 r.checked = !r.checked;
             }
-            ui.set_rows(ModelRc::new(VecModel::from(rows)));
+            ui.set_disk_rows(ModelRc::new(VecModel::from(rows)));
             refresh_selection(&ui);
         });
     }
 
     // 清理所选
     {
-        let weak = win.as_weak();
+        let weak = ui.as_weak();
         let all = all.clone();
-        win.on_run(move || {
+        ui.on_disk_run(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_busy() {
+            if ui.get_disk_busy() {
                 return;
             }
             let opts: Vec<CleanOption> = ui
-                .get_rows()
+                .get_disk_rows()
                 .iter()
                 .filter(|r| r.checked && !r.danger && r.key >= 0)
                 .filter_map(|r| all.get(r.key as usize).copied())
                 .collect();
             if opts.is_empty() {
-                ui.set_hint("没有勾选任何条目".into());
+                ui.set_disk_hint("没有勾选任何条目".into());
                 return;
             }
-            ui.set_busy(true);
-            ui.set_hint(format!("正在清理 {} 项…", opts.len()).into());
+            ui.set_disk_busy(true);
+            ui.set_disk_hint(format!("正在清理 {} 项…", opts.len()).into());
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 let r = clean::run(&opts);
@@ -429,12 +515,12 @@ pub(crate) fn open_disk(title: &str, show_areas: bool) {
                     if let Some(ui) = weak2.upgrade() {
                         // 清完把已清的行归零
                         let keys: Vec<i32> = ui
-                            .get_rows()
+                            .get_disk_rows()
                             .iter()
                             .filter(|row| row.checked)
                             .map(|row| row.key)
                             .collect();
-                        let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+                        let mut rows: Vec<CleanRow> = ui.get_disk_rows().iter().collect();
                         for row in rows.iter_mut() {
                             if keys.contains(&row.key) {
                                 row.size = "".into();
@@ -442,21 +528,11 @@ pub(crate) fn open_disk(title: &str, show_areas: bool) {
                                 row.checked = false;
                             }
                         }
-                        ui.set_rows(ModelRc::new(VecModel::from(rows)));
-                        ui.set_busy(false);
-                        ui.set_hint(summary(&r2).into());
-                        if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
-                            ui.set_headline(format!("{:.1} GB / {:.1} GB", c.used, c.total).into());
-                            ui.set_pct((c.used / c.total * 100.0) as f32);
-                            ui.set_pct_label(
-                                format!(
-                                    "{:.0}% 已用 · 剩 {:.1} GB",
-                                    c.used / c.total * 100.0,
-                                    c.total - c.used
-                                )
-                                .into(),
-                            );
-                        }
+                        ui.set_disk_rows(ModelRc::new(VecModel::from(rows)));
+                        ui.set_disk_busy(false);
+                        ui.set_disk_hint(summary(&r2).into());
+                        fill_disk_usage(&ui);
+                        fill_home(&ui);
                         refresh_selection(&ui);
                     }
                 });
@@ -466,53 +542,49 @@ pub(crate) fn open_disk(title: &str, show_areas: bool) {
 
     // 重新扫描
     {
-        let weak = win.as_weak();
+        let weak = ui.as_weak();
         let all = all.clone();
-        win.on_rescan(move || {
+        ui.on_disk_rescan(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_busy() {
+            if ui.get_disk_busy() {
                 return;
             }
-            ui.set_rows(ModelRc::new(VecModel::from(Vec::<CleanRow>::new())));
-            ui.set_progress(0.0);
-            ui.set_hint("正在扫描…".into());
+            ui.set_disk_rows(ModelRc::new(VecModel::from(Vec::<CleanRow>::new())));
+            ui.set_disk_progress(0.0);
+            ui.set_disk_hint("正在扫描…".into());
+            fill_disk_usage(&ui);
             refresh_selection(&ui);
-            start_scan(ui.as_weak(), all.clone(), show_areas);
+            start_scan(ui.as_weak(), all.clone(), true);
         });
     }
-
-    win.show().ok();
-    refresh_dark_title_bars();
-    refresh_selection(&win);
-    start_scan(win.as_weak(), all.clone(), show_areas);
 }
 
 /// 扫描线程：先空间分布，再逐项量体积，边扫边填。
-fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>, show_areas: bool) {
+fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: bool) {
     std::thread::spawn(move || {
         let weak_areas = weak.clone();
         if show_areas {
-        if let Ok(rep) = std::panic::catch_unwind(|| disk::report(false)) {
-            let areas: Vec<CleanRow> = rep
-                .top
-                .iter()
-                .take(5)
-                .map(|n| CleanRow {
-                    title: n.name.clone().into(),
-                    size: human(n.bytes).into(),
-                    note: if n.partial { "抽样".into() } else { "".into() },
-                    checked: false,
-                    danger: true,
-                    key: -1,
-                    bytes: n.bytes as f32,
-                })
-                .collect();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak_areas.upgrade() {
-                    ui.set_areas(ModelRc::new(VecModel::from(areas)));
-                }
-            });
-        }
+            if let Ok(rep) = std::panic::catch_unwind(|| disk::report(false)) {
+                let areas: Vec<CleanRow> = rep
+                    .top
+                    .iter()
+                    .take(5)
+                    .map(|n| CleanRow {
+                        title: n.name.clone().into(),
+                        size: human(n.bytes).into(),
+                        note: if n.partial { "抽样".into() } else { "".into() },
+                        checked: false,
+                        danger: true,
+                        key: -1,
+                        bytes: n.bytes as f32,
+                    })
+                    .collect();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_areas.upgrade() {
+                        ui.set_disk_areas(ModelRc::new(VecModel::from(areas)));
+                    }
+                });
+            }
         }
 
         let total = all.len();
@@ -534,15 +606,15 @@ fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>, show_ar
             let weak2 = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak2.upgrade() {
-                    let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+                    let mut rows: Vec<CleanRow> = ui.get_disk_rows().iter().collect();
                     if rows.len() == i {
                         rows.push(row);
                     } else if let Some(slot) = rows.get_mut(i) {
                         *slot = row;
                     }
-                    ui.set_rows(ModelRc::new(VecModel::from(rows)));
-                    ui.set_progress((i as f32 + 1.0) / total as f32);
-                    ui.set_hint(format!("已扫 {}/{} 项 · 可继续勾选", i + 1, total).into());
+                    ui.set_disk_rows(ModelRc::new(VecModel::from(rows)));
+                    ui.set_disk_progress((i as f32 + 1.0) / total as f32);
+                    ui.set_disk_hint(format!("已扫 {}/{} 项 · 可继续勾选", i + 1, total).into());
                     refresh_selection(&ui);
                 }
             });
@@ -550,26 +622,26 @@ fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>, show_ar
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_busy(false);
-                ui.set_hint("扫描完成 · 勾选后清理".into());
-                ui.set_progress(1.0);
+                ui.set_disk_busy(false);
+                ui.set_disk_hint("扫描完成 · 勾选后清理".into());
+                ui.set_disk_progress(1.0);
                 refresh_selection(&ui);
             }
         });
     });
 }
 
-fn refresh_selection(ui: &DiskWindow) {
+fn refresh_selection(ui: &Shell) {
     let mut n = 0i32;
     let mut bytes = 0f64;
-    for row in ui.get_rows().iter() {
+    for row in ui.get_disk_rows().iter() {
         if row.checked && !row.danger {
             n += 1;
             bytes += row.bytes as f64;
         }
     }
-    ui.set_checked_count(n);
-    ui.set_selection_label(if n == 0 {
+    ui.set_disk_count(n);
+    ui.set_disk_selection(if n == 0 {
         "没有勾选".into()
     } else {
         format!("已选 {} 项 · 约 {}", n, human(bytes as u64)).into()
@@ -644,182 +716,165 @@ fn shell_open(target: &str) {
     }
 }
 
-/// 设置页
-pub(crate) fn open_settings() {
-    let Ok(win) = SettingsWindow::new() else { return };
-    win.on_win_cmd(|c| window_cmd(c.as_str()));
+// ── 守静页 ───────────────────────────────────────────
+fn load_settings(ui: &Shell) {
     let cfg = read_cfg();
-    win.set_version(VERSION.into());
-    win.set_recycle(cfg_bool(&cfg, "recycle", true));
-    win.set_manifest(cfg_bool(&cfg, "manifest", true));
-    win.set_tray_on_close(cfg_bool(&cfg, "tray_on_close", true));
-    win.set_exclusions(ModelRc::new(VecModel::from(
+    ui.set_set_version(VERSION.into());
+    ui.set_set_recycle(cfg_bool(&cfg, "recycle", true));
+    ui.set_set_manifest(cfg_bool(&cfg, "manifest", true));
+    ui.set_set_tray(cfg_bool(&cfg, "tray_on_close", true));
+    ui.set_set_exclusions(ModelRc::new(VecModel::from(
         config::exclusions()
             .into_iter()
             .map(|p| p.into())
             .collect::<Vec<slint::SharedString>>(),
     )));
+}
 
+fn wire_settings(ui: &Shell) {
     {
-        let weak = win.as_weak();
-        win.on_toggle_recycle(move || {
+        let weak = ui.as_weak();
+        ui.on_set_recycle_toggle(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let v = !ui.get_recycle();
-            ui.set_recycle(v);
+            let v = !ui.get_set_recycle();
+            ui.set_set_recycle(v);
             set_cfg_bool("recycle", v);
-            ui.set_hint(format!("删除到回收站：{}（重启生效）", if v { "开" } else { "关" }).into());
+            ui.set_set_hint(format!("删除到回收站：{}（重启生效）", if v { "开" } else { "关" }).into());
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_toggle_manifest(move || {
+        let weak = ui.as_weak();
+        ui.on_set_manifest_toggle(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let v = !ui.get_manifest();
-            ui.set_manifest(v);
+            let v = !ui.get_set_manifest();
+            ui.set_set_manifest(v);
             set_cfg_bool("manifest", v);
-            ui.set_hint("清理清单开关已保存（重启生效）".into());
+            ui.set_set_hint("清理清单开关已保存（重启生效）".into());
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_toggle_tray(move || {
+        let weak = ui.as_weak();
+        ui.on_set_tray_toggle(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let v = !ui.get_tray_on_close();
-            ui.set_tray_on_close(v);
+            let v = !ui.get_set_tray();
+            ui.set_set_tray(v);
             set_cfg_bool("tray_on_close", v);
-            ui.set_hint(format!("关窗收托盘：{}（重启生效）", if v { "开" } else { "关" }).into());
+            tray::set_close_to_tray(v);
+            ui.set_set_hint(format!("关窗收托盘：{}（重启生效）", if v { "开" } else { "关" }).into());
         });
     }
-    {
-        win.on_open_path(move |kind| {
-            if kind == "config" {
-                if let Some(dir) = config_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-                    let _ = std::fs::create_dir_all(&dir);
-                    shell_open(&dir.to_string_lossy());
-                }
+    ui.on_set_open_path(move |kind| {
+        if kind == "config" {
+            if let Some(dir) = config_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                let _ = std::fs::create_dir_all(&dir);
+                shell_open(&dir.to_string_lossy());
             }
-        });
-    }
+        }
+    });
     {
-        let weak = win.as_weak();
-        win.on_add_exclusion(move || {
+        let weak = ui.as_weak();
+        ui.on_set_add_exclusion(move || {
             let Some(ui) = weak.upgrade() else { return };
             let Some(folder) = pick_folder("选一个永远不要清理的目录") else {
                 return;
             };
-            let mut list: Vec<String> = ui.get_exclusions().iter().map(|p| p.to_string()).collect();
+            let mut list: Vec<String> = ui.get_set_exclusions().iter().map(|p| p.to_string()).collect();
             if list.iter().any(|p| p.eq_ignore_ascii_case(&folder)) {
-                ui.set_hint("这个目录已经在列表里了".into());
+                ui.set_set_hint("这个目录已经在列表里了".into());
                 return;
             }
             list.push(folder);
-            ui.set_exclusions(ModelRc::new(VecModel::from(
+            ui.set_set_exclusions(ModelRc::new(VecModel::from(
                 list.iter()
                     .map(|p| p.as_str().into())
                     .collect::<Vec<slint::SharedString>>(),
             )));
             let ok = config::set_exclusions(list);
-            ui.set_hint(if ok { "已保存，马上生效".into() } else { "写入配置失败".into() });
+            ui.set_set_hint(if ok { "已保存，马上生效".into() } else { "写入配置失败".into() });
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_remove_exclusion(move |idx| {
+        let weak = ui.as_weak();
+        ui.on_set_remove_exclusion(move |idx| {
             let Some(ui) = weak.upgrade() else { return };
-            let mut list: Vec<String> = ui.get_exclusions().iter().map(|p| p.to_string()).collect();
+            let mut list: Vec<String> = ui.get_set_exclusions().iter().map(|p| p.to_string()).collect();
             let i = idx as usize;
             if i < list.len() {
                 list.remove(i);
             }
-            ui.set_exclusions(ModelRc::new(VecModel::from(
+            ui.set_set_exclusions(ModelRc::new(VecModel::from(
                 list.iter()
                     .map(|p| p.as_str().into())
                     .collect::<Vec<slint::SharedString>>(),
             )));
             let ok = config::set_exclusions(list);
-            ui.set_hint(if ok { "已移除，马上生效".into() } else { "写入配置失败".into() });
+            ui.set_set_hint(if ok { "已移除，马上生效".into() } else { "写入配置失败".into() });
         });
     }
-
-    win.show().ok();
-    refresh_dark_title_bars();
 }
 
-/// 关于页
-fn open_about() {
-    let Ok(win) = AboutWindow::new() else { return };
-    win.on_win_cmd(|c| window_cmd(c.as_str()));
-    win.set_version(VERSION.into());
-    win.on_open_url(move |kind| {
-        let url = if kind == "upstream" {
-            "https://github.com/darkmatter2048/WindowsCleaner"
-        } else {
-            "https://github.com/HolyMelody/WindowsCleaner-AI"
-        };
-        shell_open(url);
-    });
-    win.show().ok();
-    refresh_dark_title_bars();
-}
-
-// ── 搬家迁移 ─────────────────────────────────────────
-pub(crate) fn open_move() {
-    let Ok(win) = MoveWindow::new() else { return };
-    win.on_win_cmd(|c| window_cmd(c.as_str()));
-    win.set_hint("先选一项，再挑目标盘".into());
-
+// ── 徙页 ─────────────────────────────────────────────
+fn load_move_drives(ui: &Shell) {
     let drives: Vec<String> = move_engine::get_available_drives()
         .unwrap_or_default()
         .into_iter()
         .map(|d| d.letter)
         .collect();
-    win.set_drives(ModelRc::new(VecModel::from(
-        drives.iter().map(|d| d.as_str().into()).collect::<Vec<slint::SharedString>>(),
+    let empty = drives.is_empty();
+    ui.set_move_drives(ModelRc::new(VecModel::from(
+        drives
+            .iter()
+            .map(|d| d.as_str().into())
+            .collect::<Vec<slint::SharedString>>(),
     )));
-    if drives.is_empty() {
-        win.set_hint("没有其他固定磁盘可搬".into());
+    ui.set_move_drive(0);
+    if empty {
+        ui.set_move_hint("没有其他固定磁盘可搬".into());
+    } else {
+        ui.set_move_hint("先选一项，再挑目标盘".into());
     }
-    win.set_drive_index(0);
+}
 
+fn wire_move(ui: &Shell) {
     {
-        let weak = win.as_weak();
-        win.on_pick(move |idx| {
+        let weak = ui.as_weak();
+        ui.on_move_pick(move |idx| {
             let Some(ui) = weak.upgrade() else { return };
-            ui.set_picked(idx);
-            let rows: Vec<AppRow> = ui.get_apps().iter().collect();
+            ui.set_move_picked(idx);
+            let rows: Vec<AppRow> = ui.get_move_apps().iter().collect();
             if let Some(r) = rows.get(idx as usize) {
-                ui.set_sel_name(r.name.clone());
-                ui.set_sel_path(r.path.clone());
-                ui.set_sel_size(r.size.clone());
-                ui.set_sel_moved(r.moved);
+                ui.set_move_name(r.name.clone());
+                ui.set_move_path(r.path.clone());
+                ui.set_move_size(r.size.clone());
+                ui.set_move_moved(r.moved);
             }
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_pick_drive(move |idx| {
+        let weak = ui.as_weak();
+        ui.on_move_drive_index(move |idx| {
             if let Some(ui) = weak.upgrade() {
-                ui.set_drive_index(idx);
+                ui.set_move_drive(idx);
             }
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_start(move || {
+        let weak = ui.as_weak();
+        ui.on_move_start(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let idx = ui.get_picked();
+            let idx = ui.get_move_picked();
             if idx < 0 {
-                ui.set_hint("先选一项".into());
+                ui.set_move_hint("先选一项".into());
                 return;
             }
-            let rows: Vec<AppRow> = ui.get_apps().iter().collect();
+            let rows: Vec<AppRow> = ui.get_move_apps().iter().collect();
             let Some(row) = rows.get(idx as usize) else { return };
             if row.moved {
                 return;
             }
-            let drives: Vec<String> = ui.get_drives().iter().map(|d| d.to_string()).collect();
-            let Some(target) = drives.get(ui.get_drive_index() as usize) else {
-                ui.set_hint("先挑一个目标盘".into());
+            let drives: Vec<String> = ui.get_move_drives().iter().map(|d| d.to_string()).collect();
+            let Some(target) = drives.get(ui.get_move_drive() as usize) else {
+                ui.set_move_hint("先挑一个目标盘".into());
                 return;
             };
             run_move_job(
@@ -832,38 +887,33 @@ pub(crate) fn open_move() {
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_undo(move |key| {
+        let weak = ui.as_weak();
+        ui.on_move_undo(move |key| {
             let Some(ui) = weak.upgrade() else { return };
-            let rows: Vec<RecRow> = ui.get_records().iter().collect();
+            let rows: Vec<RecRow> = ui.get_move_records().iter().collect();
             let Some(rec) = rows.iter().find(|r| r.key.as_str() == key.as_str()) else { return };
             run_undo_job(ui.as_weak(), key.to_string(), rec.from.to_string());
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_rescan(move || {
+        let weak = ui.as_weak();
+        ui.on_move_rescan(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_picked(-1);
-                ui.set_sel_name("".into());
-                ui.set_sel_path("".into());
-                ui.set_sel_size("".into());
+                ui.set_move_picked(-1);
+                ui.set_move_name("".into());
+                ui.set_move_path("".into());
+                ui.set_move_size("".into());
                 start_move_scan(ui.as_weak());
             }
         });
     }
-
-    win.show().ok();
-    refresh_dark_title_bars();
-    start_move_scan(win.as_weak());
-    refresh_move_records(win.as_weak());
 }
 
-fn start_move_scan(weak: slint::Weak<MoveWindow>) {
+fn start_move_scan(weak: slint::Weak<Shell>) {
     if let Some(ui) = weak.upgrade() {
-        ui.set_busy(true);
-        ui.set_progress(0.0);
-        ui.set_hint("正在扫已安装的软件…".into());
+        ui.set_move_busy(true);
+        ui.set_move_progress(0.0);
+        ui.set_move_hint("正在扫已安装的软件…".into());
     }
     std::thread::spawn(move || {
         let list = move_engine::scan_software().unwrap_or_default();
@@ -883,15 +933,15 @@ fn start_move_scan(weak: slint::Weak<MoveWindow>) {
         let count = rows.len();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_apps(ModelRc::new(VecModel::from(rows)));
-                ui.set_busy(false);
-                ui.set_hint(format!("共 {count} 项 · 按占用排序").into());
+                ui.set_move_apps(ModelRc::new(VecModel::from(rows)));
+                ui.set_move_busy(false);
+                ui.set_move_hint(format!("共 {count} 项 · 按占用排序").into());
             }
         });
     });
 }
 
-fn refresh_move_records(weak: slint::Weak<MoveWindow>) {
+fn refresh_move_records(weak: slint::Weak<Shell>) {
     std::thread::spawn(move || {
         let recs = move_engine::list_move_records().unwrap_or_default();
         let rows: Vec<RecRow> = recs
@@ -906,26 +956,26 @@ fn refresh_move_records(weak: slint::Weak<MoveWindow>) {
             .collect();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_records(ModelRc::new(VecModel::from(rows)));
+                ui.set_move_records(ModelRc::new(VecModel::from(rows)));
             }
         });
     });
 }
 
 fn run_move_job(
-    weak: slint::Weak<MoveWindow>,
+    weak: slint::Weak<Shell>,
     key: String,
     src: String,
     name: String,
     drive: String,
 ) {
     let Some(ui) = weak.upgrade() else { return };
-    if ui.get_busy() {
+    if ui.get_move_busy() {
         return;
     }
-    ui.set_busy(true);
-    ui.set_progress(0.0);
-    ui.set_hint(format!("搬到 {drive}: 中，别关窗口…").into());
+    ui.set_move_busy(true);
+    ui.set_move_progress(0.0);
+    ui.set_move_hint(format!("搬到 {drive} 中，别关窗口…").into());
 
     let progress = move_engine::Progress::default();
     let done = Arc::new(AtomicBool::new(false));
@@ -937,8 +987,8 @@ fn run_move_job(
         done2.store(true, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak2.upgrade() {
-                ui.set_busy(false);
-                ui.set_progress(1.0);
+                ui.set_move_busy(false);
+                ui.set_move_progress(1.0);
                 let note = match result {
                     Ok(r) if r.recovery_required => {
                         "搬完了，但旧目录没清干净，可以手动删".to_string()
@@ -946,7 +996,7 @@ fn run_move_job(
                     Ok(_) => "搬完了，原位已留目录联接".to_string(),
                     Err(error) => error,
                 };
-                ui.set_hint(note.into());
+                ui.set_move_hint(note.into());
                 start_move_scan(ui.as_weak());
                 refresh_move_records(ui.as_weak());
             }
@@ -964,9 +1014,9 @@ fn run_move_job(
             let weak4 = weak3.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak4.upgrade() {
-                    ui.set_progress(pct);
+                    ui.set_move_progress(pct);
                     if !status.is_empty() {
-                        ui.set_hint(describe_move_status(&status).into());
+                        ui.set_move_hint(describe_move_status(&status).into());
                     }
                 }
             });
@@ -986,14 +1036,14 @@ fn describe_move_status(status: &str) -> &'static str {
     }
 }
 
-fn run_undo_job(weak: slint::Weak<MoveWindow>, key: String, source: String) {
+fn run_undo_job(weak: slint::Weak<Shell>, key: String, source: String) {
     let Some(ui) = weak.upgrade() else { return };
-    if ui.get_busy() {
+    if ui.get_move_busy() {
         return;
     }
-    ui.set_busy(true);
-    ui.set_progress(0.0);
-    ui.set_hint("正在搬回原位…".into());
+    ui.set_move_busy(true);
+    ui.set_move_progress(0.0);
+    ui.set_move_hint("正在搬回原位…".into());
     let progress = move_engine::Progress::default();
     let p2 = progress.clone();
     let weak2 = weak.clone();
@@ -1001,12 +1051,15 @@ fn run_undo_job(weak: slint::Weak<MoveWindow>, key: String, source: String) {
         let result = move_engine::undo_software_move(&p2, key, source);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak2.upgrade() {
-                ui.set_busy(false);
-                ui.set_progress(1.0);
-                ui.set_hint(match result {
-                    Ok(()) => "已经搬回原位".to_string(),
-                    Err(error) => error,
-                }.into());
+                ui.set_move_busy(false);
+                ui.set_move_progress(1.0);
+                ui.set_move_hint(
+                    match result {
+                        Ok(()) => "已经搬回原位".to_string(),
+                        Err(error) => error,
+                    }
+                    .into(),
+                );
                 start_move_scan(ui.as_weak());
                 refresh_move_records(ui.as_weak());
             }
@@ -1072,106 +1125,14 @@ fn pick_folder(title: &str) -> Option<String> {
     }
 }
 
-// ── 深色标题栏 ───────────────────────────────────────
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const std::ffi::c_void, size: u32) -> i32;
-}
-
+// ── 窗口按钮 ─────────────────────────────────────────
 #[link(name = "user32")]
 extern "system" {
-    fn EnumWindows(
-        cb: unsafe extern "system" fn(isize, isize) -> i32,
-        param: isize,
-    ) -> i32;
-    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
-    fn IsWindowVisible(hwnd: isize) -> i32;
-    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
-    fn RedrawWindow(hwnd: isize, rect: *const std::ffi::c_void, region: isize, flags: u32) -> i32;
     fn GetForegroundWindow() -> isize;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
     fn ReleaseCapture() -> i32;
     fn SendMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn LoadLibraryW(name: *const u16) -> isize;
-    fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
-}
-
-/// uxtheme 的两个未公开序号：Win10 上光设 DWMWA_USE_IMMERSIVE_DARK_MODE 不够，
-/// 得先让进程偏好深色、再对每个窗口放行，标题栏才会真的黑。
-fn uxtheme() -> Option<(unsafe extern "system" fn(i32) -> i32, unsafe extern "system" fn(isize, i32) -> i32)> {
-    use std::sync::OnceLock;
-    static P: OnceLock<Option<(usize, usize)>> = OnceLock::new();
-    let p = P.get_or_init(|| unsafe {
-        let mut name: Vec<u16> = "uxtheme.dll".encode_utf16().collect();
-        name.push(0);
-        let m = LoadLibraryW(name.as_ptr());
-        if m == 0 {
-            return None;
-        }
-        let mode = GetProcAddress(m, 135usize as *const u8); // SetPreferredAppMode
-        let allow = GetProcAddress(m, 133usize as *const u8); // AllowDarkModeForWindow
-        if mode.is_null() || allow.is_null() {
-            return None;
-        }
-        Some((mode as usize, allow as usize))
-    });
-    p.map(|(m, a)| unsafe {
-        (
-            std::mem::transmute::<usize, unsafe extern "system" fn(i32) -> i32>(m),
-            std::mem::transmute::<usize, unsafe extern "system" fn(isize, i32) -> i32>(a),
-        )
-    })
-}
-
-unsafe extern "system" fn dark_cb(hwnd: isize, _param: isize) -> i32 {
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid != std::process::id() || IsWindowVisible(hwnd) == 0 {
-        return 1;
-    }
-    if let Some((set_mode, allow)) = uxtheme() {
-        set_mode(2); // ForceMode
-        allow(hwnd, 1);
-    }
-    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（19 是老编号，一起设不吃亏）
-    let off: u32 = 0;
-    let on: u32 = 1;
-    DwmSetWindowAttribute(hwnd, 20, &off as *const u32 as *const _, 4);
-    let hr = DwmSetWindowAttribute(hwnd, 20, &on as *const u32 as *const _, 4);
-    DwmSetWindowAttribute(hwnd, 19, &on as *const u32 as *const _, 4);
-    static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if n < 8 {
-        logger::info(
-            "dark",
-            "标题栏",
-            &format!(
-                "hwnd={hwnd:x} hr={hr} uxtheme={} dark_mode={}",
-                uxtheme().is_some(),
-                if cfg!(debug_assertions) { "debug" } else { "release" }
-            ),
-        );
-    }
-    let caption: u32 = 0x000b_0a0a; // COLORREF: 0x00BBGGRR
-    DwmSetWindowAttribute(hwnd, 35, &caption as *const u32 as *const _, 4);
-    let text: u32 = 0x00f6_f4f4;
-    DwmSetWindowAttribute(hwnd, 36, &text as *const u32 as *const _, 4);
-    let border: u32 = 0x0029_2323;
-    DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const _, 4);
-    // 光设属性不够：非客户区得重算并立刻重绘，标题栏才换色
-    RedrawWindow(hwnd, std::ptr::null(), 0, 0x0001 | 0x0100 | 0x0400);
-    1
-}
-
-fn dark_title_bars() {
-    unsafe {
-        EnumWindows(dark_cb, 0);
-    }
 }
 
 /// 自绘标题栏上的三个动作：拖动 / 最小化 / 关闭。
@@ -1187,7 +1148,7 @@ pub(crate) fn window_cmd(cmd: &str) {
                 ShowWindow(hwnd, 6); // SW_MINIMIZE
             }
             "close" => {
-                // 走 WM_CLOSE，主窗那条“关窗 = 收进托盘”的钩子照样生效
+                // 走 WM_CLOSE，那条“关窗 = 收进托盘”的钩子照样生效
                 PostMessageW(hwnd, 0x0010, 0, 0);
             }
             "drag" => {
@@ -1197,13 +1158,5 @@ pub(crate) fn window_cmd(cmd: &str) {
             }
             _ => {}
         }
-    }
-}
-
-/// 新开一个窗口时补一次；Slint 的窗口句柄要等第一帧才出现，所以多补几次。
-fn refresh_dark_title_bars() {
-    dark_title_bars();
-    for delay in [180u64, 420, 900, 1800] {
-        slint::Timer::single_shot(Duration::from_millis(delay), dark_title_bars);
     }
 }

@@ -1,364 +1,305 @@
+// C 盘专清（涤除）：纸白 + 墨，清单为主。
+import { T } from "theme.slint";
+import { CleanRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
 
-export struct CleanRow {
-    title: string,
-    size: string,
-    note: string,
-    checked: bool,
-    danger: bool,
-    key: int,
-    bytes: float,
-}
+export component DiskPane inherits Rectangle {
+    background: transparent;
 
-export component DiskWindow inherits Window {
-    no-frame: true;
-    title: root.page-title;
-    width: 1080px;
-    height: 760px;
-    background: #0b0b0d;
-    default-font-family: "OmniSerif";
-
-    in-out property <string> page-title: "C 盘专清";
-    in-out property <bool> show-areas: true;
+    in-out property <string> title: "涤除";
+    in-out property <bool> areas-on: true;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
-    in-out property <string> headline: "C:";
-    in-out property <string> pct-label: "";
+    in-out property <string> left: "—";
+    in-out property <string> sub: "";
     in-out property <float> pct: 0;
     in-out property <bool> busy: false;
     in-out property <float> progress: 0;
-    in-out property <string> hint: "正在扫描…";
-    in-out property <int> checked-count: 0;
-    in-out property <string> selection-label: "没有勾选";
+    in-out property <string> hint: "";
+    in-out property <int> count: 0;
+    in-out property <string> selection: "没有勾选";
 
     callback toggle(int);
-    callback win-cmd(string);
     callback run();
     callback rescan();
 
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding: 40px;
-        padding-top: 80px;
+        padding-left: 36px;
+        padding-right: 36px;
+        padding-top: 22px;
         spacing: 0px;
 
-        // ── 标题 ────────────────────────────────
+        // ── 标题 ──
         HorizontalLayout {
             spacing: 12px;
             Text {
-                text: root.page-title;
-                color: #f2efe9;
+                text: root.title;
+                color: T.ink;
                 font-size: 30px;
-                letter-spacing: 2px;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: "重新扫描";
-                color: root.busy ? #45454b : #8a8a90;
-                font-size: 13px;
-                vertical-alignment: center;
-                rescan-touch := TouchArea {
-                    clicked => { if (!root.busy) { root.rescan(); } }
-                }
-            }
-        }
-
-        Rectangle { height: 22px; }
-
-        // ── 占用 ────────────────────────────────
-        HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: root.headline;
-                color: #f2efe9;
-                font-size: 26px;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.pct-label;
-                color: #8a8a90;
-                font-size: 15px;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-
-        Rectangle { height: 10px; }
-        Rectangle {
-            height: 4px;
-            border-radius: 2px;
-            background: #1c1c21;
-            Rectangle {
-                x: 0px;
-                width: parent.width * (root.pct / 100.0);
-                height: parent.height;
-                border-radius: 2px;
-                background: #d8d3c8;
-            }
-        }
-
-        Rectangle { height: 24px; }
-
-        if root.show-areas : VerticalLayout {
-            spacing: 0px;
-            // 这一块是固定内容，别让它去分剩下的空（分出来的空会把几行拉开）
-            alignment: start;
-            height: 46px + 22px * root.areas.length;
-            Text {
-                text: "空间都去哪了 · 只读";
-                color: #7a7a81;
-                font-size: 12px;
-                letter-spacing: 1.5px;
-            }
-            Rectangle { height: 8px; }
-            for area in root.areas : HorizontalLayout {
-                height: 22px;
-                Text {
-                    text: area.title;
-                    color: #b8b6b1;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: area.size;
-                    color: #7a7a81;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle { height: 20px; }
-        }
-
-        // ── 可清清单 ────────────────────────────
-        HorizontalLayout {
-            Text {
-                text: "这一页能清的";
-                color: #f2efe9;
-                font-size: 15px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.hint;
-                color: #7a7a81;
+                color: T.ink-3;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 18px; }
+            Text {
+                text: "重新扫描";
+                color: root.busy ? #C6C3BD : T.ink-2;
                 font-size: 12px;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+                rescan-hit := TouchArea {
+                    clicked => { if (!root.busy) { root.rescan(); } }
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        // ── 剩余空间 ──
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "剩余";
+                color: T.ink-3;
+                font-size: 11px;
+                letter-spacing: 3px;
+                vertical-alignment: bottom;
+            }
+            Text {
+                text: root.left;
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                vertical-alignment: bottom;
+            }
+            Text {
+                text: "GB";
+                color: T.ink-2;
+                font-size: 13px;
+                vertical-alignment: bottom;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.sub;
+                color: T.ink-3;
+                font-size: 11.5px;
+                vertical-alignment: bottom;
+            }
+        }
+
+        Rectangle { height: 10px; }
+
+        // 余量条：填充的是「剩余」，不是「已用」
+        Rectangle {
+            height: 3px;
+            border-radius: 2px;
+            background: T.hair;
+            Rectangle {
+                x: 0;
+                height: parent.height;
+                border-radius: 2px;
+                width: parent.width * (1.0 - root.pct / 100.0);
+                background: T.accent;
+            }
+        }
+
+        Rectangle { height: 22px; }
+
+        // ── 空间分布（只读）──
+        if root.areas-on && root.areas.length > 0 : VerticalLayout {
+            height: 28px + 20px * root.areas.length;
+            alignment: start;
+            Text {
+                text: "空间都去哪了";
+                color: T.ink-3;
+                font-size: 10px;
+                letter-spacing: 2px;
+            }
+            Rectangle { height: 8px; }
+            for a in root.areas : HorizontalLayout {
+                height: 20px;
+                Text {
+                    text: a.title;
+                    color: T.ink-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: a.size;
+                    color: T.ink-3;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { height: 14px; }
+        }
+
+        // ── 清单标题 ──
+        HorizontalLayout {
+            height: 24px;
+            Text {
+                text: "可清项";
+                color: T.ink;
+                font-size: 12px;
+                letter-spacing: 2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.count + " 项可选";
+                color: T.ink-3;
+                font-size: 11px;
                 vertical-alignment: center;
             }
         }
-        Rectangle { height: 10px; }
 
-        // 扫描进度（细线，扫完消失）
-        Rectangle {
-            height: 2px;
-            width: parent.width * root.progress;
-            background: #2e2e34;
-            visible: root.progress > 0 && root.progress < 1;
-        }
-        Rectangle { height: 6px; }
+        Rectangle { height: 1px; background: T.hair; }
 
+        // ── 列表 ──
         Rectangle {
             vertical-stretch: 1;
             clip: true;
 
             flick := Flickable {
-                width: parent.width - 8px;
+                width: parent.width;
                 height: parent.height;
-                viewport-width: self.width;
-                viewport-height: max(content.height, self.height);
                 interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(38px * root.rows.length, self.height);
 
                 content := VerticalLayout {
                     width: flick.viewport-width;
-                    height: 34px * root.rows.length;
+                    height: 38px * root.rows.length;
 
                     for row[i] in root.rows : Rectangle {
-                        height: 34px;
-                        background: row-touch.has-hover && !row.danger ? #15151a : transparent;
+                        height: 38px;
+                        background: hit.has-hover && !row.danger ? T.hair-2 : transparent;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: T.hair;
+                        }
 
                         HorizontalLayout {
                             padding-left: 2px;
-                            padding-right: 8px;
+                            padding-right: 10px;
                             spacing: 12px;
 
-                            // 勾选框
                             Rectangle {
-                                width: 15px;
-                                height: 15px;
+                                width: 14px;
+                                height: 14px;
                                 border-radius: 3px;
                                 border-width: 1px;
-                                border-color: row.danger ? #2e2e34 : (row.checked ? #d8d3c8 : #3f3f45);
-                                background: row.checked ? #d8d3c8 : transparent;
-                                Rectangle {
-                                    visible: row.checked;
-                                    width: 7px;
-                                    height: 7px;
-                                    x: 3px;
-                                    y: 3px;
-                                    border-radius: 1px;
-                                    background: #0b0b0d;
+                                border-color: row.danger ? #DCD8D1 : (row.checked ? T.accent : #C9C4BB);
+                                background: row.checked && !row.danger ? T.accent : transparent;
+                                Path {
+                                    visible: row.checked && !row.danger;
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 14;
+                                    viewbox-height: 14;
+                                    commands: "M 3.4 7.2 L 5.9 9.6 L 10.6 4.4";
+                                    fill: transparent;
+                                    stroke: #FAF9F7;
+                                    stroke-width: 1.5px;
                                 }
                             }
 
                             Text {
                                 text: row.title;
-                                color: row.danger ? #7a7a81 : (row-touch.has-hover ? #ffffff : #ddd9d2);
-                                font-size: 14px;
+                                color: row.danger ? T.ink-3 : T.ink;
+                                font-size: 13px;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: row.note;
-                                color: #6f6f76;
-                                font-size: 12px;
+                                color: T.ink-3;
+                                font-size: 10.5px;
                                 vertical-alignment: center;
                             }
                             Rectangle { horizontal-stretch: 1; }
                             Text {
-                                text: row.size;
-                                color: row.checked ? #f2efe9 : #8a8a90;
-                                font-size: 14px;
+                                text: row.size == "" ? "—" : row.size;
+                                color: row.checked ? T.ink : T.ink-2;
+                                font-size: 13px;
                                 horizontal-alignment: right;
-                                min-width: 84px;
+                                min-width: 76px;
                                 vertical-alignment: center;
                             }
                         }
 
-                        row-touch := TouchArea {
-                            clicked => {
-                                if (!row.danger) { root.toggle(i); }
-                            }
+                        hit := TouchArea {
+                            clicked => { if (!row.danger) { root.toggle(i); } }
                         }
                     }
                 }
             }
 
-            // 自绘滚动条
+            // 进度细线
             Rectangle {
-                x: parent.width - 3px;
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width * root.progress;
+                height: 1px;
+                background: T.accent;
+                visible: root.progress > 0 && root.progress < 1;
+            }
+
+            Rectangle {
+                x: parent.width - 2px;
                 width: 2px;
                 visible: flick.viewport-height > flick.height;
                 height: max(20px, parent.height * (flick.height / flick.viewport-height));
                 y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
-                background: #2b2b31;
+                background: #DCD8D1;
             }
         }
 
-        // ── 吸底操作条 ──────────────────────────
-        Rectangle { height: 14px; }
+        // ── 吸底操作条 ──
+        Rectangle { height: 1px; background: T.hair; }
+
         HorizontalLayout {
-            spacing: 14px;
+            height: 58px;
+            spacing: 12px;
             Text {
-                text: root.busy ? "正在处理，请稍候" : root.selection-label;
-                color: root.busy ? #7a7a81 : #8a8a90;
-                font-size: 12.5px;
+                text: root.busy ? "正在处理，请稍候…" : root.selection;
+                color: T.ink-2;
+                font-size: 12px;
                 vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
             }
-            Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 258px;
-                height: 46px;
-                border-radius: 4px;
-                background: root.busy ? #1c1c21 : (btn.has-hover ? #f2efe9 : #ddd9d2);
-                HorizontalLayout {
-                    alignment: center;
-                    Text {
-                        text: root.busy ? "处理中" : "清理所选";
-                        color: root.busy ? #4a4a50 : #0b0b0d;
-                        font-size: 15px;
-                        letter-spacing: 2px;
-                        vertical-alignment: center;
-                    }
+                width: 128px;
+                height: 38px;
+                border-radius: 6px;
+                background: root.busy ? #EFECE7 : (btn.has-hover ? #2C2C33 : T.ink);
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.busy ? "处理中" : "损之又损";
+                    color: root.busy ? #B4B1AB : #FAF9F7;
+                    font-size: 12.5px;
+                    letter-spacing: 1.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
                 btn := TouchArea {
-                    clicked => { if (!root.busy && root.checked-count > 0) { root.run(); } }
+                    clicked => { if (!root.busy && root.count > 0) { root.run(); } }
                 }
             }
         }
     }
-
-    // ── 自绘标题栏 ─────────────────────────────────
-    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 40px;
-        background: #0c0c0e;
-
-        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
-
-        Text {
-            x: 20px;
-            y: 0;
-            height: parent.height;
-            vertical-alignment: center;
-            text: root.title;
-            color: #82828a;
-            font-size: 11px;
-            letter-spacing: 2px;
-        }
-
-        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
-        TouchArea {
-            x: 0;
-            y: 0;
-            width: parent.width - 88px;
-            height: parent.height;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) {
-                    root.win-cmd("drag");
-                }
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 88px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("min"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "—";
-                color: #8f8f96;
-                font-size: 11px;
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 44px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("close"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "×";
-                color: #a2a2a9;
-                font-size: 15px;
-            }
-        }
-    }
-
-
-    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        background: transparent;
-        border-width: 1px;
-        border-color: #22222a;
-    }
-
 }

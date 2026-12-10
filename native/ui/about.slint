@@ -1,165 +1,114 @@
+// 关于（玄同）：偈子做题，两个仓库地址做正文。
+import { T } from "theme.slint";
 import "../fonts/ui-serif.ttf";
 import "../fonts/ui-latin-italic.ttf";
 
-export component AboutWindow inherits Window {
-    no-frame: true;
-    title: "关于 OmniSweep";
-    width: 620px;
-    height: 560px;
-    background: #0b0b0d;
-    default-font-family: "OmniSerif";
+export component AboutPane inherits Rectangle {
+    background: transparent;
 
     in-out property <string> version: "";
 
     callback open-url(string);
-    callback win-cmd(string);
 
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding: 40px;
-        padding-top: 80px;
+        padding-left: 44px;
+        padding-right: 44px;
+        padding-top: 26px;
+        padding-bottom: 18px;
         spacing: 0px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "玄同";
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 4px; }
+            Text {
+                text: "和其光，同其尘";
+                color: T.ink-3;
+                font-size: 11.5px;
+                letter-spacing: 2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.version;
+                color: #C0BCB5;
+                font-size: 10.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 30px; }
 
         Text {
             text: "时时勤拂拭，勿使惹尘埃。";
-            color: #f2efe9;
-            font-size: 24px;
-            letter-spacing: 2px;
+            color: T.ink;
+            font-size: 26px;
+            font-family: "OmniSerif";
+            letter-spacing: 3px;
         }
-        Rectangle { height: 6px; }
+        Rectangle { height: 8px; }
         Text {
             text: "Sweep each day, lest dust gather.";
-            color: #7a7a81;
-            font-size: 13px;
+            color: T.ink-3;
+            font-size: 12px;
             font-family: "OmniSerif Italic";
             font-italic: true;
+            letter-spacing: 0.5px;
         }
 
         Rectangle { height: 28px; }
 
-        Text { text: "OmniSweep"; color: #ddd9d2; font-size: 18px; letter-spacing: 1px; }
-        Rectangle { height: 4px; }
-        Text { text: root.version; color: #7a7a81; font-size: 12px; }
-
-        Rectangle { height: 24px; }
-
         Text {
-            text: "Windows 磁盘清理工具。原生 Rust + Slint 界面，本地运行，不联网、不上传任何数据。";
-            color: #8a8a90;
-            font-size: 13px;
+            text: "Windows 磁盘清理工具。Rust + Slint 自绘界面，本地运行，不联网、不上传任何数据。";
+            color: T.ink-2;
+            font-size: 12px;
             wrap: word-wrap;
         }
 
         Rectangle { height: 26px; }
 
-        Text { text: "改编于 原作者 darkmatter2048/WindowsCleaner"; color: #6f6f76; font-size: 12px; }
-        Rectangle { height: 8px; }
+        Text { text: "改编于"; color: T.ink-3; font-size: 10px; letter-spacing: 2px; }
+        Rectangle { height: 7px; }
         Text {
             text: "github.com/darkmatter2048/WindowsCleaner";
-            color: #b8b6b1;
-            font-size: 12px;
-            l1 := TouchArea { clicked => { root.open-url("upstream"); } }
+            color: T.accent;
+            font-size: 11.5px;
+            TouchArea { clicked => { root.open-url("upstream"); } }
         }
-        Rectangle { height: 14px; }
-        Text { text: "本分支 HolyMelody/WindowsCleaner-AI"; color: #6f6f76; font-size: 12px; }
-        Rectangle { height: 8px; }
+
+        Rectangle { height: 16px; }
+
+        Text { text: "本分支"; color: T.ink-3; font-size: 10px; letter-spacing: 2px; }
+        Rectangle { height: 7px; }
         Text {
             text: "github.com/HolyMelody/WindowsCleaner-AI";
-            color: #b8b6b1;
-            font-size: 12px;
-            l2 := TouchArea { clicked => { root.open-url("fork"); } }
+            color: T.accent;
+            font-size: 11.5px;
+            TouchArea { clicked => { root.open-url("fork"); } }
         }
 
         Rectangle { vertical-stretch: 1; }
 
-        Text {
-            text: "CC BY-NC-SA 4.0 · 仅限非商业使用，改动需同样开放";
-            color: #4a4a50;
-            font-size: 11.5px;
-        }
-    }
+        Rectangle { height: 1px; background: T.hair; }
 
-    // ── 自绘标题栏 ─────────────────────────────────
-    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 40px;
-        background: #0c0c0e;
-
-        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
-
-        Text {
-            x: 20px;
-            y: 0;
-            height: parent.height;
-            vertical-alignment: center;
-            text: root.title;
-            color: #82828a;
-            font-size: 11px;
-            letter-spacing: 2px;
-        }
-
-        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
-        TouchArea {
-            x: 0;
-            y: 0;
-            width: parent.width - 88px;
-            height: parent.height;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) {
-                    root.win-cmd("drag");
-                }
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 88px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("min"); } }
+        HorizontalLayout {
+            height: 40px;
             Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
+                text: "CC BY-NC-SA 4.0 · 仅限非商业使用，改动需同样开放";
+                color: #C0BCB5;
+                font-size: 10.5px;
                 vertical-alignment: center;
-                text: "—";
-                color: #8f8f96;
-                font-size: 11px;
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 44px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("close"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "×";
-                color: #a2a2a9;
-                font-size: 15px;
+                horizontal-stretch: 1;
             }
         }
     }
-
-
-    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        background: transparent;
-        border-width: 1px;
-        border-color: #22222a;
-    }
-
 }

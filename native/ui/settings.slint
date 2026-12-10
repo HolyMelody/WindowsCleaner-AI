@@ -1,22 +1,18 @@
+// 设置（守静）：纸白底，一行一个开关。
+import { T } from "theme.slint";
 import "../fonts/ui-serif.ttf";
 
-export component SettingsWindow inherits Window {
-    no-frame: true;
-    title: "OmniSweep · 设置";
-    width: 720px;
-    height: 700px;
-    background: #0b0b0d;
-    default-font-family: "OmniSerif";
+export component SettingsPane inherits Rectangle {
+    background: transparent;
 
     in-out property <bool> recycle: true;
     in-out property <bool> manifest: true;
     in-out property <bool> tray-on-close: true;
-    in-out property <[string]> exclusions;
+    in-out property <[string]> exclusions: [];
     in-out property <string> version: "";
     in-out property <string> hint: "";
 
     callback toggle-recycle();
-    callback win-cmd(string);
     callback toggle-manifest();
     callback toggle-tray();
     callback open-path(string);
@@ -26,274 +22,218 @@ export component SettingsWindow inherits Window {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding: 36px;
-        padding-top: 76px;
+        padding-left: 44px;
+        padding-right: 44px;
+        padding-top: 26px;
+        padding-bottom: 18px;
         spacing: 0px;
 
-        Text {
-            text: "设置";
-            color: #f2efe9;
-            font-size: 28px;
-            letter-spacing: 2px;
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "守静";
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 4px; }
+            Text {
+                text: "致虚极，守静笃";
+                color: T.ink-3;
+                font-size: 11.5px;
+                letter-spacing: 2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
-        Rectangle { height: 24px; }
+
+        Rectangle { height: 20px; }
 
         // 删除到回收站
         HorizontalLayout {
-            height: 56px;
+            height: 60px;
             VerticalLayout {
                 alignment: center;
-                Text { text: "删除到回收站"; color: #ddd9d2; font-size: 14px; }
-                Rectangle { height: 3px; }
-                Text { text: "关掉就是永久删除，删了回不来"; color: #7a7a81; font-size: 12px; }
+                spacing: 4px;
+                Text { text: "删除到回收站"; color: T.ink; font-size: 13px; }
+                Text { text: "关掉就是永久删除，删了回不来"; color: T.ink-3; font-size: 11px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 40px;
-                height: 22px;
+                width: 38px;
+                height: 21px;
                 border-radius: 11px;
-                background: root.recycle ? #ddd9d2 : #2a2a31;
+                background: root.recycle ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 16px;
-                    height: 16px;
+                    width: 15px;
+                    height: 15px;
                     y: 3px;
-                    x: root.recycle ? 21px : 3px;
+                    x: root.recycle ? 20px : 3px;
                     border-radius: 8px;
-                    background: root.recycle ? #0b0b0d : #6f6f76;
+                    background: #FFFFFF;
                 }
-                t1 := TouchArea { clicked => { root.toggle-recycle(); } }
+                TouchArea { clicked => { root.toggle-recycle(); } }
             }
         }
 
-        Rectangle { height: 1px; background: #1c1c21; }
+        Rectangle { height: 1px; background: T.hair; }
 
-        // 导出清理清单
+        // 清理清单
         HorizontalLayout {
-            height: 56px;
+            height: 60px;
             VerticalLayout {
                 alignment: center;
-                Text { text: "记录清理清单"; color: #ddd9d2; font-size: 14px; }
-                Rectangle { height: 3px; }
-                Text { text: "%APPDATA%\\wc.dyblog.online 下的 last-clean.tsv"; color: #7a7a81; font-size: 12px; }
+                spacing: 4px;
+                Text { text: "记录清理清单"; color: T.ink; font-size: 13px; }
+                Text { text: "每删一项都记一行，撤销就靠它"; color: T.ink-3; font-size: 11px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 40px;
-                height: 22px;
+                width: 38px;
+                height: 21px;
                 border-radius: 11px;
-                background: root.manifest ? #ddd9d2 : #2a2a31;
+                background: root.manifest ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 16px;
-                    height: 16px;
+                    width: 15px;
+                    height: 15px;
                     y: 3px;
-                    x: root.manifest ? 21px : 3px;
+                    x: root.manifest ? 20px : 3px;
                     border-radius: 8px;
-                    background: root.manifest ? #0b0b0d : #6f6f76;
+                    background: #FFFFFF;
                 }
-                t2 := TouchArea { clicked => { root.toggle-manifest(); } }
+                TouchArea { clicked => { root.toggle-manifest(); } }
             }
         }
 
-        Rectangle { height: 1px; background: #1c1c21; }
+        Rectangle { height: 1px; background: T.hair; }
 
-        // 关窗收进托盘
+        // 关窗收托盘
         HorizontalLayout {
-            height: 56px;
+            height: 60px;
             VerticalLayout {
                 alignment: center;
-                Text { text: "关窗时收进托盘"; color: #ddd9d2; font-size: 14px; }
-                Rectangle { height: 3px; }
-                Text { text: "关掉就是直接退出"; color: #7a7a81; font-size: 12px; }
+                spacing: 4px;
+                Text { text: "关窗时收进托盘"; color: T.ink; font-size: 13px; }
+                Text { text: "关掉就是直接退出"; color: T.ink-3; font-size: 11px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 40px;
-                height: 22px;
+                width: 38px;
+                height: 21px;
                 border-radius: 11px;
-                background: root.tray-on-close ? #ddd9d2 : #2a2a31;
+                background: root.tray-on-close ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 16px;
-                    height: 16px;
+                    width: 15px;
+                    height: 15px;
                     y: 3px;
-                    x: root.tray-on-close ? 21px : 3px;
+                    x: root.tray-on-close ? 20px : 3px;
                     border-radius: 8px;
-                    background: root.tray-on-close ? #0b0b0d : #6f6f76;
+                    background: #FFFFFF;
                 }
-                t3 := TouchArea { clicked => { root.toggle-tray(); } }
+                TouchArea { clicked => { root.toggle-tray(); } }
             }
         }
 
-        Rectangle { height: 1px; background: #1c1c21; }
+        Rectangle { height: 1px; background: T.hair; }
+
+        Rectangle { height: 20px; }
 
         // 排除路径
-        Rectangle { height: 22px; }
-
         HorizontalLayout {
             Text {
                 text: "永不清理的路径";
-                color: #ddd9d2;
-                font-size: 14px;
+                color: T.ink;
+                font-size: 13px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: "添加文件夹";
-                color: #b8b6b1;
-                font-size: 12px;
+                color: T.accent;
+                font-size: 11.5px;
                 vertical-alignment: center;
-                TouchArea {
-                    clicked => { root.add-exclusion(); }
-                }
-            }
-        }
-
-        Rectangle { height: 5px; }
-
-        Text {
-            text: "这些目录及其子目录一律跳过删除，前缀匹配、不区分大小写";
-            color: #7a7a81;
-            font-size: 12px;
-        }
-
-        Rectangle { height: 8px; }
-
-        if root.exclusions.length == 0 : Text {
-            text: "还没有排除路径 —— 点右上角添加";
-            color: #4a4a50;
-            font-size: 12px;
-            height: 30px;
-            vertical-alignment: center;
-        }
-
-        flick := Flickable {
-            height: min(32px * root.exclusions.length, 96px);
-            viewport-height: max(32px * root.exclusions.length, self.height);
-            viewport-width: self.width;
-
-            for p[i] in root.exclusions : Rectangle {
-                width: flick.width;
-                height: 32px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: p;
-                        color: #a8a6a2;
-                        font-size: 12px;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: "移除";
-                        color: #6f6f76;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        TouchArea {
-                            clicked => { root.remove-exclusion(i); }
-                        }
-                    }
-                }
+                TouchArea { clicked => { root.add-exclusion(); } }
             }
         }
 
         Rectangle { height: 6px; }
 
         Text {
-            text: "打开配置目录";
-            color: #b8b6b1;
-            font-size: 12px;
-            open1 := TouchArea { clicked => { root.open-path("config"); } }
+            text: "这些目录及其子目录一律跳过删除，前缀匹配、不区分大小写";
+            color: T.ink-3;
+            font-size: 10.5px;
         }
 
-        Rectangle { vertical-stretch: 1; }
+        Rectangle { height: 10px; }
 
-        HorizontalLayout {
-            Text { text: root.hint; color: #7a7a81; font-size: 12px; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            Text { text: root.version; color: #4a4a50; font-size: 12px; vertical-alignment: center; }
-        }
-    }
-
-    // ── 自绘标题栏 ─────────────────────────────────
-    // 系统那条标题栏在 Win10 上压不黑，索性不要：自己去框，标题、拖动、按钮全自己画
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 40px;
-        background: #0c0c0e;
-
-        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #191919; }
-
-        Text {
-            x: 20px;
-            y: 0;
-            height: parent.height;
-            vertical-alignment: center;
-            text: root.title;
-            color: #82828a;
+        if root.exclusions.length == 0 : Text {
+            text: "还没有排除路径 —— 点右上角添加";
+            color: #C0BCB5;
             font-size: 11px;
-            letter-spacing: 2px;
+            height: 28px;
+            vertical-alignment: center;
         }
 
-        // 按住这一片能把窗口拽走（走系统的非客户区拖拽，贴着屏幕边还能吸）
-        TouchArea {
-            x: 0;
-            y: 0;
-            width: parent.width - 88px;
-            height: parent.height;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) {
-                    root.win-cmd("drag");
+        flick := Flickable {
+            height: min(30px * root.exclusions.length, 90px);
+            viewport-height: max(30px * root.exclusions.length, self.height);
+            viewport-width: self.width;
+
+            for p[i] in root.exclusions : Rectangle {
+                width: flick.width;
+                height: 30px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: p;
+                        color: T.ink-2;
+                        font-size: 11px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "移除";
+                        color: T.ink-3;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        TouchArea { clicked => { root.remove-exclusion(i); } }
+                    }
                 }
             }
         }
 
-        Rectangle {
-            x: parent.width - 88px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("min"); } }
+        Rectangle { height: 8px; }
+
+        Text {
+            text: "打开配置目录";
+            color: T.ink-2;
+            font-size: 11px;
+            TouchArea { clicked => { root.open-path("config"); } }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        Rectangle { height: 1px; background: T.hair; }
+
+        HorizontalLayout {
+            height: 40px;
             Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: "—";
-                color: #8f8f96;
+                text: root.hint;
+                color: T.ink-3;
                 font-size: 11px;
-            }
-        }
-
-        Rectangle {
-            x: parent.width - 44px;
-            y: 0;
-            width: 44px;
-            height: parent.height;
-            TouchArea { clicked => { root.win-cmd("close"); } }
-            Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
                 vertical-alignment: center;
-                text: "×";
-                color: #a2a2a9;
-                font-size: 15px;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Text {
+                text: root.version;
+                color: #C0BCB5;
+                font-size: 10.5px;
+                vertical-alignment: center;
             }
         }
     }
-
-
-    // 没有系统边框，自己描一圈：窗口边缘才不会糊在桌面上
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        background: transparent;
-        border-width: 1px;
-        border-color: #22222a;
-    }
-
 }
