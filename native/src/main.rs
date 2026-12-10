@@ -214,9 +214,13 @@ pub(crate) fn request_page(page: i32) {
             if let Some(w) = h.borrow().as_ref() {
                 if let Some(ui) = w.upgrade() {
                     goto(&ui, page);
+                    // 窗口可能已经被收进托盘，切页之后必须重新叫出来
+                    let _ = ui.show();
                 }
             }
         });
+        // 再走一遍和托盘左键相同的还原路径，确保从隐藏状态也能显出来
+        tray::show_main();
     });
 }
 

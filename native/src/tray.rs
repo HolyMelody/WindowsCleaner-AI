@@ -182,7 +182,7 @@ fn any_main_hwnd() -> isize {
     }
     FOUND.load(Ordering::SeqCst)
 }
-fn show_main() {
+pub(crate) fn show_main() {
     let hwnd = any_main_hwnd();
     if hwnd != 0 {
         unsafe {
