@@ -99,14 +99,20 @@
 
 ## 构建
 
+源码只此一份：`D:\Wu\OmniSweep`。重新拉取用 `git clone https://github.com/HolyMelody/WindowsCleaner-AI.git`（或 Gitee 同一仓库）。
+
 ```powershell
 # 需要 Rust 工具链 + MSVC + Node/pnpm
 .\scripts\build-local.ps1
 # 产物：src-tauri\target\release\wc.exe（便携版，无需安装）
 
-# MCP 服务端单独构建
-cargo build --release --bin wc-mcp
-# 产物：src-tauri\target\release\wc-mcp.exe，发布时改名 omnisweep-mcp-v版本号.exe
+# 只做类型/编译检查，不动产物（增量 10–60 秒）
+.\scripts\check-local.ps1
+
+# 命令行与 MCP 服务端单独构建（tauri build 只编主程序）
+cargo build --release --bin wc-cli --bin wc-mcp
+# 产物：src-tauri\target\release\wc-cli.exe / wc-mcp.exe
+# 发布时改名 omnisweep-cli-v版本号.exe / omnisweep-mcp-v版本号.exe
 ```
 
 ## 配置

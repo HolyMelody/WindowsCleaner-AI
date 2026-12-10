@@ -1,7 +1,8 @@
 > [!NOTE]
 > **这是自用增强版（不是上游原版）**，上游原始仓库：**https://github.com/darkmatter2048/WindowsCleaner**（找不到本版的下一手来源时，请从这里开始）。
 > 产品名 **OmniSweep**，仓库名沿用 `WindowsCleaner-AI`（避免已发出去的下载链接失效）。
-> 新增 AI 工具清理、微信/QQ 缓存、第三方软件缓存、开发缓存、系统升级残留、本地模型清理、绿色软件识别、回收站删除与一键撤销、危险项分级、AI 分析（导出诊断包 / 本机 MCP）。
+> 新增 AI 工具清理（19 款客户端）、微信/QQ 缓存、第三方软件缓存、开发缓存、系统升级残留、本地模型清理、绿色软件识别、回收站删除与一键撤销、危险项分级、C 盘空间体检、AI 分析（CLI / 导出诊断包 / 本机 MCP）。
+> 下载：[GitHub Releases](https://github.com/HolyMelody/WindowsCleaner-AI/releases) · [Gitee Releases](https://gitee.com/xyh0817/WindowsCleaner-AI/releases)
 > 功能与安全模型见 [AI-EDITION.md](AI-EDITION.md)，能力边界与未做项见 [ROADMAP.md](ROADMAP.md)，外部工具外包清单见下方"外部工具"一节，完整用法见下方[「用法」](#用法)。
 <div align=center>
 <img src="src-tauri/icons/logo.png" width="150" height="150">
