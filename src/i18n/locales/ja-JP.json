@@ -73,7 +73,11 @@
       "dangerTitle": "元に戻せない項目です",
       "dangerBody": "選択した項目は復元できません（ごみ箱に入りません）。続行しますか？",
       "dangerCancel": "キャンセル",
-      "dangerConfirm": "理解して続行"
+      "dangerConfirm": "理解して続行",
+      "recommend": "おすすめ",
+      "notRecommended": "初期状態では除外",
+      "pickRecommended": "おすすめを選択",
+      "recommendHint": "緑の「おすすめ」{{count}} 項目はあらかじめチェック済みです（削除しても自動で再生成されるキャッシュ）。赤の「危険」項目は初期状態でチェックされず、前回の選択も引き継ぎません。"
     },
     "options": {
       "prefetch": {

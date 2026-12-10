@@ -75,7 +75,11 @@
       "dangerTitle": "These cannot be undone",
       "dangerBody": "The selected items are not recoverable: they skip the recycle bin. Continue?",
       "dangerCancel": "Cancel and uncheck",
-      "dangerConfirm": "Continue anyway"
+      "dangerConfirm": "Continue anyway",
+      "recommend": "Recommended",
+      "notRecommended": "Off by default",
+      "pickRecommended": "Pick recommended",
+      "recommendHint": "The {{count}} green \"Recommended\" items are pre-checked - all caches that rebuild themselves. Red \"Danger\" items are never pre-checked, and your last choice on them is not remembered."
     },
     "options": {
       "prefetch": {
@@ -180,7 +184,8 @@
       },
       "ai_models": {
         "title": "Local Model Files",
-        "description": "Model weights for Ollama, Hugging Face, LM Studio, Jan and GPT4All. Deleting them never loses a conversation, but using a model again means downloading several GB, so it is off by default."}
+        "description": "Model weights for Ollama, Hugging Face, LM Studio, Jan and GPT4All. Deleting them never loses a conversation, but using a model again means downloading several GB, so it is off by default."
+      }
     }
   },
   "settings": {

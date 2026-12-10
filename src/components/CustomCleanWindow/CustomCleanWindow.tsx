@@ -8,7 +8,7 @@ import AdvancedPanel from "./AdvancedPanel";
 import SoftwareMovePanel from "./SoftwareMovePanel";
 import CustomCleanNav, { type CustomCleanSection } from "./CustomCleanNav";
 import type { CleanOptionId } from "../../types/clean";
-import { DEFAULT_GENERAL_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
+import { DEFAULT_GENERAL_CLEAN_OPTION_IDS, DANGER_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
 
 const useStyles = makeStyles({
   root: {
@@ -69,7 +69,11 @@ function loadSavedOptions(): CleanOptionId[] {
     const raw = localStorage.getItem(CC_OPTIONS_KEY);
     if (!raw) return DEFAULT_GENERAL_CLEAN_OPTION_IDS;
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed as CleanOptionId[];
+    if (Array.isArray(parsed)) {
+      // 危险项不继承：上次手滑勾了还原点，不该变成这一次的默认。
+      const safe = (parsed as CleanOptionId[]).filter((id) => !DANGER_CLEAN_OPTION_IDS.includes(id));
+      if (safe.length > 0) return safe;
+    }
   } catch { /* ignore */ }
   return DEFAULT_GENERAL_CLEAN_OPTION_IDS;
 }

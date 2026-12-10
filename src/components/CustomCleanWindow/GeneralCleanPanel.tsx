@@ -22,7 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import FreeSupportButton from "../Support/FreeSupportButton";
 import { openFreeSupport } from "../../constants/support";
-import { GENERAL_CLEAN_OPTIONS, DEFAULT_GENERAL_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
+import { GENERAL_CLEAN_OPTIONS, DEFAULT_GENERAL_CLEAN_OPTION_IDS, RECOMMENDED_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
 import type { CleanOptionId, CleanResult, RestoreReport } from "../../types/clean";
 
 const useStyles = makeStyles({
@@ -128,6 +128,20 @@ const useStyles = makeStyles({
     borderRadius: tokens.borderRadiusSmall,
     color: tokens.colorNeutralForegroundOnBrand,
     backgroundColor: tokens.colorPaletteRedBackground3,
+  },
+  recommendTag: {
+    fontSize: "11px",
+    lineHeight: "16px",
+    padding: "0 6px",
+    borderRadius: tokens.borderRadiusSmall,
+    color: tokens.colorNeutralForegroundOnBrand,
+    backgroundColor: tokens.colorPaletteGreenBackground3,
+  },
+  hint: {
+    display: "block",
+    marginTop: tokens.spacingVerticalXS,
+    fontSize: "12px",
+    color: tokens.colorNeutralForeground3,
   },
   footer: {
     display: "flex",
@@ -290,6 +304,9 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       <header className={styles.header}>
         <Text className={styles.title}>{t("customClean.general.title")}</Text>
         <Text className={styles.subtitle}>{t("customClean.general.subtitle")}</Text>
+        <Text className={styles.hint}>
+          {t("customClean.general.recommendHint", { count: RECOMMENDED_CLEAN_OPTION_IDS.length })}
+        </Text>
       </header>
 
       <div className={styles.list}>
@@ -311,6 +328,12 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
                 {option.danger && (
                   <Text className={styles.dangerTag}>{t("customClean.general.danger")}</Text>
                 )}
+                {option.recommend && !option.danger && (
+                  <Text className={styles.recommendTag}>{t("customClean.general.recommend")}</Text>
+                )}
+                {option.risky && (
+                  <Text className={styles.tag}>{t("customClean.general.notRecommended")}</Text>
+                )}
                 {option.permanent && (
                   <Text className={styles.tag}>{t("customClean.general.permanent")}</Text>
                 )}
@@ -328,6 +351,9 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
         <div className={styles.footerActions}>
           <Button appearance="subtle" onClick={runUndo} disabled={cleaning}>
             {t("customClean.general.undo")}
+          </Button>
+          <Button appearance="subtle" onClick={() => onSelectedOptionsChange(RECOMMENDED_CLEAN_OPTION_IDS)} disabled={cleaning}>
+            {t("customClean.general.pickRecommended")}
           </Button>
           <Button appearance="subtle" onClick={() => onSelectedOptionsChange(DEFAULT_GENERAL_CLEAN_OPTION_IDS)} disabled={cleaning}>
             {t("customClean.general.reset")}

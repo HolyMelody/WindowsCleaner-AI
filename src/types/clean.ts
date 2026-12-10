@@ -34,6 +34,8 @@ export type CleanOptionId =
 export interface CleanOptionConfig {
   id: CleanOptionId;
   defaultChecked: boolean;
+  /** 推荐项：安全、删了会自己重建，默认勾选并在界面上标绿 */
+  recommend?: boolean;
   risky?: boolean;
   /** 重点项：整行宽卡片，标题更大 */
   featured?: boolean;

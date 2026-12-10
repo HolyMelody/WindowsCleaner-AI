@@ -73,7 +73,11 @@
       "dangerTitle": "这几项删掉就找不回来了",
       "dangerBody": "你勾选的项目属于不可恢复类型：不进回收站，删除后无法还原。确认要继续吗？",
       "dangerCancel": "取消，我去取消勾选",
-      "dangerConfirm": "我知道风险，继续清理"
+      "dangerConfirm": "我知道风险，继续清理",
+      "recommend": "推荐",
+      "notRecommended": "不建议默认清",
+      "pickRecommended": "按推荐选择",
+      "recommendHint": "绿色标「推荐」的 {{count}} 项已经替你勾好，都是删了会自动重建的缓存；红色标「危险」的永不默认勾选，也不会记住你上次的勾选。"
     },
     "options": {
       "prefetch": {
@@ -174,10 +178,12 @@
       },
       "system_leftovers": {
         "title": "系统升级残留",
-        "description": "Windows.old、升级临时目录（$WINDOWS.~BT / ~WS）、内存转储 memory.dmp 与 Minidump。这些是重装或大版本升级后留下的旧文件，常有几 GB 到几十 GB，删掉不影响当前系统，但删了不可恢复，且需要管理员权限，所以默认不勾。"},
+        "description": "Windows.old、升级临时目录（$WINDOWS.~BT / ~WS）、内存转储 memory.dmp 与 Minidump。这些是重装或大版本升级后留下的旧文件，常有几 GB 到几十 GB，删掉不影响当前系统，但删了不可恢复，且需要管理员权限，所以默认不勾。"
+      },
       "ai_models": {
         "title": "本地模型文件",
-        "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All 的模型权重。删掉不会丢任何对话记录，但下次要用得重新下载几个 GB，所以默认不勾，只在确实要腾空间时再清。"}
+        "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All 的模型权重。删掉不会丢任何对话记录，但下次要用得重新下载几个 GB，所以默认不勾，只在确实要腾空间时再清。"
+      }
     }
   },
   "settings": {
