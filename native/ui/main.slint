@@ -1,0 +1,301 @@
+// OmniSweep 原生版 · 主窗
+// 只负责画：数据全部由 Rust 侧算好后填进来，视图里不做计算。
+import "../fonts/ui-serif.ttf";
+import "../fonts/ui-latin-italic.ttf";
+
+export struct DriveRow {
+    letter: string,
+    used: string,
+    total: string,
+    pct: float,
+}
+
+export component MainWindow inherits Window {
+    title: "OmniSweep";
+    width: 1080px;
+    height: 720px;
+    background: #0a0a0b;
+    default-font-family: "OmniSerif";
+    default-font-size: 12px;
+
+    in property <string> c-used: "—";
+    in property <string> c-total: "—";
+    in property <string> c-pct-label: "—";
+    in property <float> c-pct: 0;
+    in property <[DriveRow]> others;
+    in property <string> foot-note: "";
+    in property <bool> busy: false;
+
+    callback clean-clicked();
+    callback open-pane(string);
+
+    VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 26px;
+        padding-bottom: 22px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            Text {
+                text: "OMNISWEEP";
+                color: #8a8a90;
+                font-size: 11px;
+                letter-spacing: 3px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "本地运行 · 不联网";
+                color: #5f5f66;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 42px; }
+
+        Text {
+            text: "时时勤拂拭，勿使惹尘埃。";
+            color: #f4f4f6;
+            font-size: 46px;
+            letter-spacing: 4px;
+        }
+
+        Rectangle { height: 8px; }
+
+        Text {
+            text: "Sweep each day, lest dust gather.";
+            color: #8a8a90;
+            font-size: 16px;
+            font-family: "OmniSerif Italic";
+            font-italic: true;
+            letter-spacing: 1px;
+        }
+
+        Rectangle { height: 32px; }
+
+        HorizontalLayout {
+            spacing: 28px;
+
+            // ── C 盘主卡 ──
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #101014;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: #232329;
+
+                VerticalLayout {
+                    padding: 30px;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        Text {
+                            text: "C 盘 · 系统盘";
+                            color: #8a8a90;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.busy ? "扫描中…" : "点卡片进 C 盘专清";
+                            color: #5f5f66;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { height: 12px; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.c-used;
+                            color: #f4f4f6;
+                            font-size: 56px;
+                            letter-spacing: 1px;
+                            vertical-alignment: bottom;
+                        }
+                        Text {
+                            text: "GB 已用";
+                            color: #8a8a90;
+                            font-size: 14px;
+                            vertical-alignment: bottom;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    Rectangle { height: 16px; }
+
+                    Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: #1c1c21;
+                        Rectangle {
+                            width: parent.width * root.c-pct / 100;
+                            height: parent.height;
+                            border-radius: 2px;
+                            background: #e8e8ea;
+                        }
+                    }
+
+                    Rectangle { height: 10px; }
+
+                    Text {
+                        text: "共 " + root.c-total + " GB · 已用 " + root.c-pct-label;
+                        color: #8a8a90;
+                        font-size: 12px;
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Rectangle {
+                        height: 54px;
+                        width: 258px;
+                        border-radius: 10px;
+                        background: #f0f0f2;
+                        Text {
+                            text: "一键清理";
+                            color: #0a0a0b;
+                            font-size: 15px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => { root.clean-clicked(); }
+                        }
+                    }
+                }
+
+                TouchArea {
+                    clicked => { root.open-pane("disk"); }
+                }
+            }
+
+            // ── 右列 ──
+            Rectangle {
+                width: 292px;
+                background: #0e0e11;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: #232329;
+
+                VerticalLayout {
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 20px;
+                    padding-bottom: 20px;
+                    spacing: 0px;
+
+                    Text {
+                        text: "其他盘";
+                        color: #5f5f66;
+                        font-size: 11px;
+                        letter-spacing: 2px;
+                    }
+
+                    Rectangle { height: 10px; }
+
+                    for d in root.others : Rectangle {
+                        height: 38px;
+                        vertical-stretch: 0;
+                        HorizontalLayout {
+                            Text {
+                                text: d.letter;
+                                color: #d8d8dc;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: d.used + " / " + d.total + " GB";
+                                color: #8a8a90;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: #1e1e23;
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Text {
+                        text: "从这里进";
+                        color: #5f5f66;
+                        font-size: 11px;
+                        letter-spacing: 2px;
+                    }
+
+                    Rectangle { height: 8px; }
+
+                    entry := Rectangle {
+                        height: 40px;
+                        HorizontalLayout {
+                            Text {
+                                text: "C 盘体检";
+                                color: #d8d8dc;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        TouchArea { clicked => { root.open-pane("disk"); } }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        HorizontalLayout {
+                            Text {
+                                text: "自定义清理";
+                                color: #d8d8dc;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        TouchArea { clicked => { root.open-pane("custom"); } }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        HorizontalLayout {
+                            Text {
+                                text: "搬家迁移";
+                                color: #d8d8dc;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        TouchArea { clicked => { root.open-pane("move"); } }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        HorizontalLayout {
+                            Text {
+                                text: "设置";
+                                color: #d8d8dc;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        TouchArea { clicked => { root.open-pane("settings"); } }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 18px; }
+
+        Text {
+            text: root.foot-note;
+            color: #5f5f66;
+            font-size: 11px;
+        }
+    }
+}
