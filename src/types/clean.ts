@@ -29,7 +29,9 @@ export type CleanOptionId =
   | "log_files_c"
   | "dev_caches"
   | "system_leftovers"
-  | "ai_models";
+  | "ai_models"
+  | "apps_cache"
+  | "store_cache";
 
 export interface CleanOptionConfig {
   id: CleanOptionId;

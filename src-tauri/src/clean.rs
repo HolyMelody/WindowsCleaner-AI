@@ -41,6 +41,8 @@ pub enum CleanOption {
     DevCaches,
     SystemLeftovers,
     AiModels,
+    AppsCache,
+    StoreCache,
 }
 
 impl CleanOption {
@@ -54,11 +56,32 @@ impl CleanOption {
                 | CleanOption::SystemLeftovers
         )
     }
+
+    /// 删除目标是 `%WINDIR%` / `%ProgramData%` / 整盘这类回收站接不住的位置。
+    /// 这一类删了就是删了，界面必须如实标注，撤销清单也要把它们分开记。
+    pub(crate) fn is_permanent(self) -> bool {
+        matches!(
+            self,
+            CleanOption::WindowsTemp
+                | CleanOption::SystemLogs
+                | CleanOption::SoftwareDistribution
+                | CleanOption::DeliveryOptimization
+                | CleanOption::Defender
+                | CleanOption::WerReports
+                | CleanOption::NvidiaDebugLogs
+                | CleanOption::RecycleBin
+                | CleanOption::SystemLeftovers
+                | CleanOption::Prefetch
+        )
+    }
 }
 
 #[derive(Deserialize)]
 pub struct CleanRequest {
     pub options: Vec<CleanOption>,
+    /// 危险项必须由用户当场确认后才为 true。缺省视为未确认，服务端会拒绝执行危险项。
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 impl CleanResult {
@@ -173,6 +196,7 @@ const QUICK_CLEAN_OPTIONS: &[CleanOption] = &[
     CleanOption::TencentCache,
     CleanOption::DevCaches,
     CleanOption::Winapp2,
+    CleanOption::AppsCache,
 ];
 
 // Serialize separate manual/automatic requests; each request uses the shared worker pool.
@@ -209,18 +233,7 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
                 plan.add_folder(&windows_dir().join("SoftwareDistribution").join("Download"));
             }
         }
-        CleanOption::BrowserCache => {
-            add_env_folder(
-                plan,
-                "LOCALAPPDATA",
-                "Google\\Chrome\\User Data\\Default\\Cache",
-            );
-            add_env_folder(
-                plan,
-                "LOCALAPPDATA",
-                "Microsoft\\Edge\\User Data\\Default\\Cache",
-            );
-        }
+        CleanOption::BrowserCache => crate::apps::append_browser_rules(plan),
         CleanOption::TempFilesC | CleanOption::LogFilesC | CleanOption::MspFiles => {
             let extensions = match option {
                 CleanOption::TempFilesC => vec!["tmp".into(), "cache".into()],
@@ -308,12 +321,20 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
         }
         CleanOption::AiTools => crate::ai_tools::append_rules(plan),
         CleanOption::DevCaches => crate::dev::append_rules(plan),
+        CleanOption::AppsCache => crate::apps::append_app_rules(plan),
+        CleanOption::StoreCache => crate::apps::append_store_rules(plan),
         CleanOption::AiModels => crate::ai_models::append_rules(plan),
         CleanOption::SystemLeftovers => crate::system_leftover::append_rules(plan),
         CleanOption::TencentCache => crate::tencent::append_rules(plan),
         CleanOption::RecycleBin => plan.add_folder(Path::new("C:\\$Recycle.Bin")),
         CleanOption::RestorePoints | CleanOption::Hibernation | CleanOption::Winapp2 => {}
     }
+}
+
+/// 只把某一项的规则挂到计划上，不执行。供"导出诊断包"统计体积用。
+pub(crate) fn append_rules_for(plan: &mut CleanupPlan, option: CleanOption) {
+    let mut sink = CleanResult::new();
+    add_option_rules(plan, option, &mut sink);
 }
 
 pub(crate) fn run_clean_options(options: &[CleanOption]) -> CleanResult {
@@ -389,12 +410,31 @@ pub async fn deep_clean() -> CleanResult {
 
 #[tauri::command]
 pub async fn clean_selected(request: CleanRequest) -> CleanResult {
+    // 最后一道防线放在这里，而不是界面：任何调用方（界面、脚本、未来的 MCP）
+    // 只要没带 confirmed，危险项一律剔除，绝不执行。
+    let mut dropped = Vec::new();
+    let mut options = Vec::with_capacity(request.options.len());
+    for option in request.options {
+        if option.is_dangerous() && !request.confirmed {
+            dropped.push(option);
+            continue;
+        }
+        options.push(option);
+    }
+    if !dropped.is_empty() {
+        crate::logger::warn(
+            "clean",
+            "危险项未经确认，已剔除",
+            &format!("{dropped:?}"),
+        );
+    }
+
     crate::logger::info(
         "clean",
         "自定义清理 开始",
-        &format!("{} 项", request.options.len()),
+        &format!("{} 项", options.len()),
     );
-    let r = tauri::async_runtime::spawn_blocking(move || run_clean_options(&request.options))
+    let r = tauri::async_runtime::spawn_blocking(move || run_clean_options(&options))
         .await
         .unwrap_or_else(|_| {
             let mut err = CleanResult::new();

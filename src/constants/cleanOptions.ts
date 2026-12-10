@@ -28,6 +28,7 @@ const SEED: Array<Omit<CleanOptionConfig, "defaultChecked">> = [
   { id: "ai_tools", recommend: true, featured: true },
   { id: "tencent_cache", recommend: true, featured: true },
   { id: "dev_caches", recommend: true, featured: true },
+  { id: "apps_cache", recommend: true },
   { id: "winapp2", recommend: true },
 
   // 危险：红色标记，永不默认勾选，执行前二次确认
@@ -40,6 +41,7 @@ const SEED: Array<Omit<CleanOptionConfig, "defaultChecked">> = [
   { id: "wps_backups", risky: true },
   { id: "msp_files", risky: true },
   { id: "ai_models", risky: true },
+  { id: "store_cache", risky: true },
 ];
 
 export const GENERAL_CLEAN_OPTIONS: CleanOptionConfig[] = SEED.map((option) => ({

@@ -68,7 +68,6 @@
       "undoEmpty": "元に戻せる記録がありません。",
       "undoNothing": "ごみ箱の {{count}} 件を確認しましたが、復元できる項目はありませんでした。",
       "undoDone": "{{count}} 件（{{size}}）をごみ箱から復元しました。",
-      "permanent": "復元不可",
       "danger": "危険",
       "dangerTitle": "元に戻せない項目です",
       "dangerBody": "選択した項目は復元できません（ごみ箱に入りません）。続行しますか？",
@@ -77,7 +76,16 @@
       "recommend": "おすすめ",
       "notRecommended": "初期状態では除外",
       "pickRecommended": "おすすめを選択",
-      "recommendHint": "緑の「おすすめ」{{count}} 項目はあらかじめチェック済みです（削除しても自動で再生成されるキャッシュ）。赤の「危険」項目は初期状態でチェックされず、前回の選択も引き継ぎません。"
+      "recommendHint": "緑の「おすすめ」{{count}} 項目はあらかじめチェック済みです（削除しても自動で再生成されるキャッシュ）。赤の「危険」項目は初期状態でチェックされず、前回の選択も引き継ぎません。",
+      "permanent": "ごみ箱に入りません",
+      "permanentNotice": "選択したうち {{count}} 項目はシステムフォルダー内のため直接削除され、ごみ箱に入らず元に戻せません。",
+      "aiExport": "AI 用に診断を書き出す",
+      "aiImport": "AI の提案を読み込む",
+      "aiExporting": "各項目の容量を集計中です（十数秒かかります）...",
+      "aiExportDone": "{{path}} に書き出しました。任意の AI に渡し、返ってきた drop リストを取り込んでください。",
+      "aiImportDone": "{{count}} 項目を提案どおりにチェックしました。{{rejected}} 項目は拒否（危険項目は採用しません）。確認してから実行してください。",
+      "aiImportEmpty": "採用できる提案がないか、ファイルが見つかりません（既定はデスクトップの wc-ai-suggestion.json）。",
+      "aiProposalApplied": "AI から {{count}} 項目の提案があり、チェックしました。実行はご自身で確認してからです。"
     },
     "options": {
       "prefetch": {
@@ -183,6 +191,14 @@
       "ai_models": {
         "title": "ローカルモデルファイル",
         "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All のモデルウェイト。削除しても会話履歴は失われませんが、再度使うには数 GB の再ダウンロードが必要なため既定ではオフです。"
+      },
+      "apps_cache": {
+        "title": "サードパーティ製アプリのキャッシュ",
+        "description": "音楽・動画プレイヤーのキャッシュ、クラウドのサムネイル、DingTalk/Lark/WeMeet のキャッシュ、ゲームランチャーのシェーダーキャッシュ。ダウンロード・チャット・アカウント情報には触れません。"
+      },
+      "store_cache": {
+        "title": "ストアアプリのキャッシュ",
+        "description": "UWP/MSIX アプリの LocalCache と TempState。定義上はキャッシュですが、オフラインデータを置くアプリもあるため初期状態では除外します。"
       }
     }
   },

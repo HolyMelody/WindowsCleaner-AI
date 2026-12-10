@@ -74,6 +74,44 @@ pub(crate) fn install_locations(keyword: &str) -> Vec<PathBuf> {
     found
 }
 
+/// Every install directory the uninstall keys point at, plus every display name.
+/// Used to keep the uninstall-residue scan from flagging software that is installed.
+pub(crate) fn installed_footprint() -> (Vec<PathBuf>, Vec<String>) {
+    let roots = [
+        (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+    ];
+    let mut dirs = Vec::new();
+    let mut names = Vec::new();
+    for (hive, path) in roots {
+        let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else {
+            continue;
+        };
+        for name in key.enum_keys().flatten() {
+            let Ok(entry) = key.open_subkey_with_flags(&name, KEY_READ) else {
+                continue;
+            };
+            let display: String = entry.get_value("DisplayName").unwrap_or_default();
+            if !display.trim().is_empty() {
+                names.push(display.trim().to_lowercase());
+            }
+            let location: String = entry.get_value("InstallLocation").unwrap_or_default();
+            if let Some(dir) = usable_dir(&location) {
+                dirs.push(dir);
+                continue;
+            }
+            let icon: String = entry.get_value("DisplayIcon").unwrap_or_default();
+            if let Some(dir) = usable_dir(icon.split(',').next().unwrap_or_default()) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    (dirs, names)
+}
+
 fn usable_dir(raw: &str) -> Option<PathBuf> {
     let text = raw.trim().trim_matches('"');
     if text.is_empty() {

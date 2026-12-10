@@ -165,6 +165,50 @@ impl CleanupPlan {
         self.run_observed(&|_| {}, &|_| {})
     }
 
+    /// 只统计不删除，供"导出诊断包"给出每一项能清多少。
+    /// 与 run 共用同一套规则匹配，所以数字和真正清理的量级一致（不含被占用文件）。
+    /// 有时间预算：宁可少报，也不让一次导出卡住界面。
+    pub(crate) fn measure(&self) -> u64 {
+        fn walk(plan: &CleanupPlan, dir: &Path, total: &mut u64, depth: usize, deadline: std::time::Instant) {
+            if depth > 24 || std::time::Instant::now() > deadline {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                let Ok(metadata) = entry.metadata() else { continue };
+                let path = entry.path();
+                if is_reparse_point(&metadata) {
+                    continue;
+                }
+                if metadata.is_dir() {
+                    walk(plan, &path, total, depth + 1, deadline);
+                } else if plan.rules.iter().any(|rule| rule.matches(&path)) {
+                    *total = total.saturating_add(metadata.len());
+                }
+            }
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let mut total = 0u64;
+        for rule in &self.rules {
+            // 整盘扫描（C:\ 根）在统计阶段跳过：真实清理只匹配扩展名，量级小，
+            // 但遍历整个 C 盘会让"导出诊断包"卡上几分钟。
+            if rule.root.parent().is_none() {
+                continue;
+            }
+            if std::time::Instant::now() > deadline {
+                break;
+            }
+            walk(self, &rule.root, &mut total, 0, deadline);
+        }
+        total
+    }
+
     fn run_observed(
         &self,
         visit: &(impl Fn(&Path) + Sync),

@@ -187,9 +187,12 @@ Copyright © 2021-2026.DaYe
 > 本仓库是 [WindowsCleaner](https://github.com/darkmatter2048/WindowsCleaner) 的派生版，遵循上游 CC BY-NC-SA 4.0：可修改、可分发，须署名原作者，禁止商用。
 
 - 「通用清理」新增 **AI 工具清理**（18 款客户端、97 条路径）与 **微信 / QQ 缓存**（自动识别移到其他盘的数据目录）。
+- 「通用清理」还新增 **第三方软件缓存**（约 30 条规则）、**商店应用缓存**、**浏览器缓存**（全 Profile）、**开发缓存**（NuGet / Maven / VS Code / Unity / Android / vcpkg）。
 - 删除默认进回收站，可在 `%APPDATA%\wc.dyblog.online\config.json` 里关闭；支持路径黑名单与额外扫描根目录。
 - 每次清理把大小与路径记到 `%APPDATA%\wc.dyblog.online\last-clean.tsv`，便于事后核对。
 - 路径解析不写死：应用配置 → 注册表安装路径 → 全卷浅层探测 → 用户自定义根目录。
+- 自定义清理里，**推荐项默认勾上，危险项标红且默认不勾**；点「按推荐选择」一次到位。
+- **AI 分析两种切口**：导出 `wc-ai-snapshot.json` 给外部 AI 判断该删哪些；或挂 `wc-mcp.exe`（stdio MCP，含 `scan_summary` / `list_candidates` / `explain_option` / `propose_clean`）让本机 AI 直接查询。AI 只出 id 集合，危险项在 Rust 层拦截。
 - 只想跑脚本：`scripts/ai-cache-clean.ps1 -DryRun`。
 
-详见 [AI-TOOLS.md](AI-TOOLS.md) 与 [ROADMAP.md](ROADMAP.md)。
+详见 [AI-EDITION.md](AI-EDITION.md)、[AI-TOOLS.md](AI-TOOLS.md) 与 [ROADMAP.md](ROADMAP.md)。

@@ -70,7 +70,6 @@
       "undoEmpty": "Nothing to undo: the manifest is empty or no cleanup has run yet.",
       "undoNothing": "Checked {{count}} recycle bin records, nothing could be restored. Items deleted with the recycle bin turned off are gone.",
       "undoDone": "Restored {{count}} items ({{size}}) from the recycle bin.",
-      "permanent": "No undo",
       "danger": "Risky",
       "dangerTitle": "These cannot be undone",
       "dangerBody": "The selected items are not recoverable: they skip the recycle bin. Continue?",
@@ -79,7 +78,16 @@
       "recommend": "Recommended",
       "notRecommended": "Off by default",
       "pickRecommended": "Pick recommended",
-      "recommendHint": "The {{count}} green \"Recommended\" items are pre-checked - all caches that rebuild themselves. Red \"Danger\" items are never pre-checked, and your last choice on them is not remembered."
+      "recommendHint": "The {{count}} green \"Recommended\" items are pre-checked - all caches that rebuild themselves. Red \"Danger\" items are never pre-checked, and your last choice on them is not remembered.",
+      "permanent": "No recycle bin",
+      "permanentNotice": "{{count}} selected item(s) live in system folders - deleted directly, not in the recycle bin, not restorable.",
+      "aiExport": "Export for AI",
+      "aiImport": "Read AI suggestion",
+      "aiExporting": "Measuring each category, this takes about ten seconds...",
+      "aiExportDone": "Exported to {{path}}. Hand it to any AI, then click \"Read AI suggestion\" with its drop list.",
+      "aiImportDone": "{{count}} item(s) checked from the AI suggestion, {{rejected}} rejected (dangerous items are never accepted). Review before cleaning.",
+      "aiImportEmpty": "Nothing usable in the suggestion, or the file is missing (default: wc-ai-suggestion.json on your Desktop).",
+      "aiProposalApplied": "AI proposed {{count}} item(s), now checked - nothing runs until you confirm."
     },
     "options": {
       "prefetch": {
@@ -185,6 +193,14 @@
       "ai_models": {
         "title": "Local Model Files",
         "description": "Model weights for Ollama, Hugging Face, LM Studio, Jan and GPT4All. Deleting them never loses a conversation, but using a model again means downloading several GB, so it is off by default."
+      },
+      "apps_cache": {
+        "title": "Third-party app caches",
+        "description": "Music and video player caches, cloud-drive thumbnails, DingTalk/Lark/WeMeet caches, game launcher shader caches. Downloads, chats and account data are untouched."
+      },
+      "store_cache": {
+        "title": "Store app caches",
+        "description": "LocalCache and TempState of UWP/MSIX apps. By definition caches, but some apps keep offline data there, so it is off by default."
       }
     }
   },

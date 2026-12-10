@@ -286,3 +286,37 @@ v0.4.0 同时补完上一轮遗留：高级选项三项各自带「恢复默认�
 **降级可见性**：界面"磁盘分析"显示"本次扫描来源：Win顺索引 / 内置扫描"，`scan_providers` 命令把可用工具与版本列出来，不用猜。
 
 **未做**：BCU 的 XML 导出解析（需管理员，未能实测结构）；MangoDisk 深链按钮（无 CLI，只能起 GUI）。这两项在能力探测里已留位，补上不影响现有链路。
+
+## 十三、v0.7.0：覆盖面扩展 + AI 分析 + 界面返修（2026-12-10）
+
+本轮只解决三件事：清理面再铺宽一层、把判断力交给 AI 但不给删除权、把上一轮暴露的界面问题修掉。
+
+### 1. 覆盖面新增（对应清单里的 D/A 组）
+
+| 新增 | 实现 | 默认 |
+| --- | --- | --- |
+| 第三方软件缓存 `apps_cache` | `apps.rs::APP_RULES`：网易云、QQ 音乐、酷狗、PotPlayer、VLC、迅雷、百度网盘、阿里云盘、夸克、WPS、钉钉、飞书、腾讯会议、Steam、Epic、WeGame、输入法 等约 30 条 | 勾上（推荐） |
+| 商店应用缓存 `store_cache` | `STORE_RULE_SUFFIXES`：枚举 `%LOCALAPPDATA%\Packages\*` 的 LocalCache / TempState | 不勾（个别 UWP 把离线数据放这里） |
+| 浏览器缓存 `browser_cache` | 10 个 Chromium 系浏览器 × 全部 Profile × 6 个缓存子目录；Opera 单独；Firefox cache2 / startupCache / crashes | 勾上 |
+| 开发缓存扩容 | NuGet v3-cache / plugins-cache / NuGetScratch、Maven `.m2\repository\.cache` 与 wrapper\dists、VS Code 系 CachedExtensionVSIXs / Cache / CachedData / logs、Unity cache / PackageCache、`.android\cache`、`.gradle\kotlin-profile`、vcpkg downloads | 勾上 |
+
+清单项从 28 类增至 30 类。`QUICK_CLEAN_OPTIONS` 只纳入 `apps_cache`，`store_cache` 不进一键清理。
+
+### 2. AI 分析（A 导出 + B MCP）
+
+- `ai_bridge.rs`：28 项中文名与后果说明（`NOTES`）、推荐集合（`RECOMMENDED`）、`option_reports()` 分块并行测体积、`snapshot()` 带 `instruction` 字段、`export_ai_snapshot` 写桌面与应用数据目录、`apply_suggestion` / `import_ai_suggestion` 校验 id 且拒绝危险项、`ai_pending_proposal` 读 MCP 写入的建议。
+- `src/bin/wc-mcp.rs`：stdio JSON-RPC（initialize / tools/list / tools/call / ping），四个工具 `scan_summary`、`list_candidates`、`explain_option`、`propose_clean`；`propose_clean` 只写建议文件，不执行删除。
+- 边界写死在 Rust：AI 输出只能是 id 集合，危险项在 `apply_suggestion` 与 `clean_selected` 各拦一次。
+
+### 3. 返修
+
+| 问题 | 处理 |
+| --- | --- |
+| 「永久删除」与「可撤销」承诺不符 | `CleanOption::is_permanent()` 列清 10 项直接删除项；标签改「不进回收站·不可恢复」；清理结果单独提示"其中 N 项无法撤销" |
+| 危险项只在界面上拦，界面被绕开就失效 | `CleanRequest.confirmed` 默认 false，`clean_selected` 剔除未确认的危险项并写日志 |
+| 界面文字挤压 | 自定义清理窗口 760×520 不可缩放 → 1120×780 可缩放（最小 900×560），小屏按工作区自动收；列表改 `minmax(360px, 1fr)`，描述允许换行不断词 |
+| AI 入口不好找 | 自定义清理右上角固定「导出 AI 诊断」「导入 AI 建议」两个按钮，导入结果用提示条显示被拒项 |
+
+### 仍未做（下一轮候选）
+
+Maven 本地仓库与 NuGet global-packages 的瘦身（不只是缓存）、WSL vhdx 压缩、BCU XML 解析、MangoDisk/SpaceSniffer 深链、Chrome `Service Worker\CacheStorage`、字体缓存、Windows Installer patch cache、Steam shadercache、项目级 `__pycache__` / `node_modules` 批量清理。前两项收益最大。

@@ -15,6 +15,8 @@ mod system_leftover;
 mod tencent;
 mod tools;
 mod undo;
+mod ai_bridge;
+mod apps;
 #[path = "software_move_engine.rs"]
 mod software_move;
 mod winapp2;
@@ -213,6 +215,20 @@ fn get_disk_info() -> Result<DiskInfo, String> {
 
 fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(label) {
+        // 自定义清理要放 26 张卡片，尺寸按屏幕工作区收一次，
+        // 小屏（1366×768）上也不会跑到屏幕外面去。
+        if label == "custom-clean" {
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                let scale = monitor.scale_factor();
+                let area = monitor.work_area().size;
+                let max_w = area.width as f64 / scale - 40.0;
+                let max_h = area.height as f64 / scale - 40.0;
+                let width = 1120.0_f64.min(max_w.max(900.0));
+                let height = 780.0_f64.min(max_h.max(560.0));
+                let _ = window.set_size(tauri::LogicalSize::new(width, height));
+                let _ = window.center();
+            }
+        }
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
@@ -525,6 +541,9 @@ pub fn run() {
             analysis::scan_uninstall_residue,
             analysis::delete_residue,
             tools::scan_providers,
+            ai_bridge::export_ai_snapshot,
+            ai_bridge::import_ai_suggestion,
+            ai_bridge::ai_pending_proposal,
             winapp2::clean_winapp2,
             auto_clean::get_auto_clean_settings,
             auto_clean::save_auto_clean_settings,

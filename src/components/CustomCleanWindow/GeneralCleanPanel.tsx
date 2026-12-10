@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   makeStyles,
   tokens,
@@ -50,7 +50,7 @@ const useStyles = makeStyles({
     minHeight: 0,
     overflowY: "auto",
     display: "grid",
-    gridTemplateColumns: "1fr 1fr",
+    gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
     alignContent: "start",
     gap: tokens.spacingVerticalS,
     padding: tokens.spacingHorizontalXL,
@@ -60,6 +60,7 @@ const useStyles = makeStyles({
     alignItems: "flex-start",
     gap: tokens.spacingHorizontalS,
     minHeight: "76px",
+    minWidth: 0,
     padding: tokens.spacingHorizontalM,
     borderRadius: tokens.borderRadiusMedium,
     border: `1px solid ${tokens.colorNeutralStroke1}`,
@@ -69,6 +70,8 @@ const useStyles = makeStyles({
     display: "flex",
     flexDirection: "column",
     gap: "2px",
+    minWidth: 0,
+    flex: 1,
   },
   optionTitle: {
     fontWeight: 600,
@@ -78,6 +81,8 @@ const useStyles = makeStyles({
     fontSize: "12px",
     color: tokens.colorNeutralForeground3,
     lineHeight: "18px",
+    whiteSpace: "normal",
+    overflowWrap: "anywhere",
   },
   featuredOption: {
     gridColumn: "1 / -1",
@@ -101,6 +106,7 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: tokens.spacingHorizontalS,
     flexWrap: "wrap",
+    rowGap: "4px",
   },
   tag: {
     fontSize: "11px",
@@ -142,6 +148,28 @@ const useStyles = makeStyles({
     marginTop: tokens.spacingVerticalXS,
     fontSize: "12px",
     color: tokens.colorNeutralForeground3,
+  },
+  aiRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: tokens.spacingHorizontalS,
+    flexWrap: "wrap",
+    marginTop: tokens.spacingVerticalS,
+  },
+  aiStatus: {
+    fontSize: "12px",
+    color: tokens.colorNeutralForeground3,
+    whiteSpace: "normal",
+    overflowWrap: "anywhere",
+    minWidth: 0,
+  },
+  permanentTag: {
+    fontSize: "11px",
+    lineHeight: "16px",
+    padding: "0 6px",
+    borderRadius: tokens.borderRadiusSmall,
+    color: tokens.colorNeutralForegroundOnBrand,
+    backgroundColor: tokens.colorPaletteMarigoldBackground3,
   },
   footer: {
     display: "flex",
@@ -212,6 +240,67 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
 
   const selectedSet = useMemo(() => new Set(selectedOptions), [selectedOptions]);
 
+  const [aiStatus, setAiStatus] = useState<string | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const lastProposal = useRef(0);
+
+  // MCP 或外部 AI 提交建议后，界面自动同步勾选；仍然由用户按"开始清理"才真删。
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const proposal = await invoke<{ selected: string[]; reason: string; updated_at: number } | null>(
+          "ai_pending_proposal",
+        );
+        if (proposal && proposal.updated_at > lastProposal.current) {
+          lastProposal.current = proposal.updated_at;
+          onSelectedOptionsChange(proposal.selected as CleanOptionId[]);
+          setAiStatus(t("customClean.general.aiProposalApplied", { count: proposal.selected.length }));
+        }
+      } catch {
+        /* 没有建议文件时什么都不做 */
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [onSelectedOptionsChange, t]);
+
+  const exportSnapshot = useCallback(async () => {
+    setAiBusy(true);
+    setAiStatus(t("customClean.general.aiExporting"));
+    try {
+      const path = await invoke<string>("export_ai_snapshot");
+      setAiStatus(t("customClean.general.aiExportDone", { path }));
+    } catch (error) {
+      setAiStatus(`${t("clean.failed")}: ${String(error)}`);
+    } finally {
+      setAiBusy(false);
+    }
+  }, [t]);
+
+  const importSuggestion = useCallback(async () => {
+    setAiBusy(true);
+    try {
+      const outcome = await invoke<{ selected: string[]; rejected: string[]; reason: string }>(
+        "import_ai_suggestion",
+        { path: null },
+      );
+      if (outcome.selected.length > 0) {
+        onSelectedOptionsChange(outcome.selected as CleanOptionId[]);
+      }
+      setAiStatus(
+        outcome.selected.length === 0
+          ? t("customClean.general.aiImportEmpty")
+          : t("customClean.general.aiImportDone", {
+              count: outcome.selected.length,
+              rejected: outcome.rejected.length,
+            }),
+      );
+    } catch (error) {
+      setAiStatus(`${t("clean.failed")}: ${String(error)}`);
+    } finally {
+      setAiBusy(false);
+    }
+  }, [onSelectedOptionsChange, t]);
+
   const toggleOption = (id: CleanOptionId, checked: boolean) => {
     if (cleaning) return;
     if (checked) {
@@ -220,6 +309,11 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       onSelectedOptionsChange(selectedOptions.filter((item) => item !== id));
     }
   };
+
+  const permanentSelected = useMemo(
+    () => GENERAL_CLEAN_OPTIONS.filter((option) => option.permanent && selectedOptions.includes(option.id)),
+    [selectedOptions],
+  );
 
   const runClean = async () => {
     if (cleaning || selectedOptions.length === 0) return;
@@ -230,25 +324,29 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
       setDangerPending(dangers.map((option) => option.id));
       return;
     }
-    await doClean();
+    await doClean(false);
   };
 
-  const doClean = async () => {
+  const doClean = async (confirmed: boolean) => {
     if (cleaning || selectedOptions.length === 0) return;
 
     onCleaningChange(true);
     setSupportError(null);
     try {
       const result = await invoke<CleanResult>("clean_selected", {
-        request: { options: selectedOptions },
+        request: { options: selectedOptions, confirmed },
       });
       const freed = formatFreed(result.bytes_freed);
       const errorNote = result.errors.length > 0
         ? ` ${t("customClean.general.errors", { count: result.errors.length })}`
         : "";
+      // 系统目录里的项不进回收站，必须如实说清楚，不能让人以为都能撤回。
+      const permanentNotice = permanentSelected.length > 0
+        ? ` ${t("customClean.general.permanentNotice", { count: permanentSelected.length })}`
+        : "";
       setDialogResult({
         ok: true,
-        message: `${result.bytes_freed > 0 ? `${t("clean.freed")}: ${freed}` : t("clean.nothing")}${errorNote}`,
+        message: `${result.bytes_freed > 0 ? `${t("clean.freed")}: ${freed}` : t("clean.nothing")}${errorNote}${permanentNotice}`,
       });
     } catch (err) {
       setDialogResult({
@@ -307,6 +405,16 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
         <Text className={styles.hint}>
           {t("customClean.general.recommendHint", { count: RECOMMENDED_CLEAN_OPTION_IDS.length })}
         </Text>
+        <div className={styles.aiRow}>
+          <Button appearance="subtle" size="small" onClick={exportSnapshot} disabled={cleaning || aiBusy}>
+            {t("customClean.general.aiExport")}
+          </Button>
+          <Button appearance="subtle" size="small" onClick={importSuggestion} disabled={cleaning || aiBusy}>
+            {t("customClean.general.aiImport")}
+          </Button>
+          {aiBusy && <Spinner size="tiny" />}
+          {aiStatus && <Text className={styles.aiStatus}>{aiStatus}</Text>}
+        </div>
       </header>
 
       <div className={styles.list}>
@@ -335,7 +443,7 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
                   <Text className={styles.tag}>{t("customClean.general.notRecommended")}</Text>
                 )}
                 {option.permanent && (
-                  <Text className={styles.tag}>{t("customClean.general.permanent")}</Text>
+                  <Text className={styles.permanentTag}>{t("customClean.general.permanent")}</Text>
                 )}
               </span>
               <Text className={option.featured ? styles.featuredDesc : styles.optionDesc}>
@@ -390,7 +498,7 @@ export default function GeneralCleanPanel({ selectedOptions, onSelectedOptionsCh
                 appearance="primary"
                 onClick={() => {
                   setDangerPending(null);
-                  void doClean();
+                  void doClean(true);
                 }}
               >
                 {t("customClean.general.dangerConfirm")}

@@ -68,7 +68,6 @@
       "undoEmpty": "没有可撤销的记录：清单为空，或者程序还没执行过清理。",
       "undoNothing": "已在回收站里查过 {{count}} 条记录，没有找到能还原的条目。如果清理时关闭了回收站，文件无法找回。",
       "undoDone": "已从回收站还原 {{count}} 项，共 {{size}}。",
-      "permanent": "不进回收站",
       "danger": "危险",
       "dangerTitle": "这几项删掉就找不回来了",
       "dangerBody": "你勾选的项目属于不可恢复类型：不进回收站，删除后无法还原。确认要继续吗？",
@@ -77,7 +76,16 @@
       "recommend": "推荐",
       "notRecommended": "不建议默认清",
       "pickRecommended": "按推荐选择",
-      "recommendHint": "绿色标「推荐」的 {{count}} 项已经替你勾好，都是删了会自动重建的缓存；红色标「危险」的永不默认勾选，也不会记住你上次的勾选。"
+      "recommendHint": "绿色标「推荐」的 {{count}} 项已经替你勾好，都是删了会自动重建的缓存；红色标「危险」的永不默认勾选，也不会记住你上次的勾选。",
+      "permanent": "不进回收站·不可恢复",
+      "permanentNotice": "其中 {{count}} 项在系统目录，已直接删除、不进回收站、无法撤销。",
+      "aiExport": "导出诊断包给 AI",
+      "aiImport": "读取 AI 建议",
+      "aiExporting": "正在统计各项体积，大约需要十几秒……",
+      "aiExportDone": "已导出到 {{path}}，把它交给任意 AI，让它返回 drop 清单后再点「读取 AI 建议」。",
+      "aiImportDone": "已按 AI 建议勾选 {{count}} 项，另有 {{rejected}} 项被拒绝（危险项一律不采纳）。请自己确认后再清理。",
+      "aiImportEmpty": "AI 建议里没有可采纳的项，或文件不存在（默认读桌面的 wc-ai-suggestion.json）。",
+      "aiProposalApplied": "AI 提交了 {{count}} 项建议，已替你勾上，确认后才会真正清理。"
     },
     "options": {
       "prefetch": {
@@ -183,6 +191,14 @@
       "ai_models": {
         "title": "本地模型文件",
         "description": "Ollama、Hugging Face、LM Studio、Jan、GPT4All 的模型权重。删掉不会丢任何对话记录，但下次要用得重新下载几个 GB，所以默认不勾，只在确实要腾空间时再清。"
+      },
+      "apps_cache": {
+        "title": "第三方软件缓存",
+        "description": "网易云/QQ 音乐播放缓存、视频客户端缓存、网盘缩略图、钉钉/飞书/腾讯会议缓存、游戏平台着色器缓存。下载目录、聊天记录、账号数据都不碰。"
+      },
+      "store_cache": {
+        "title": "商店应用缓存",
+        "description": "微软商店应用（UWP/MSIX）的 LocalCache 与 TempState，按定义就是缓存区。部分应用的离线数据也放这里，所以默认不勾。"
       }
     }
   },
