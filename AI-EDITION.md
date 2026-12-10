@@ -16,9 +16,19 @@
 | 回收站删除 | 用户目录的东西一律先进回收站；`%WINDIR%`、`%ProgramData%` 这类回收站接不住的目录直接删并在界面标注 |
 | 一键撤销 | 每次清理写 `last-clean.tsv`，界面上点「撤销上次清理」即可还原；另有 `scripts/restore-clean.ps1` 用于离线回滚 |
 | 危险项分级 | 系统还原点、休眠文件、清空回收站、系统升级残留：红色卡片 + 红色标题 + 默认不勾 + 执行前二次确认；自动清理与一键清理永远跳过 |
-| 磁盘占用分析 | 只读扫描，列出 500 MB 以上的大文件，以及 AppData 里 90 天没动、已无可执行文件的卸载残留候选；删除进回收站 |
+| 磁盘占用分析 | 只读扫描，列出 500 MB 以上的大文件（可按视频/安装包/压缩包筛类型），以及 AppData 里 90 天没动、已无可执行文件的卸载残留候选；删除进回收站 |
+| 扫描外包 | 大文件榜交给本机索引工具（Win顺优先，其次 Everything），没有索引才用内置遍历；界面标注本次扫描来源，不伪装 |
 | 搬家可撤回 | 搬迁记录持久化在 `MovedApps\*.wc-move.json`，软件改名或注册表项丢失也能从「迁移记录」撤回；junction 不再被扫描漏掉 |
 | 用户文件夹迁移 | 可选目标盘（默认剩余空间最大的），原路径持久化，重启程序也能撤回；复制失败自动重试 |
+
+## 外部工具（外包清单）
+
+扫描和卸载这类专业活外包给机器上已有的工具，删什么、怎么删、能不能撤销由本工具自己管。探测不到就逐级降级，功能不缺失只是变慢。完整清单与原始仓库地址见 [README.md](README.md#外部工具外包说明)。
+
+- 索引 / 大文件榜：WinShun（MIT，https://github.com/LingCore/WinShun ）→ Everything `es.exe`（https://www.voidtools.com/ ）→ 内置遍历
+- 卸载与残留交叉校验：Bulk Crap Uninstaller（Apache-2.0，https://github.com/Klocman/Bulk-Crap-Uninstaller ）
+- 可视化深链：MangoDisk（GPL-3.0，https://github.com/harry0703/MangoDisk ）、SpaceSniffer
+- 组件清理：系统自带 DISM
 
 ## 安全模型
 

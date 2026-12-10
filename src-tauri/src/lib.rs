@@ -13,6 +13,7 @@ mod paths;
 mod recycle;
 mod system_leftover;
 mod tencent;
+mod tools;
 mod undo;
 #[path = "software_move_engine.rs"]
 mod software_move;
@@ -523,6 +524,7 @@ pub fn run() {
             analysis::scan_large_files,
             analysis::scan_uninstall_residue,
             analysis::delete_residue,
+            tools::scan_providers,
             winapp2::clean_winapp2,
             auto_clean::get_auto_clean_settings,
             auto_clean::save_auto_clean_settings,

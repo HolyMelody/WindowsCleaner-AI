@@ -267,3 +267,22 @@
 | S6 SYSTEM 提权 | 未做 | 与「默认走回收站」冲突：SYSTEM 删除不进用户回收站，宁可不清也不给假的撤销承诺 |
 
 v0.4.0 同时补完上一轮遗留：高级选项三项各自带「恢复默认」；定时清理与一键清理在代码层拦截危险项；软件搬家新增绿色软件发现（本机 E:\app 下命中 57 个带 exe 的目录）。
+
+## 十二、v0.5.0：扫描外包给本机已有工具（2026-12-10）
+
+不自研扫描器。机器上已有的专业工具接管"发现"这一层，本工具只保留"决策与执行"——因为第三方不提供可撤销的清理链。
+
+| 层 | 谁来做 | 实现 | 检测不到怎么办 |
+| --- | --- | --- | --- |
+| 发现（大文件榜） | WinShun `ws.exe` | `tools::ws_largest`：`ws "*" --sort largest --files -l -n N --json --encoding utf8 --no-start`，解析带 `size` 的项 | 回退 Everything `es.exe`，再回退内置遍历 |
+| 发现（全盘定位） | Everything `es.exe` | 候选路径覆盖 winget 包目录、`Program Files`、各盘 `Everything\es.exe` | 回退 WinShun 索引 / 内置遍历 |
+| 决策（规则、危险分级、回收站、清单、撤销） | 本工具 | `ai_tools.rs`/`dev.rs`/`system_leftover.rs`/`ai_models.rs`/`recycle.rs`/`manifest.rs`/`undo.rs` | 不外包，这是本工具存在的理由 |
+| 卸载与残留校验 | Bulk Crap Uninstaller `BCU-console.exe` | 需管理员；本轮仅做能力探测，未接 XML 解析 | 回退注册表 `installed_footprint()` 交叉校验 |
+| 可视化深链 | MangoDisk / SpaceSniffer | 打开对应目录的占用图 | 无（可选增强） |
+| 组件清理 | 系统 DISM | `Dism /StartComponentCleanup` | 无（需管理员） |
+
+**实测（本机）**：Win顺 0.76.0 索引 1,733,268 项；`--json` 不带 `-l` 时**不输出体积字段**，必须加 `-l`，加了之后 600 条里 599 条带 `size`（`pagefile.sys` 这类系统文件本来就没有），耗时 0.43 s。
+
+**降级可见性**：界面"磁盘分析"显示"本次扫描来源：Win顺索引 / 内置扫描"，`scan_providers` 命令把可用工具与版本列出来，不用猜。
+
+**未做**：BCU 的 XML 导出解析（需管理员，未能实测结构）；MangoDisk 深链按钮（无 CLI，只能起 GUI）。这两项在能力探测里已留位，补上不影响现有链路。

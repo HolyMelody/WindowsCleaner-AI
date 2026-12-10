@@ -241,6 +241,19 @@ interface LargeFileItem {
   size: number;
 }
 
+interface LargeScan {
+  provider: string;
+  items: LargeFileItem[];
+}
+
+interface ProviderInfo {
+  kind: string;
+  name: string;
+  version: string;
+  path: string;
+  homepage: string;
+}
+
 interface ResidueItem {
   path: string;
   name: string;
@@ -307,13 +320,28 @@ export default function AdvancedPanel() {
   const [analysisMessage, setAnalysisMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [scannedLarge, setScannedLarge] = useState(false);
   const [scannedResidue, setScannedResidue] = useState(false);
+  const [analysisKind, setAnalysisKind] = useState("all");
+  const [largeProvider, setLargeProvider] = useState("");
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
 
-  const scanLargeFiles = async () => {
+  useEffect(() => {
+    invoke<ProviderInfo[]>("scan_providers")
+      .then((list) => setProviders(list))
+      .catch(() => {});
+  }, []);
+
+  const scanLargeFiles = async (kind: string) => {
     setAnalysisBusy("large");
+    setAnalysisKind(kind);
     setAnalysisMessage(null);
     try {
-      const items = await invoke<LargeFileItem[]>("scan_large_files", { minMb: 500, limit: 50 });
-      setLargeFiles(items);
+      const result = await invoke<LargeScan>("scan_large_files", {
+        minMb: 500,
+        limit: 50,
+        kind: kind === "all" ? null : kind,
+      });
+      setLargeFiles(result.items);
+      setLargeProvider(result.provider);
       setScannedLarge(true);
     } catch (error) {
       setAnalysisMessage({ type: "err", text: t("advanced.analysis.failed", { error: String(error) }) });
@@ -877,16 +905,25 @@ export default function AdvancedPanel() {
           )}
 
           <div className={styles.row}>
+            {[
+              { kind: "all", label: t("advanced.analysis.kindAll") },
+              { kind: "video", label: t("advanced.analysis.kindVideo") },
+              { kind: "installer", label: t("advanced.analysis.kindInstaller") },
+              { kind: "archive", label: t("advanced.analysis.kindArchive") },
+            ].map((item) => (
+              <Button
+                key={item.kind}
+                appearance={analysisKind === item.kind && scannedLarge ? "primary" : "secondary"}
+                size="small"
+                disabled={analysisBusy !== null}
+                onClick={() => scanLargeFiles(item.kind)}
+              >
+                {item.label}
+              </Button>
+            ))}
             <Button
               appearance="secondary"
-              icon={<DocumentSearch24Regular />}
-              disabled={analysisBusy !== null}
-              onClick={scanLargeFiles}
-            >
-              {t("advanced.analysis.scanLarge")}
-            </Button>
-            <Button
-              appearance="secondary"
+              size="small"
               icon={<DocumentSearch24Regular />}
               disabled={analysisBusy !== null}
               onClick={scanResidue}
@@ -895,6 +932,19 @@ export default function AdvancedPanel() {
             </Button>
             {analysisBusy && <Spinner size="tiny" label={t("advanced.analysis.scanning")} />}
           </div>
+
+          {providers.length > 0 && (
+            <Text className={styles.emptyHint}>
+              {t("advanced.analysis.providers", {
+                list: providers.map((p) => `${p.name} ${p.version}`).join("、"),
+              })}
+            </Text>
+          )}
+          {largeProvider && (
+            <Text className={styles.emptyHint}>
+              {t("advanced.analysis.byProvider", { provider: largeProvider })}
+            </Text>
+          )}
 
           {largeFiles.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>

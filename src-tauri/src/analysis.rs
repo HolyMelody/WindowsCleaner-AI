@@ -14,6 +14,13 @@ pub struct LargeFile {
 }
 
 #[derive(Serialize, Clone)]
+pub struct LargeScan {
+    /// 这次是谁干的活：外部索引工具的名字，或内置扫描。
+    pub provider: String,
+    pub items: Vec<LargeFile>,
+}
+
+#[derive(Serialize, Clone)]
 pub struct ResidueItem {
     pub path: String,
     pub name: String,
@@ -108,11 +115,59 @@ fn idle_days(metadata: &std::fs::Metadata) -> u64 {
 /// 扫描范围：用户目录 + 用户自定义根目录 + 各固定盘顶层可见目录。
 /// 只读遍历，不改任何文件；命中结果按体积倒序取前 limit 条。
 #[tauri::command]
-pub async fn scan_large_files(min_mb: u64, limit: usize) -> Result<Vec<LargeFile>, String> {
+pub async fn scan_large_files(
+    min_mb: u64,
+    limit: usize,
+    kind: Option<String>,
+) -> Result<LargeScan, String> {
+    let extensions = kind
+        .as_deref()
+        .and_then(kind_extensions)
+        .map(|list| list.to_string());
     tauri::async_runtime::spawn_blocking(move || {
         let threshold = min_mb.max(1) * 1024 * 1024;
         let limit = limit.clamp(1, 200);
-        let mut roots: Vec<PathBuf> = Vec::new();
+        // 先用机器上已有的索引工具（毫秒级）；没有索引再退回自己爬。
+        if let Some(found) = crate::tools::ws_largest(600, extensions.as_deref()) {
+            let mut items: Vec<LargeFile> = found
+                .into_iter()
+                .filter(|(_, size)| *size >= threshold)
+                .map(|(path, size)| LargeFile { path, size })
+                .collect();
+            items.sort_by(|a, b| b.size.cmp(&a.size));
+            items.truncate(limit);
+            return Ok(LargeScan {
+                provider: "Win顺索引".into(),
+                items,
+            });
+        }
+        let items = crawl_large_files(threshold, limit, extensions.as_deref());
+        Ok(LargeScan {
+            provider: "内置扫描".into(),
+            items,
+        })
+    })
+    .await
+    .map_err(|error| format!("扫描失败: {error}"))?
+}
+
+fn kind_extensions(kind: &str) -> Option<&'static str> {
+    match kind {
+        "video" => Some("mp4,mkv,avi,mov,wmv,flv,webm,ts,m4v"),
+        "installer" => Some("msi,iso,img,msix,appx,msu"),
+        "archive" => Some("zip,7z,rar,tar,gz,bz2,xz"),
+        _ => None,
+    }
+}
+
+fn crawl_large_files(threshold: u64, limit: usize, extensions: Option<&str>) -> Vec<LargeFile> {
+    let suffix: Option<Vec<String>> = extensions.map(|list| {
+        list.split(',')
+            .map(|item| item.trim().to_ascii_lowercase())
+            .filter(|item| !item.is_empty())
+            .collect()
+    });
+    let mut roots: Vec<PathBuf> = Vec::new();
         if let Some(profile) = std::env::var_os("USERPROFILE") {
             roots.push(PathBuf::from(profile));
         }
@@ -148,6 +203,15 @@ pub async fn scan_large_files(min_mb: u64, limit: usize) -> Result<Vec<LargeFile
         for root in &roots {
             let mut visited = 0usize;
             let mut push = |path: &Path, size: u64| {
+                if let Some(list) = &suffix {
+                    let matched = path
+                        .extension()
+                        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+                        .is_some_and(|ext| list.iter().any(|item| *item == ext));
+                    if !matched {
+                        return;
+                    }
+                }
                 if size < threshold {
                     return;
                 }
@@ -167,11 +231,8 @@ pub async fn scan_large_files(min_mb: u64, limit: usize) -> Result<Vec<LargeFile
             .into_iter()
             .map(|std::cmp::Reverse((size, path))| LargeFile { path, size })
             .collect();
-        items.sort_by(|a, b| b.size.cmp(&a.size));
-        Ok(items)
-    })
-    .await
-    .map_err(|error| format!("扫描失败: {error}"))?
+    items.sort_by(|a, b| b.size.cmp(&a.size));
+    items
 }
 
 const RESIDUE_WHITELIST: &[&str] = &[
@@ -218,6 +279,7 @@ const RESIDUE_WHITELIST: &[&str] = &[
 pub async fn scan_uninstall_residue(min_mb: u64, days: u64) -> Result<Vec<ResidueItem>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let threshold = min_mb.max(1) * 1024 * 1024;
+        let (installed_dirs, installed_names) = crate::paths::installed_footprint();
         let mut items = Vec::new();
         for variable in ["LOCALAPPDATA", "APPDATA"] {
             let Some(root) = std::env::var_os(variable) else {
@@ -240,6 +302,19 @@ pub async fn scan_uninstall_residue(min_mb: u64, days: u64) -> Result<Vec<Residu
                 }
                 let idle = idle_days(&metadata);
                 if idle < days {
+                    continue;
+                }
+                // 注册表里还有安装记录的软件，不算残留：名字或安装目录对得上就跳过。
+                if installed_names
+                    .iter()
+                    .any(|installed| installed.contains(&name.to_lowercase()))
+                {
+                    continue;
+                }
+                if installed_dirs
+                    .iter()
+                    .any(|installed| installed.starts_with(&entry.path()) || entry.path().starts_with(installed))
+                {
                     continue;
                 }
                 if contains_executable(&entry.path(), 0) {

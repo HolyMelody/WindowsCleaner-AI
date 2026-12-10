@@ -1,6 +1,7 @@
 > [!NOTE]
-> **这是自用增强版（不是上游原版）**：新增 AI 工具清理、微信/QQ 缓存、开发缓存、系统升级残留、绿色软件识别、回收站删除与一键撤销、危险项分级。
-> 功能与安全模型见 [AI-EDITION.md](AI-EDITION.md)。
+> **这是自用增强版（不是上游原版）**，上游原始仓库：**https://github.com/darkmatter2048/WindowsCleaner**（找不到本版的下一手来源时，请从这里开始）。
+> 新增 AI 工具清理、微信/QQ 缓存、开发缓存、系统升级残留、本地模型清理、绿色软件识别、回收站删除与一键撤销、危险项分级。
+> 功能与安全模型见 [AI-EDITION.md](AI-EDITION.md)，能力边界与未做项见 [ROADMAP.md](ROADMAP.md)，外部工具外包清单见下方"外部工具"一节。
 <div align=center>
 <img src="src-tauri/icons/logo.png" width="150" height="150">
 
@@ -28,6 +29,24 @@
 ## 主界面
 
 ![主界面](readme/ui.jpg)
+
+## 外部工具（外包说明）
+
+这个增强版不重复造轮子。机器上如果已经装了专业工具，扫描与卸载这类"别人做得更好"的活直接外包给它；规则判定、危险分级、回收站删除、清理清单与撤销这些**必须自己做**的部分不外放，因为第三方工具不提供可撤回的保证。
+
+| 外包给谁 | 用在哪 | 许可证 | 原始仓库 / 官网 |
+| --- | --- | --- | --- |
+| WinShun（Win顺） | 大文件榜：读它的全盘索引做 Top-N 排序（本机 173 万项，查询 0.4 秒） | MIT | https://github.com/LingCore/WinShun |
+| Everything | 索引回退：Win顺 不在时用 `es.exe` 查询 | 免费闭源 | https://www.voidtools.com/ |
+| Bulk Crap Uninstaller | 卸载与卸载残留交叉校验（`BCU-console.exe`，需管理员） | Apache-2.0 | https://github.com/Klocman/Bulk-Crap-Uninstaller |
+| MangoDisk | 可视化深链：在应用里跳到对应目录的磁盘占用图 | GPL-3.0 | https://github.com/harry0703/MangoDisk |
+| SpaceSniffer | 可视化深链（替代项） | 免费闭源 | http://www.udara.com/spacesniffer/ |
+| Uninstalr | 批量卸载（替代项） | 免费闭源 | https://uninstalr.com/ |
+| DISM（Windows 自带） | 组件存储清理（`Dism /StartComponentCleanup`） | 系统组件 | https://learn.microsoft.com/windows-hardware/manufacture/desktop/dism |
+
+**降级策略**：这些工具都是可选的。探测不到就自动回退——Win顺 缺失 → Everything → 内置目录遍历，功能不会缺失，只是变慢。界面"磁盘分析"区会显示本次扫描用的到底是哪一层（`本次扫描来源：Win顺索引`），不会把内置扫描伪装成外部索引。
+
+**为什么不全外包**：清理这件事的风险集中在"删错"和"删了回不来"。BCU 和 Win顺 都能删，但它们不负责给你一份可回放的清单、不接受回收站策略、也没有一键撤销。所以删除动作、撤销链、危险项颜色分级留在本工具内，这是它存在的理由。
 
 ## 贡献者
 
