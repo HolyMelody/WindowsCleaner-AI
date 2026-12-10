@@ -1,0 +1,145 @@
+import "../fonts/ui-serif.ttf";
+
+export component SettingsWindow inherits Window {
+    title: "OmniSweep · 设置";
+    width: 720px;
+    height: 560px;
+    background: #0b0b0d;
+    default-font-family: "OmniSerif";
+
+    in-out property <bool> recycle: true;
+    in-out property <bool> manifest: true;
+    in-out property <bool> tray-on-close: true;
+    in-out property <string> version: "";
+    in-out property <string> hint: "";
+
+    callback toggle-recycle();
+    callback toggle-manifest();
+    callback toggle-tray();
+    callback open-path(string);
+
+    VerticalLayout {
+        padding: 36px;
+        spacing: 0px;
+
+        Text {
+            text: "设置";
+            color: #f2efe9;
+            font-size: 28px;
+            letter-spacing: 2px;
+        }
+        Rectangle { height: 24px; }
+
+        // 删除到回收站
+        HorizontalLayout {
+            height: 56px;
+            VerticalLayout {
+                alignment: center;
+                Text { text: "删除到回收站"; color: #ddd9d2; font-size: 14px; }
+                Rectangle { height: 3px; }
+                Text { text: "关掉就是永久删除，删了回不来"; color: #7a7a81; font-size: 12px; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 40px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.recycle ? #ddd9d2 : #2a2a31;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: 3px;
+                    x: root.recycle ? 21px : 3px;
+                    border-radius: 8px;
+                    background: root.recycle ? #0b0b0d : #6f6f76;
+                }
+                t1 := TouchArea { clicked => { root.toggle-recycle(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: #1c1c21; }
+
+        // 导出清理清单
+        HorizontalLayout {
+            height: 56px;
+            VerticalLayout {
+                alignment: center;
+                Text { text: "记录清理清单"; color: #ddd9d2; font-size: 14px; }
+                Rectangle { height: 3px; }
+                Text { text: "%APPDATA%\\wc.dyblog.online 下的 last-clean.tsv"; color: #7a7a81; font-size: 12px; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 40px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.manifest ? #ddd9d2 : #2a2a31;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: 3px;
+                    x: root.manifest ? 21px : 3px;
+                    border-radius: 8px;
+                    background: root.manifest ? #0b0b0d : #6f6f76;
+                }
+                t2 := TouchArea { clicked => { root.toggle-manifest(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: #1c1c21; }
+
+        // 关窗收进托盘
+        HorizontalLayout {
+            height: 56px;
+            VerticalLayout {
+                alignment: center;
+                Text { text: "关窗时收进托盘"; color: #ddd9d2; font-size: 14px; }
+                Rectangle { height: 3px; }
+                Text { text: "关掉就是直接退出"; color: #7a7a81; font-size: 12px; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 40px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.tray-on-close ? #ddd9d2 : #2a2a31;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: 3px;
+                    x: root.tray-on-close ? 21px : 3px;
+                    border-radius: 8px;
+                    background: root.tray-on-close ? #0b0b0d : #6f6f76;
+                }
+                t3 := TouchArea { clicked => { root.toggle-tray(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: #1c1c21; }
+
+        // 排除路径
+        Rectangle { height: 20px; }
+        Text { text: "永不清理的路径"; color: #ddd9d2; font-size: 14px; }
+        Rectangle { height: 6px; }
+        Text {
+            text: "在 config.json 的 exclude 里加前缀，一行一个";
+            color: #7a7a81;
+            font-size: 12px;
+        }
+        Rectangle { height: 8px; }
+        Text {
+            text: "打开配置目录";
+            color: #b8b6b1;
+            font-size: 12px;
+            open1 := TouchArea { clicked => { root.open-path("config"); } }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            Text { text: root.hint; color: #7a7a81; font-size: 12px; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: root.version; color: #4a4a50; font-size: 12px; vertical-alignment: center; }
+        }
+    }
+}

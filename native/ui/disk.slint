@@ -11,12 +11,14 @@ export struct CleanRow {
 }
 
 export component DiskWindow inherits Window {
-    title: "OmniSweep · C 盘专清";
+    title: root.page-title;
     width: 1080px;
     height: 720px;
     background: #0b0b0d;
     default-font-family: "OmniSerif";
 
+    in-out property <string> page-title: "C 盘专清";
+    in-out property <bool> show-areas: true;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
     in-out property <string> headline: "C:";
@@ -40,7 +42,7 @@ export component DiskWindow inherits Window {
         HorizontalLayout {
             spacing: 12px;
             Text {
-                text: "C 盘专清";
+                text: root.page-title;
                 color: #f2efe9;
                 font-size: 30px;
                 letter-spacing: 2px;
@@ -94,32 +96,34 @@ export component DiskWindow inherits Window {
 
         Rectangle { height: 24px; }
 
-        // ── 空间都去哪了（只读）────────────────
-        Text {
-            text: "空间都去哪了 · 只读";
-            color: #7a7a81;
-            font-size: 12px;
-            letter-spacing: 1.5px;
-        }
-        Rectangle { height: 8px; }
-        for area in root.areas : HorizontalLayout {
-            height: 22px;
+        if root.show-areas : VerticalLayout {
+            spacing: 0px;
             Text {
-                text: area.title;
-                color: #b8b6b1;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: area.size;
+                text: "空间都去哪了 · 只读";
                 color: #7a7a81;
-                font-size: 13px;
-                vertical-alignment: center;
+                font-size: 12px;
+                letter-spacing: 1.5px;
             }
-        }
+            Rectangle { height: 8px; }
+            for area in root.areas : HorizontalLayout {
+                height: 22px;
+                Text {
+                    text: area.title;
+                    color: #b8b6b1;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: area.size;
+                    color: #7a7a81;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
 
-        Rectangle { height: 20px; }
+            Rectangle { height: 20px; }
+        }
 
         // ── 可清清单 ────────────────────────────
         HorizontalLayout {

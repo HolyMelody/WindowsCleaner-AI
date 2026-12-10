@@ -1,0 +1,311 @@
+//! 托盘 + 单实例 + 关窗收进托盘。
+//! 只用 user32/kernel32，不引第三方 crate。
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+const WM_CLOSE: u32 = 0x0010;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_RBUTTONUP: u32 = 0x0205;
+const WM_APP: u32 = 0x8000;
+const GWLP_WNDPROC: i32 = -4;
+const SW_HIDE: i32 = 0;
+const SW_RESTORE: i32 = 9;
+const NIM_ADD: u32 = 0;
+const NIM_DELETE: u32 = 2;
+const NIF_MESSAGE: u32 = 1;
+const NIF_ICON: u32 = 2;
+const NIF_TIP: u32 = 4;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+pub static EXITING: AtomicBool = AtomicBool::new(false);
+static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+
+/// 设置里关掉「关窗收托盘」后，关窗就是退出。
+pub fn set_close_to_tray(value: bool) {
+    CLOSE_TO_TRAY.store(value, Ordering::SeqCst);
+}
+static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+
+#[repr(C)]
+struct WndClassW {
+    style: u32,
+    lpfn_wnd_proc: usize,
+    cls_extra: i32,
+    wnd_extra: i32,
+    instance: isize,
+    icon: isize,
+    cursor: isize,
+    background: isize,
+    menu_name: *const u16,
+    class_name: *const u16,
+}
+
+#[repr(C)]
+struct NotifyIconDataW {
+    cb_size: u32,
+    hwnd: isize,
+    uid: u32,
+    flags: u32,
+    callback_message: u32,
+    icon: isize,
+    tip: [u16; 128],
+    state: u32,
+    state_mask: u32,
+    info: [u16; 256],
+    version: u32,
+    info_title: [u16; 64],
+    info_flags: u32,
+    guid: [u8; 16],
+    balloon_icon: isize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassW(class: *const WndClassW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: isize,
+        menu: isize,
+        instance: isize,
+        param: *mut c_void,
+    ) -> isize;
+    fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
+    fn CallWindowProcW(prev: isize, hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
+    fn GetMessageW(msg: *mut u8, hwnd: isize, min: u32, max: u32) -> i32;
+    fn TranslateMessage(msg: *const u8) -> i32;
+    fn DispatchMessageW(msg: *const u8) -> isize;
+    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+    fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+    fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
+    fn LoadIconW(instance: isize, name: *const u16) -> isize;
+    fn Shell_NotifyIconW(action: u32, data: *const NotifyIconDataW) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn CreateMutexW(attr: *const c_void, owner: i32, name: *const u16) -> isize;
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+static WANT_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static FOUND: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn find_cb(hwnd: isize, _param: isize) -> i32 {
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != WANT_PID.load(Ordering::SeqCst) {
+        return 1;
+    }
+    let mut buf = [0u16; 64];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 63);
+    if n > 0 {
+        let title = String::from_utf16_lossy(&buf[..n as usize]);
+        if title == "OmniSweep" {
+            FOUND.store(hwnd, Ordering::SeqCst);
+            return 0;
+        }
+    }
+    1
+}
+
+/// 找自己的主窗口（按 pid + 标题，FindWindowW 在这台机器上不灵）。
+fn main_hwnd() -> isize {
+    WANT_PID.store(std::process::id(), Ordering::SeqCst);
+    FOUND.store(0, Ordering::SeqCst);
+    unsafe {
+        EnumWindows(find_cb, 0);
+    }
+    FOUND.load(Ordering::SeqCst)
+}
+
+unsafe extern "system" fn any_cb(hwnd: isize, _param: isize) -> i32 {
+    let mut buf = [0u16; 64];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 63);
+    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "OmniSweep" {
+        FOUND.store(hwnd, Ordering::SeqCst);
+        return 0;
+    }
+    1
+}
+
+/// 任意进程里的主窗口（第二个实例要把第一个顶出来，所以不能按自己的 pid 找）。
+fn any_main_hwnd() -> isize {
+    FOUND.store(0, Ordering::SeqCst);
+    unsafe {
+        EnumWindows(any_cb, 0);
+    }
+    FOUND.load(Ordering::SeqCst)
+}
+fn show_main() {
+    let hwnd = any_main_hwnd();
+    if hwnd != 0 {
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            ShowWindow(hwnd, 5); // SW_SHOW
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn tray_proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
+    if msg == WM_APP + 1 {
+        match l as u32 {
+            WM_LBUTTONUP => show_main(),
+            WM_RBUTTONUP => {
+                EXITING.store(true, Ordering::SeqCst);
+                let main = main_hwnd();
+                if main != 0 {
+                    PostMessageW(main, WM_CLOSE, 0, 0);
+                }
+            }
+            _ => {}
+        }
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+unsafe extern "system" fn main_proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
+    if msg == WM_CLOSE && !EXITING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    let prev = OLD_PROC.load(Ordering::SeqCst);
+    if prev != 0 {
+        return CallWindowProcW(prev, hwnd, msg, w, l);
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+/// 单实例：第二个进程把已有窗口顶到前台后自己退出。
+/// 返回 true 表示这是第一个实例。
+pub fn acquire_single_instance() -> bool {
+    unsafe {
+        let name = wide("Local\\OmniSweep.SingleInstance.v1");
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            show_main();
+            return false;
+        }
+    }
+    true
+}
+
+/// 起托盘线程：左键打开窗口，右键退出。
+pub fn start_tray() {
+    std::thread::spawn(|| unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class = wide("OmniSweepTrayWnd");
+        let wc = WndClassW {
+            style: 0,
+            lpfn_wnd_proc: tray_proc as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance,
+            icon: 0,
+            cursor: 0,
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("OmniSweepTray").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            instance,
+            std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return;
+        }
+
+        let mut tip = [0u16; 128];
+        for (i, c) in "OmniSweep · 左键打开，右键退出"
+            .encode_utf16()
+            .take(127)
+            .enumerate()
+        {
+            tip[i] = c;
+        }
+        let icon = LoadIconW(0, 32512 as *const u16); // IDI_APPLICATION
+        let mut data = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            uid: 1,
+            flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            callback_message: WM_APP + 1,
+            icon,
+            tip,
+            state: 0,
+            state_mask: 0,
+            info: [0; 256],
+            version: 0,
+            info_title: [0; 64],
+            info_flags: 0,
+            guid: [0; 16],
+            balloon_icon: 0,
+        };
+        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+            return;
+        }
+
+        let mut msg = [0u8; 64];
+        while GetMessageW(msg.as_mut_ptr(), 0, 0, 0) > 0 {
+            TranslateMessage(msg.as_ptr());
+            DispatchMessageW(msg.as_ptr());
+        }
+
+        Shell_NotifyIconW(NIM_DELETE, &data);
+    });
+}
+
+/// 在主窗口出现后调用（UI 线程）：接管 WM_CLOSE，改成隐藏。
+pub fn hook_close_to_tray() {
+    let hwnd = main_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, main_proc as usize as isize);
+        if prev != 0 {
+            OLD_PROC.store(prev, Ordering::SeqCst);
+        }
+    }
+}
+
+/// 真正退出（从界面里调用）。
+pub fn quit() {
+    EXITING.store(true, Ordering::SeqCst);
+    let hwnd = main_hwnd();
+    if hwnd != 0 {
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}

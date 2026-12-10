@@ -15,6 +15,7 @@ mod paths;
 mod recycle;
 mod system_leftover;
 mod tencent;
+mod tray;
 mod winapp2;
 
 use clean::{CleanOption, CleanResult};
@@ -147,7 +148,14 @@ fn fill_c_usage(ui: &MainWindow) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // 第二个实例不做任何事：把已有窗口顶到前台后退出
+    if !tray::acquire_single_instance() {
+        return Ok(());
+    }
+
     let ui = MainWindow::new()?;
+    tray::set_close_to_tray(cfg_bool(&read_cfg(), "tray_on_close", true));
+    tray::start_tray();
 
     let disks = read_disks();
     let system = disks
@@ -211,11 +219,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_open_pane(move |pane| {
             let Some(ui) = weak.upgrade() else { return };
-            if pane.contains("C 盘") || pane.contains("c 盘") || pane.to_lowercase().contains("disk")
-            {
-                open_disk();
-            } else {
-                ui.set_foot_note(format!("{pane}：这一页还没做").into());
+            match pane.as_str() {
+                "disk" => open_disk("C 盘专清", true),
+                "custom" => open_disk("自定义清理", false),
+                "settings" => open_settings(),
+                "about" => open_about(),
+                other => ui.set_foot_note(format!("{other}：这一页还没做").into()),
             }
         });
     }
@@ -230,10 +239,22 @@ fn main() -> Result<(), slint::PlatformError> {
         );
         return Ok(());
     }
-    // 自检入口：omnisweep-native.exe --disk 直接开 C 盘专清
-    if std::env::args().any(|a| a == "--disk") {
-        slint::Timer::single_shot(std::time::Duration::from_millis(400), || open_disk());
+    // 自检入口：--disk / --custom / --settings / --about 直接开对应窗口
+    for arg in std::env::args().skip(1) {
+        let launch: fn() = match arg.as_str() {
+            "--disk" => || open_disk("C 盘专清", true),
+            "--custom" => || open_disk("自定义清理", false),
+            "--settings" => open_settings,
+            "--about" => open_about,
+            _ => continue,
+        };
+        slint::Timer::single_shot(std::time::Duration::from_millis(400), launch);
     }
+
+    // 主窗口出现后接管 WM_CLOSE：关窗 = 收进托盘
+    slint::Timer::single_shot(std::time::Duration::from_millis(700), || {
+        tray::hook_close_to_tray();
+    });
 
     ui.run()
 }
@@ -253,9 +274,11 @@ fn summary(r: &CleanResult) -> String {
 }
 
 /// 打开 C 盘专清窗口：先出占用，再逐项量体积。
-fn open_disk() {
+fn open_disk(title: &str, show_areas: bool) {
     let Ok(win) = DiskWindow::new() else { return };
     let all = Arc::new(all_options());
+    win.set_page_title(title.into());
+    win.set_show_areas(show_areas);
 
     if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
         win.set_headline(format!("{:.1} GB / {:.1} GB", c.used, c.total).into());
@@ -366,19 +389,20 @@ fn open_disk() {
             ui.set_progress(0.0);
             ui.set_hint("正在扫描…".into());
             refresh_selection(&ui);
-            start_scan(ui.as_weak(), all.clone());
+            start_scan(ui.as_weak(), all.clone(), show_areas);
         });
     }
 
     win.show().ok();
     refresh_selection(&win);
-    start_scan(win.as_weak(), all.clone());
+    start_scan(win.as_weak(), all.clone(), show_areas);
 }
 
 /// 扫描线程：先空间分布，再逐项量体积，边扫边填。
-fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>) {
+fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>, show_areas: bool) {
     std::thread::spawn(move || {
         let weak_areas = weak.clone();
+        if show_areas {
         if let Ok(rep) = std::panic::catch_unwind(|| disk::report(false)) {
             let areas: Vec<CleanRow> = rep
                 .top
@@ -399,6 +423,7 @@ fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>) {
                     ui.set_areas(ModelRc::new(VecModel::from(areas)));
                 }
             });
+        }
         }
 
         let total = all.len();
@@ -460,4 +485,140 @@ fn refresh_selection(ui: &DiskWindow) {
     } else {
         format!("已选 {} 项 · 约 {}", n, human(bytes as u64)).into()
     });
+}
+
+// ── 配置读写 ─────────────────────────────────────────
+fn config_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(base).join("wc.dyblog.online").join("config.json"))
+}
+
+fn read_cfg() -> serde_json::Value {
+    let Some(path) = config_path() else {
+        return serde_json::json!({});
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return serde_json::json!({});
+    };
+    serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn write_cfg(value: &serde_json::Value) {
+    let Some(path) = config_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+fn cfg_bool(cfg: &serde_json::Value, key: &str, fallback: bool) -> bool {
+    cfg.get(key).and_then(|v| v.as_bool()).unwrap_or(fallback)
+}
+
+fn set_cfg_bool(key: &str, value: bool) {
+    let mut cfg = read_cfg();
+    if !cfg.is_object() {
+        cfg = serde_json::json!({});
+    }
+    cfg[key] = serde_json::Value::Bool(value);
+    write_cfg(&cfg);
+}
+
+const VERSION: &str = "OmniSweep 0.1.0 · native";
+
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        op: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> usize;
+}
+
+fn shell_open(target: &str) {
+    let op = wide("open");
+    let file = wide(target);
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        );
+    }
+}
+
+/// 设置页
+fn open_settings() {
+    let Ok(win) = SettingsWindow::new() else { return };
+    let cfg = read_cfg();
+    win.set_version(VERSION.into());
+    win.set_recycle(cfg_bool(&cfg, "recycle", true));
+    win.set_manifest(cfg_bool(&cfg, "manifest", true));
+    win.set_tray_on_close(cfg_bool(&cfg, "tray_on_close", true));
+
+    {
+        let weak = win.as_weak();
+        win.on_toggle_recycle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let v = !ui.get_recycle();
+            ui.set_recycle(v);
+            set_cfg_bool("recycle", v);
+            ui.set_hint(format!("删除到回收站：{}（重启生效）", if v { "开" } else { "关" }).into());
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_toggle_manifest(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let v = !ui.get_manifest();
+            ui.set_manifest(v);
+            set_cfg_bool("manifest", v);
+            ui.set_hint("清理清单开关已保存（重启生效）".into());
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_toggle_tray(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let v = !ui.get_tray_on_close();
+            ui.set_tray_on_close(v);
+            set_cfg_bool("tray_on_close", v);
+            ui.set_hint(format!("关窗收托盘：{}（重启生效）", if v { "开" } else { "关" }).into());
+        });
+    }
+    {
+        win.on_open_path(move |kind| {
+            if kind == "config" {
+                if let Some(dir) = config_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                    let _ = std::fs::create_dir_all(&dir);
+                    shell_open(&dir.to_string_lossy());
+                }
+            }
+        });
+    }
+
+    win.show().ok();
+}
+
+/// 关于页
+fn open_about() {
+    let Ok(win) = AboutWindow::new() else { return };
+    win.set_version(VERSION.into());
+    win.on_open_url(move |kind| {
+        let url = if kind == "upstream" {
+            "https://github.com/darkmatter2048/WindowsCleaner"
+        } else {
+            "https://github.com/HolyMelody/WindowsCleaner-AI"
+        };
+        shell_open(url);
+    });
+    win.show().ok();
 }
