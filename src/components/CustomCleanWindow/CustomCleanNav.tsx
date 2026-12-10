@@ -1,7 +1,7 @@
 import { makeStyles, tokens, Button } from "@fluentui/react-components";
 import { useTranslation } from "react-i18next";
 
-export type CustomCleanSection = "general" | "scheduled" | "advanced" | "softwareMove";
+export type CustomCleanSection = "general" | "disk" | "scheduled" | "advanced" | "softwareMove";
 
 interface Props {
   selected: CustomCleanSection;
@@ -33,6 +33,7 @@ export default function CustomCleanNav({ selected, onSelect, disabled }: Props) 
 
   const items: Array<{ key: CustomCleanSection; label: string }> = [
     { key: "general", label: t("customClean.nav.general") },
+    { key: "disk", label: t("customClean.nav.disk") },
     { key: "scheduled", label: t("customClean.nav.scheduled") },
     { key: "advanced", label: t("customClean.nav.advanced") },
     { key: "softwareMove", label: t("customClean.nav.softwareMove") },

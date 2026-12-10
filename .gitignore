@@ -28,10 +28,3 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-
-# Build outputs
-*.exe
-*.msi
-
-# 发布产物（exe 已在上面统一忽略，这里保留目录说明）
-/release/

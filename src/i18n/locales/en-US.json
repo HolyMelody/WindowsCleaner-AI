@@ -50,6 +50,7 @@
     "panelError": "Something went wrong displaying this panel.",
     "nav": {
       "general": "General Clean",
+      "disk": "C: Drive",
       "scheduled": "Scheduled",
       "advanced": "Advanced",
       "softwareMove": "Software Move"
@@ -202,6 +203,35 @@
         "title": "Store app caches",
         "description": "LocalCache and TempState of UWP/MSIX apps. By definition caches, but some apps keep offline data there, so it is off by default."
       }
+    },
+    "disk": {
+      "title": "C: drive space",
+      "subtitle": "See what is taking the room first, then decide what to clean or move. This page is read-only.",
+      "refresh": "Rescan",
+      "usedOf": "{{used}} used of {{total}} ({{percent}}%)",
+      "free": "{{free}} free",
+      "topTitle": "Where the space went",
+      "topNote": "Sizes are per folder. Anything not counted within 2.5 s is tagged partial: the figure is low, but the panel never freezes.",
+      "partial": "partial",
+      "open": "Open in Explorer",
+      "relocateTitle": "Can be relocated",
+      "relocateNote": "Moving these frees C: without breaking anything. For system folders and WeChat/QQ, use the migration inside their own settings instead of moving folders by hand.",
+      "goMigrate": "Migrate",
+      "defaultsTitle": "Installed elsewhere, data still written to C:",
+      "defaultsNote": "These tools keep caches and models on C: by default. One environment variable or config line sends future data to another drive; move the existing data first.",
+      "copy": "Copy",
+      "copyCommand": "Copy migration command",
+      "copied": "Copied",
+      "reportOnlyTitle": "Report only — do not clean",
+      "reportOnlyNote": "Deleting these means re-downloading or breaking repair installs. Knowing the size is enough; do not delete them to make the number look better.",
+      "reportOnlyTag": "keep",
+      "none": "Nothing found in this category",
+      "elapsed": "Scan took {{ms}} ms",
+      "installTitle": "Default install location",
+      "installNote": "New software installs here by default. If it is still on C:, the registry value can point it to another drive — this only affects future installs, existing software stays put, and it needs administrator rights plus a reboot.",
+      "deepRunning": "Counting precisely… (the first numbers are a quick estimate; they update when this pass finishes)",
+      "cached": "Measured {{minutes}} min ago. Hit Rescan to measure again now.",
+      "quick": "Quick estimate — the precise pass replaces it shortly. Rescan any time."
     }
   },
   "settings": {

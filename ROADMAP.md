@@ -349,3 +349,71 @@ MCP 能"直接调用"，但它要求客户端本身支持 MCP 并预先登记；
 ### 仍未做
 
 Maven 本地仓库与 NuGet global-packages 瘦身（删了要重下，且难判断项目是否依赖）、WSL vhdx 压缩（要管理员，且版本差异大）、BCU XML 解析（未实测结构）、MangoDisk/SpaceSniffer 深链（无 CLI）、Windows Installer patch cache（删了影响修复安装）、项目级 `__pycache__` / `node_modules` 批量清理（需要全盘扫描，交给 Win顺 索引更合适）。
+
+## 十五、v0.9.0：C 盘单开一页 + 启动加速（2026-12-10）
+
+### 1. 启动慢，不是字体，是窗口
+
+`index.css` 早就有 `font-display: swap`，字体不是原因。真正的原因在 `tauri.conf.json`：main / custom-clean / settings / donate / about 五个窗口全部声明，Tauri 启动时一起创建窗口和 WebView2 实例——等于一开机就起五个浏览器内核，其中四个你还没点。
+
+改法：配置里只留 `main`；`lib.rs` 新增 `WindowSpec` 与 `window_spec()`（每个窗口的标题、URL、尺寸、最小尺寸、是否可缩放），前端点击时才 `WebviewWindowBuilder::build()`。setup 里给图标的那段循环缩到只处理 main，更新检查从启动 3 秒推到 15 秒。
+
+前端同时分包：`App.tsx` 与 `CustomCleanWindow.tsx` 改 `React.lazy` + `Suspense`，产物从单个 763 KB 拆成主包 622 KB 加若干 9–25 KB 的面板块。
+
+| 指标 | v0.8.0 | v0.9.0 |
+| --- | --- | --- |
+| 启动时创建的窗口 | 5 | 1 |
+| 主 JS 包 | 763 KB（单文件） | 622 KB + 按需面板 |
+| 更新检查 | 启动后 3 秒 | 启动后 15 秒 |
+
+### 2. C 盘页的设计取舍
+
+单独一页，只读，不参与清理勾选。四组：空间去向、能搬的地方、新装软件默认位置、只报告项。
+
+**"空间都去哪了"的测量策略**：初版串行测量，`wc-cli disk` 跑 17 秒还大面积标"未数完"，不可用。改成组内并行（`std::thread::scope`，最多 6 线程）+ 每项独立时间预算后，2.4 秒出结果，但数字明显偏小——时间预算砍掉了还没遍历的部分。最终定为两段式：前端先拿 1 秒的快速估算立刻显示，同时在后台跑精算，回来了替换；精算结果按 24 小时缓存。
+
+`C:\Windows` 单独处理：几十万文件，20 秒预算只能数到一小部分。它又不是能删的东西，所以显示 `≥` 开头的下界并注明只统计了一部分，不假装那是总量。
+
+**遍历实现**：`std::fs::read_dir` + `metadata()` 每层两次系统调用，开销大。换成手写 FFI `FindFirstFileW` / `FindNextFileW` / `FindClose`（`#[repr(C)] FindData`，目录位 `0x10`，重解析点位 `0x400`），同样的 90 秒里 Windows 从 3.08 GB 数到 10.96 GB，约 3.5 倍。长路径加 `\\?\` 前缀，reparse point 一律不进入，避免符号链接把统计带飞。
+
+本机实测（C 盘 203.19 GB，已用 163.5 GB）：
+
+| 项 | 体积 |
+| --- | --- |
+| AppData | 46.76 GB |
+| Program Files (x86) | 12.78 GB |
+| Program Files | 9.50 GB |
+| 回收站 | 9.23 GB |
+| pagefile.sys | 8.00 GB |
+| ProgramData | 6.10 GB |
+| `C:\Windows` | ≥ 2.92 GB（20 秒预算内的下界） |
+| swapfile.sys | 272 MB |
+
+精算 44.3 秒；命中缓存 0.06 秒。
+
+### 3. 新装软件默认位置：只给命令，不代劳
+
+读 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` 的 `ProgramFilesDir` 与 `ProgramFilesDir (x86)`，显示现值，并附一条可复制的 `reg add`。明确写清：只影响之后新装的软件、已装的不动、需管理员权限并重启。
+
+不自动写。改错这一处，之后装的所有软件都会散到错的盘上，而工具没法替你收拾。
+
+### 4. 四项只报告
+
+| 项 | 为什么只报告 |
+| --- | --- |
+| Windows.old | 回退上一版系统的唯一入口，删了就没法退回 |
+| Maven 本地仓库 | 删了要重新下载，且判断不了哪些项目还依赖它 |
+| NuGet 全局包 | 同上 |
+| `C:\Windows\Installer` | 修复安装、卸载补丁都要用它，删了以后装不上也修不了 |
+
+第四类"项目级 `__pycache__` / `node_modules` 批量清理"仍未做：需要全盘扫描，且判断不了项目是否还在用，交给「Win顺」的索引跑更合适。
+
+### 5. 新增客户端：LobsterAI
+
+`ai_tools.rs` 加 9 条规则（`%APPDATA%\LobsterAI` 的 Cache / Code Cache / GPUCache / DawnGraphiteCache / DawnWebGPUCache / logs / remote-telemetry，`%LOCALAPPDATA%\LobsterAI` 的 Cache 与 logs）。`agent-settings`、`workspaces`、`SKILLs`、`runtimes`、`lobsterai.sqlite`、`Local Storage` 一概不碰。规则总数 105 条，客户端 19 款。
+
+### 6. 未做 / 已知限制
+
+- "快 100 倍"不成立，也不该这么宣传。能给的实测是：磁盘页首屏 17 秒 → 2.4 秒，精算 44 秒一次性且 24 小时缓存，启动不再同时起五个 WebView2。
+- 界面无法在本机做肉眼验收：会话不可交互，截屏全灰。所有界面改动只经过 `tsc --noEmit`、Rust 编译与 26 项单测。
+- Windows 目录的完整体积仍然不给，只给下界。

@@ -27,6 +27,7 @@ OmniSweep CLI —— 只读清理清单，不执行删除
   omnisweep-cli propose --ids a,b,c [--reason 文本] [--fresh] [--dry-run]
                                                        写建议文件，界面上会弹提示；不删除
   omnisweep-cli export [--out 路径] [--fresh]          导出诊断包（默认桌面 wc-ai-snapshot.json）
+  omnisweep-cli disk   [--json]                        C 盘体检：谁占地方、能搬什么、别删什么
   omnisweep-cli version | help
 
 说明:
@@ -312,6 +313,62 @@ fn cmd_export(snapshot: &Value, out: Option<&str>) -> i32 {
     }
 }
 
+/// C 盘体检的人读版：四组各列名字、体积，末行给总计。
+fn cmd_disk(report: &Value) {
+    let number = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let rows = |key: &str| {
+        report
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    println!(
+        "C 盘: 已用 {} / 共 {}（可用 {}）",
+        human_size(number("used")),
+        human_size(number("total")),
+        human_size(number("free")),
+    );
+    println!("体检耗时 {} ms\n", number("elapsed_ms"));
+
+    let sections = [
+        ("top", "空间都去哪了"),
+        ("relocatable", "能整体搬走的"),
+        ("defaults", "装在别的盘、数据写回 C 盘的"),
+        ("report_only", "只报告，不建议清"),
+    ];
+    for (key, title) in sections {
+        let items = rows(key);
+        if items.is_empty() {
+            continue;
+        }
+        println!("{title}");
+        for item in items {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+            let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+            let note = item.get("note").and_then(Value::as_str).unwrap_or("");
+            let partial = item.get("partial").and_then(Value::as_bool).unwrap_or(false);
+            println!(
+                "  {:>9}  {}{}",
+                // 未数完的项只给下界，不假装那就是全部
+                if partial {
+                    format!("≥{}", human_size(bytes))
+                } else {
+                    human_size(bytes)
+                },
+                name,
+                if partial { " (未数完)" } else { "" }
+            );
+            if !note.is_empty() {
+                println!("             {note}");
+            }
+        }
+        println!();
+    }
+    println!("这一份报告只读：不会删除、不会移动任何文件。");
+}
+
 fn parse_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let index = args.iter().position(|arg| arg == name)?;
     args.get(index + 1).map(String::as_str)
@@ -407,6 +464,18 @@ fn main() {
                 1
             }
         },
+        "disk" => {
+            if !json_out {
+                eprintln!("正在统计 C 盘（24 小时内有缓存会直接复用；读盘慢的机器首次可能 1 分钟）…");
+            }
+            let report = wc_lib::c_drive_report(!rest.iter().any(|arg| arg == "--force"));
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            } else {
+                cmd_disk(&report);
+            }
+            0
+        }
         other => {
             eprintln!("未知子命令: {other}\n");
             print!("{USAGE}");

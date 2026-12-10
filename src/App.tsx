@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, Suspense, lazy } from "react";
 import { makeStyles, tokens } from "@fluentui/react-components";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -7,14 +7,17 @@ import TitleBar from "./components/TitleBar/TitleBar";
 import DiskInfo from "./components/DiskInfo/DiskInfo";
 import ActionButtons from "./components/ActionButtons/ActionButtons";
 import Footer from "./components/Footer/Footer";
-import CustomCleanWindow from "./components/CustomCleanWindow/CustomCleanWindow";
-import SettingsWindow from "./components/SettingsWindow/SettingsWindow";
-import AboutWindow from "./components/AboutWindow/AboutWindow";
-import DonateWindow from "./components/DonateWindow/DonateWindow";
 import { useTheme } from "./contexts/ThemeContext";
 import { loadSettings, saveSettings } from "./constants/settings";
 import type { AppSettings, AppTheme } from "./types/settings";
 import { useAutoSizeWindow } from "./hooks/useAutoSizeWindow";
+
+// 每个窗口都加载同一份 HTML，但只有自己的路由会被解析。
+// 主窗口因此不再需要下载和解析设置、关于、捐赠、自定义清理四套代码。
+const CustomCleanWindow = lazy(() => import("./components/CustomCleanWindow/CustomCleanWindow"));
+const SettingsWindow = lazy(() => import("./components/SettingsWindow/SettingsWindow"));
+const AboutWindow = lazy(() => import("./components/AboutWindow/AboutWindow"));
+const DonateWindow = lazy(() => import("./components/DonateWindow/DonateWindow"));
 
 const useStyles = makeStyles({
   root: {
@@ -79,20 +82,25 @@ function App() {
     };
   }, [i18n, setTheme]);
 
-  if (window.location.hash === "#/custom-clean") {
-    return <CustomCleanWindow />;
-  }
+  const route = window.location.hash;
 
-  if (window.location.hash === "#/settings") {
-    return <SettingsWindow />;
-  }
-
-  if (window.location.hash === "#/about") {
-    return <AboutWindow />;
-  }
-
-  if (window.location.hash === "#/donate") {
-    return <DonateWindow />;
+  if (route.startsWith("#/")) {
+    const Window = route === "#/custom-clean"
+      ? CustomCleanWindow
+      : route === "#/settings"
+        ? SettingsWindow
+        : route === "#/about"
+          ? AboutWindow
+          : route === "#/donate"
+            ? DonateWindow
+            : null;
+    if (Window) {
+      return (
+        <Suspense fallback={null}>
+          <Window />
+        </Suspense>
+      );
+    }
   }
 
   return (

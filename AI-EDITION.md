@@ -8,7 +8,7 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| AI 工具清理 | 豆包、豆包办公、WorkBuddy、Claude、Codex、Devin、Qwen、Trae、Kiro、Kimi、Pi、ZCode、Cursor、Windsurf、Gemini、Chatbox、Cherry Studio、Copilot CLI 共 18 款客户端的缓存、日志、更新包与模型残留 |
+| AI 工具清理 | 豆包、豆包办公、WorkBuddy、Claude、Codex、Devin、Qwen、Trae、Kiro、Kimi、Pi、ZCode、Cursor、Windsurf、Gemini、Chatbox、Cherry Studio、Copilot CLI、LobsterAI 共 19 款客户端的缓存、日志、更新包与模型残留（105 条路径） |
 | 微信 / QQ 缓存 | 只清 cache、temp、xweb、旧版 Applet 与 libcef；聊天内容（`msg\attach`、`msg\file`、`db_storage`、表情）一条都不碰 |
 | 第三方软件缓存 | 网易云、QQ 音乐、酷狗、PotPlayer、VLC、迅雷、百度网盘、阿里云盘、夸克、WPS、钉钉、飞书、腾讯会议、Epic、WeGame、搜狗/微软输入法 等约 30 条规则的缓存与日志目录；Steam 着色器缓存（路径取自注册表）；字体缓存与缩略图缓存 |
 | 商店应用缓存 | `%LOCALAPPDATA%\Packages\*` 下的 LocalCache / TempState，按后缀枚举所有 UWP 应用；默认不勾（个别应用把离线数据放在这里） |
@@ -24,6 +24,8 @@
 | 磁盘占用分析 | 只读扫描，列出 500 MB 以上的大文件，以及 AppData 里 90 天没动、已无可执行文件的卸载残留候选；删除进回收站 |
 | 搬家可撤回 | 搬迁记录持久化在 `MovedApps\*.wc-move.json`，软件改名或注册表项丢失也能从「迁移记录」撤回；junction 不再被扫描漏掉 |
 | 用户文件夹迁移 | 可选目标盘（默认剩余空间最大的），原路径持久化，重启程序也能撤回；复制失败自动重试 |
+| C 盘空间体检 | 独立一页，只读：空间去向（Windows / Program Files / ProgramData / AppData / 回收站 / 页面文件）、能搬走的地方（npm、pnpm、pip、Cargo、Go、Gradle、Maven、NuGet、HuggingFace、Ollama、VS Code 扩展、Android 虚拟设备、Docker WSL、WSL vhdx）、新装软件默认位置（读注册表现值 + 一条可复制的 `reg add`）、四项只报告（Windows.old、Maven 仓库、NuGet 包、`C:\Windows\Installer`） |
+| 按需建窗 | 启动只建主窗口，其余窗口点进去才建；主 JS 包从 763 KB 拆到 622 KB + 按需面板；更新检查推到启动 15 秒后 |
 | AI 分析 | 导出诊断快照给任意 AI 判断该删哪些；也可挂 MCP，让本机 AI 直接查询候选清单并提建议 |
 
 ## 命令行（首选入口）
@@ -37,6 +39,7 @@
 | `explain <id>` | 单项：是什么、多大、删了会怎样 |
 | `propose --ids a,b --reason "..."` | 写 `ai-proposal.json`，界面读取并勾选；危险项写入前就剔除 |
 | `export [--out 路径]` | 导出诊断包，与界面按钮同一份结构 |
+| `disk [--json] [--force]` | C 盘体检：与界面同一份数据；默认读 24 小时缓存，`--force` 强制精算 |
 
 命令行不执行删除：回收站、清单、撤销这三样只在主程序里齐备。退出码 `0` 正常、`1` 运行错误、`2` 参数或 id 不存在、`3` 建议全被拒。
 

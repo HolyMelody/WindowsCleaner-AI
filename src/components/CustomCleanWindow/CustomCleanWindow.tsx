@@ -1,14 +1,18 @@
-import { Component, useCallback, useState } from "react";
-import { makeStyles, tokens, Text } from "@fluentui/react-components";
+import { Component, Suspense, lazy, useCallback, useState } from "react";
+import { makeStyles, tokens, Text, Spinner } from "@fluentui/react-components";
 import { useTranslation } from "react-i18next";
 import TitleBar from "../TitleBar/TitleBar";
 import GeneralCleanPanel from "./GeneralCleanPanel";
-import ScheduledCleanPanel from "./ScheduledCleanPanel";
-import AdvancedPanel from "./AdvancedPanel";
-import SoftwareMovePanel from "./SoftwareMovePanel";
 import CustomCleanNav, { type CustomCleanSection } from "./CustomCleanNav";
 import type { CleanOptionId } from "../../types/clean";
 import { DEFAULT_GENERAL_CLEAN_OPTION_IDS, DANGER_CLEAN_OPTION_IDS } from "../../constants/cleanOptions";
+
+// 非首屏面板按需加载：AdvancedPanel 与 SoftwareMovePanel 加起来占了前端体积的一大半，
+// 打开窗口时没必要先下载再解析它们。
+const DiskPanel = lazy(() => import("./DiskPanel"));
+const ScheduledCleanPanel = lazy(() => import("./ScheduledCleanPanel"));
+const AdvancedPanel = lazy(() => import("./AdvancedPanel"));
+const SoftwareMovePanel = lazy(() => import("./SoftwareMovePanel"));
 
 const useStyles = makeStyles({
   root: {
@@ -111,6 +115,8 @@ export default function CustomCleanWindow() {
         );
       case "scheduled":
         return <ScheduledCleanPanel selectedOptions={selectedOptions} />;
+      case "disk":
+        return <DiskPanel onGoToAdvanced={() => setSection("advanced")} />;
       case "advanced":
         return <AdvancedPanel />;
       case "softwareMove":
@@ -134,7 +140,15 @@ export default function CustomCleanWindow() {
         <CustomCleanNav selected={section} onSelect={setSection} disabled={cleaning} />
         <main className={styles.content}>
           <PanelErrorBoundary key={section} errorTitle={t("customClean.panelError")}>
-            {renderContent()}
+            <Suspense
+              fallback={
+                <div style={{ display: "flex", justifyContent: "center", padding: 32 }}>
+                  <Spinner />
+                </div>
+              }
+            >
+              {renderContent()}
+            </Suspense>
           </PanelErrorBoundary>
         </main>
       </div>

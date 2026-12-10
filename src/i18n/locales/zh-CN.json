@@ -50,6 +50,7 @@
     "panelError": "显示此面板时出错。",
     "nav": {
       "general": "常规清理",
+      "disk": "C 盘空间",
       "scheduled": "定期清理",
       "advanced": "高级选项",
       "softwareMove": "软件搬家"
@@ -200,6 +201,35 @@
         "title": "商店应用缓存",
         "description": "微软商店应用（UWP/MSIX）的 LocalCache 与 TempState，按定义就是缓存区。部分应用的离线数据也放这里，所以默认不勾。"
       }
+    },
+    "disk": {
+      "title": "C 盘空间",
+      "subtitle": "先看清谁在占地方，再决定删什么、搬什么。这一页全部只读，不会动任何文件。",
+      "refresh": "重新体检",
+      "usedOf": "已用 {{used}} / 共 {{total}}（{{percent}}%）",
+      "free": "可用 {{free}}",
+      "topTitle": "空间都去哪了",
+      "topNote": "按目录汇总。超过 2.5 秒没数完的会标「未数完」，数字偏小，但界面不会卡住。",
+      "partial": "未数完",
+      "open": "在资源管理器里打开",
+      "relocateTitle": "能整体搬走的",
+      "relocateNote": "搬走不占 C 盘，也不影响使用。系统文件夹和微信、QQ 请用各自设置里的迁移，别手动搬。",
+      "goMigrate": "去迁移",
+      "defaultsTitle": "装在别的盘、数据却写回 C 盘的软件",
+      "defaultsNote": "这些工具默认把缓存和模型放在 C 盘。改一个环境变量或配置，之后的新数据就落到别的盘；已有数据要先搬再改。",
+      "copy": "复制",
+      "copyCommand": "复制迁移命令",
+      "copied": "已复制",
+      "reportOnlyTitle": "只报告，不建议清",
+      "reportOnlyNote": "删了要重新下载，或者会让软件修复安装失败。知道它占多少就够了，别为了让数字好看去删。",
+      "reportOnlyTag": "不要清",
+      "none": "这台机器上没有发现这一项",
+      "elapsed": "体检耗时 {{ms}} 毫秒",
+      "installTitle": "系统默认安装位置",
+      "installNote": "新装软件默认装到这里。若还在 C 盘，可以改注册表把默认目录换到别的盘——只对之后新装的软件生效，已装好的不会自动搬走，需要管理员权限并重启。",
+      "deepRunning": "正在精确统计…（首屏数字先看个大概，这一遍跑完会自动替换）",
+      "cached": "这份数字是 {{minutes}} 分钟前的，点右上「重新体检」可以立刻重算",
+      "quick": "这是快速估算，精算结果稍后自动替换；点「重新体检」随时重来"
     }
   },
   "settings": {

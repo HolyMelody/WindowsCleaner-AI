@@ -22,58 +22,6 @@
         "transparent": false,
         "center": true,
         "visible": false
-      },
-      {
-        "label": "custom-clean",
-        "title": "自定义清理",
-        "url": "index.html#/custom-clean",
-        "width": 1120,
-        "height": 780,
-        "resizable": true,
-        "minWidth": 900,
-        "minHeight": 560,
-        "decorations": false,
-        "transparent": false,
-        "center": true,
-        "visible": false
-      },
-      {
-        "label": "settings",
-        "title": "设置",
-        "url": "index.html#/settings",
-        "width": 560,
-        "height": 520,
-        "resizable": false,
-        "minWidth": 520,
-        "minHeight": 500,
-        "decorations": false,
-        "transparent": false,
-        "center": true,
-        "visible": false
-      },
-      {
-        "label": "donate",
-        "title": "捐赠",
-        "url": "index.html#/donate",
-        "width": 380,
-        "height": 480,
-        "resizable": false,
-        "decorations": false,
-        "center": true,
-        "visible": false
-      },
-      {
-        "label": "about",
-        "title": "关于",
-        "url": "index.html#/about",
-        "width": 400,
-        "height": 460,
-        "resizable": false,
-        "minWidth": 340,
-        "minHeight": 420,
-        "decorations": false,
-        "center": true,
-        "visible": false
       }
     ],
     "security": {

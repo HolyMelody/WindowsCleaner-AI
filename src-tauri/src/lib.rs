@@ -6,6 +6,7 @@ mod auto_clean;
 mod clean;
 mod config;
 mod dev;
+mod disk;
 mod file_cleanup;
 mod logger;
 mod manifest;
@@ -234,7 +235,109 @@ fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> 
         return Ok(());
     }
 
-    Err(format!("Window not found: {label}"))
+    // 窗口按需创建。五个窗口全在启动时建好，等于同时起五个 WebView2 进程，
+    // 冷启动要多花好几秒，还白占几百 MB 内存。
+    let Some(spec) = window_spec(label) else {
+        return Err(format!("Window not found: {label}"));
+    };
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        label,
+        tauri::WebviewUrl::App(spec.url.into()),
+    )
+    .title(spec.title)
+    .inner_size(spec.width, spec.height)
+    .min_inner_size(spec.min_width, spec.min_height)
+    .resizable(spec.resizable)
+    .decorations(false)
+    .center()
+    .visible(true);
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone()).map_err(|e| e.to_string())?;
+    }
+
+    let window = builder.build().map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+struct WindowSpec {
+    title: &'static str,
+    url: &'static str,
+    width: f64,
+    height: f64,
+    min_width: f64,
+    min_height: f64,
+    resizable: bool,
+}
+
+fn window_spec(label: &str) -> Option<WindowSpec> {
+    let spec = match label {
+        "custom-clean" => WindowSpec {
+            title: "自定义清理",
+            url: "index.html#/custom-clean",
+            width: 1120.0,
+            height: 780.0,
+            min_width: 900.0,
+            min_height: 560.0,
+            resizable: true,
+        },
+        "settings" => WindowSpec {
+            title: "设置",
+            url: "index.html#/settings",
+            width: 560.0,
+            height: 520.0,
+            min_width: 520.0,
+            min_height: 500.0,
+            resizable: false,
+        },
+        "donate" => WindowSpec {
+            title: "捐赠",
+            url: "index.html#/donate",
+            width: 380.0,
+            height: 480.0,
+            min_width: 340.0,
+            min_height: 420.0,
+            resizable: false,
+        },
+        "about" => WindowSpec {
+            title: "关于",
+            url: "index.html#/about",
+            width: 400.0,
+            height: 460.0,
+            min_width: 340.0,
+            min_height: 420.0,
+            resizable: false,
+        },
+        _ => return None,
+    };
+    Some(spec)
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("路径不存在: {path}"));
+    }
+    std::process::Command::new("explorer")
+        .arg(&path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn disk_report(deep: Option<bool>, force: Option<bool>) -> Result<disk::CReport, String> {
+    // 首屏用浅测（1 天内已有缓存就直接秒回），随后界面再要一份精算结果替换掉它。
+    let deep = deep.unwrap_or(false);
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || disk::cached(deep, force))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -442,6 +545,11 @@ pub fn ai_snapshot() -> serde_json::Value {
     ai_bridge::snapshot()
 }
 
+/// 给命令行用的 C 盘体检（只读，精算一次，24 小时内复用缓存）。与界面里「C 盘空间」页同一份数据。
+pub fn c_drive_report(use_cache: bool) -> serde_json::Value {
+    serde_json::to_value(disk::cached(true, !use_cache)).unwrap_or(JsonValue::Null)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -463,11 +571,9 @@ pub fn run() {
             build_tray(&app.handle(), tray_icon)?;
             auto_clean::spawn_auto_clean_watcher(app.handle().clone());
 
-            // Set taskbar icons for all windows
-            for label in &["main", "custom-clean", "settings", "about", "donate"] {
-                if let Some(win) = app.get_webview_window(label) {
-                    let _ = win.set_icon(win_icon.clone());
-                }
+            // Set taskbar icon. 其余窗口改成按需创建，建窗时会自动继承应用图标。
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_icon(win_icon.clone());
             }
 
             // Apply hide-on-startup config: main is initially hidden,
@@ -487,11 +593,11 @@ pub fn run() {
                 }
             }
 
-            // Delayed startup update check (give notification system time to init)
+            // 启动 15 秒后再查更新：让窗口先画出来，别和冷启动抢网络与磁盘
             {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    std::thread::sleep(std::time::Duration::from_secs(15));
                     check_startup_update(&handle);
                 });
             }
@@ -548,6 +654,8 @@ pub fn run() {
             analysis::delete_residue,
             tools::scan_providers,
             ai_bridge::export_ai_snapshot,
+        disk_report,
+        open_path,
             ai_bridge::import_ai_suggestion,
             ai_bridge::ai_pending_proposal,
             winapp2::clean_winapp2,

@@ -35,7 +35,7 @@ pub(crate) fn append_rules(plan: &mut CleanupPlan) {
     }
 }
 
-fn data_roots() -> Vec<PathBuf> {
+pub(crate) fn data_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
 
     // 1. What the client itself recorded, so a data folder moved to E:\ is honored.
