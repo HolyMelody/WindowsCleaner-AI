@@ -320,3 +320,32 @@ v0.4.0 同时补完上一轮遗留：高级选项三项各自带「恢复默认�
 ### 仍未做（下一轮候选）
 
 Maven 本地仓库与 NuGet global-packages 的瘦身（不只是缓存）、WSL vhdx 压缩、BCU XML 解析、MangoDisk/SpaceSniffer 深链、Chrome `Service Worker\CacheStorage`、字体缓存、Windows Installer patch cache、Steam shadercache、项目级 `__pycache__` / `node_modules` 批量清理。前两项收益最大。
+
+## 十四、v0.8.0：命令行入口 + 覆盖面收口（2026-12-10）
+
+### 1. 为什么加 CLI
+
+MCP 能"直接调用"，但它要求客户端本身支持 MCP 并预先登记；CLI 只需要一个终端，输出即 stdout，可管道、可重放、可断言。这条链上 CLI 是主入口，MCP 是给只有聊天界面的客户端准备的适配器。
+
+| 子命令 | 实现 | 说明 |
+| --- | --- | --- |
+| `scan` | 读快照并汇总 | `--json` 直接喂模型；`--fresh` 重新测量 |
+| `list` | 排序 + 过滤 | `--safe-only`（推荐且不危险）、`--min-mb`、`--limit` |
+| `explain` | 单项详情 | 不存在的 id 返回退出码 2 |
+| `propose` | 写 `ai-proposal.json` | 危险项与未知 id 在写入前分类剔除；`--dry-run` 只打印 |
+| `export` | 写诊断包 | 默认桌面 `wc-ai-snapshot.json`，可 `--out` |
+
+关键设计：**命令行不具备删除能力**。删除必须经过主程序的回收站策略、清单写入与撤销链，绕过去就等于放弃可恢复性。`wc-cli` 通过 `wc_lib::ai_snapshot()` 复用同一份测量逻辑，不复制规则。
+
+### 2. 覆盖面收口
+
+| 新增 | 落在哪个选项 | 理由 |
+| --- | --- | --- |
+| `Service Worker\ScriptCache` | `browser_cache` | 纯脚本缓存；`CacheStorage` 没动，那里可能是 PWA 的离线数据 |
+| `Media Cache` | `browser_cache` | 音视频缓冲，删了重下 |
+| Steam `steamapps\shadercache`、`temp` | `apps_cache` | 路径从注册表 `HKCU\Software\Valve\Steam` 取，不写死盘符；游戏本体、存档、创意工坊不碰 |
+| `%LOCALAPPDATA%\FontCache`、`Explorer`（缩略图/图标库） | `apps_cache` | 缓存文件，系统会重建；字体文件本身不动 |
+
+### 仍未做
+
+Maven 本地仓库与 NuGet global-packages 瘦身（删了要重下，且难判断项目是否依赖）、WSL vhdx 压缩（要管理员，且版本差异大）、BCU XML 解析（未实测结构）、MangoDisk/SpaceSniffer 深链（无 CLI）、Windows Installer patch cache（删了影响修复安装）、项目级 `__pycache__` / `node_modules` 批量清理（需要全盘扫描，交给 Win顺 索引更合适）。

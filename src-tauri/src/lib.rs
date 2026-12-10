@@ -436,6 +436,12 @@ fn build_tray(
     Ok(())
 }
 
+/// 给命令行（wc-cli）和外部进程用的只读入口：
+/// 生成与界面「导出 AI 诊断」完全一致的那份快照，不碰 Tauri、不删任何东西。
+pub fn ai_snapshot() -> serde_json::Value {
+    ai_bridge::snapshot()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

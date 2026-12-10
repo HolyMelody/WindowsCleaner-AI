@@ -49,6 +49,9 @@ const APP_RULES: &[(&str, &str)] = &[
     ("LOCALAPPDATA", "Tencent\\QQPinyin\\Cache"),
     ("APPDATA", "SogouInput\\Log"),
     ("LOCALAPPDATA", "Microsoft\\Windows\\Notifications"),
+    // 字体缓存与图标缓存（删了系统会重建，不会掉字体文件本身）
+    ("LOCALAPPDATA", "FontCache"),
+    ("LOCALAPPDATA", "Microsoft\\Windows\\Explorer"),
 ];
 
 /// 商店应用（UWP/MSIX）缓存：LocalCache 与 TempState 按定义就是缓存区，
@@ -77,6 +80,9 @@ const CHROMIUM_PROFILE_CACHES: &[&str] = &[
     "DawnCache",
     "GrShaderCache",
     "ShaderCache",
+    // 只是 Service Worker 脚本的缓存，不含 CacheStorage（那里面可能是 PWA 的离线数据）
+    "Service Worker\\ScriptCache",
+    "Media Cache",
 ];
 
 /// Opera 目录结构和 Chromium 不一样，单独列。
@@ -88,6 +94,27 @@ pub(crate) fn append_app_rules(plan: &mut CleanupPlan) {
             plan.add_folder(&path);
         }
     }
+    append_steam_rules(plan);
+}
+
+/// Steam 的着色器预编译缓存与下载临时目录。游戏本体、存档、创意工坊都不动。
+/// 库目录不写死：从注册表拿 Steam 安装路径，只处理它自己的 steamapps。
+fn append_steam_rules(plan: &mut CleanupPlan) {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam") else {
+        return;
+    };
+    let Ok(root) = key.get_value::<String, _>("SteamPath") else {
+        return;
+    };
+    if root.trim().is_empty() {
+        return;
+    }
+    let steamapps = PathBuf::from(root).join("steamapps");
+    plan.add_folder(&steamapps.join("shadercache"));
+    plan.add_folder(&steamapps.join("temp"));
 }
 
 pub(crate) fn append_store_rules(plan: &mut CleanupPlan) {

@@ -39,8 +39,9 @@ Windows 一站式清理：系统垃圾 + AI 客户端 + 社交软件缓存 + 开
 
 | 文件 | 说明 |
 | --- | --- |
-| `OmniSweep-v0.7.0.exe` | 主程序。便携版，约 18 MB，双击即用，不装服务、不写注册表、不常驻后台 |
-| `omnisweep-mcp-v0.7.0.exe` | 可选。MCP 服务端，给支持 MCP 的 AI 客户端用，不装也能正常清理 |
+| `OmniSweep-v0.8.0.exe` | 主程序。便携版，约 18 MB，双击即用，不装服务、不写注册表、不常驻后台 |
+| `omnisweep-cli-v0.8.0.exe` | 命令行。给脚本、定时任务、任何有终端的 AI 用；只读清单 + 提建议 |
+| `omnisweep-mcp-v0.8.0.exe` | 可选。MCP 服务端，给只有聊天界面、开不了终端的 AI 客户端用 |
 
 不需要安装，也不需要卸载程序——删掉 exe 就没了。配置、日志、清理清单、迁移记录都在 `%APPDATA%\wc.dyblog.online\`（沿用上游应用 ID，升级不会丢配置）。
 
@@ -74,7 +75,37 @@ Windows 一站式清理：系统垃圾 + AI 客户端 + 社交软件缓存 + 开
 
 有 10 项（系统临时目录、系统日志、SoftwareDistribution、Prefetch、Windows.old 等）位于回收站接不住的位置，直接删除、无法撤销。结果弹窗会单独写一句"其中 N 项已直接删除、无法撤销"，不会把这两件事混着说。
 
-### 4. AI 分析
+### 4. 命令行（首选，给 AI 和脚本用）
+
+`omnisweep-cli.exe` 不需要界面，输出就是 stdout，任何有终端的 agent 一行命令就能取到数据。
+
+```powershell
+omnisweep-cli scan                                  # 汇总表：28 项、各自多大、什么状态
+omnisweep-cli scan --json                           # 机器可读，直接丢给模型或 jq
+omnisweep-cli list --safe-only --min-mb 50          # 只列推荐且大于 50 MB 的项
+omnisweep-cli list --json --limit 10                # 前 10 大
+omnisweep-cli explain ai_tools                      # 单项：是什么、多大、删了会怎样
+omnisweep-cli propose --ids user_temp,dev_caches    # 写建议文件，界面上弹出提示等你确认
+omnisweep-cli export --out D:\tmp\snap.json         # 导出诊断包
+omnisweep-cli scan --fresh                          # 重新扫一遍（默认读缓存，5–15 秒）
+```
+
+设计边界：
+
+- **命令行不删东西**。删除要有回收站、清单、撤销链，这些只有主程序里那套逻辑齐全。命令行只到"提建议"为止，`propose` 写的是 `%APPDATA%\wc.dyblog.online\ai-proposal.json`，主程序读到后在界面上勾给你看，最后一下仍然由人点。
+- **危险项在写入前就被剔除**。`propose --ids restore_points` 会被拒绝并打印原因，不是只在界面上拦。
+- **退出码**：`0` 正常，`1` 运行错误，`2` 参数或 id 不存在，`3` 全部被拒。脚本里可以直接判断。
+
+一次典型对话（agent 侧）：
+
+```text
+> omnisweep-cli list --json --safe-only --min-mb 100
+[ { "id": "user_temp", "bytes": 5846571008, ... }, ... ]
+> omnisweep-cli propose --ids user_temp,apps_cache --reason "例行清理"
+已提交 2 项建议，界面会同步勾选（仍要自己点清理）
+```
+
+### 5. AI 分析
 
 清理规则解决的是"已知该删的地方"，规则之外的东西需要判断力。这里提供两条路，都不把删除权交给模型。
 
@@ -112,7 +143,7 @@ Windows 一站式清理：系统垃圾 + AI 客户端 + 社交软件缓存 + 开
 
 MCP 读的是同一份快照，所以要先在界面点过一次「导出 AI 诊断」。`propose_clean` 只改勾选状态，删除按钮仍然要人点。
 
-### 5. 不打开界面，只跑脚本
+### 6. 不打开界面，只跑脚本
 
 ```powershell
 .\scripts\ai-cache-clean.ps1 -DryRun   # 只列清单和体积
@@ -123,7 +154,7 @@ MCP 读的是同一份快照，所以要先在界面点过一次「导出 AI 诊
 
 脚本与程序用同一套路径规则，任何一台 Windows 上都能直接跑：目录不存在就跳过，文件被占用也跳过。
 
-### 6. 配置
+### 7. 配置
 
 `%APPDATA%\wc.dyblog.online\config.json`，不存在时全部走默认值。
 
@@ -143,14 +174,14 @@ MCP 读的是同一份快照，所以要先在界面点过一次「导出 AI 诊
 | `exclude` | `[]` | 路径前缀黑名单，命中一律跳过，不区分大小写 |
 | `extra_roots` | `[]` | 额外扫描根目录，给装在 D:/E: 的软件用 |
 
-### 7. 搬家与用户文件夹迁移
+### 8. 搬家与用户文件夹迁移
 
 - **软件搬家**：选目录 → 目标位置 → 搬完自动建 junction 并写 `MovedApps\*.wc-move.json`
 - **撤回**：同一面板的「迁移记录」列出全部搬迁，任何一条都能撤回；软件改了名、注册表项丢了也能撤回，因为记录是独立文件
 - **用户文件夹迁移**（桌面、文档、下载等）：迁移时下拉选目标盘，原路径持久化在 `folder-moves.json`，重启程序后依然能撤回。复制失败自动重试 3 次
 - **绿色软件**：不需要注册表，装在 `E:\app`、`D:\Tools` 这类目录下的免安装程序也能识别成搬家候选
 
-### 8. 安全边界
+### 9. 安全边界
 
 1. 能进回收站的一律进回收站，只有回收站物理上接不住的目录才直接删
 2. 危险项默认不勾、红色标记、执行前二次确认，定时与一键清理在代码层再拦一次
@@ -159,7 +190,7 @@ MCP 读的是同一份快照，所以要先在界面点过一次「导出 AI 诊
 5. 不自动改注册表。Defender、Windows 更新、页面文件这类开关每项都带「恢复默认」
 6. 每次清理留清单，不在清单里的文件不会被本工具动
 
-### 9. 常见问题
+### 10. 常见问题
 
 **清理会不会丢会话？** 不会。会话在 `Local Storage`、`IndexedDB`、`Session Storage` 里，清理只碰 `Cache`、`Code Cache`、`GPUCache`、日志目录。
 

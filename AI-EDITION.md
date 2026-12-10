@@ -2,7 +2,7 @@
 
 基于上游 [darkmatter2048/WindowsCleaner](https://github.com/darkmatter2048/WindowsCleaner) 6.6.4（Tauri 2 + Rust）改的本地增强版。给自用和朋友用，不商用、不改上游许可证。
 
-当前版本 `v0.7.0`（tag `v6.6.4-ai.9`），清理项 28 类。
+当前版本 `v0.8.0`（tag `v6.6.4-ai.10`），清理项 28 类，附命令行与 MCP 两个只读入口。
 
 ## 这个版本多了什么
 
@@ -10,9 +10,9 @@
 | --- | --- |
 | AI 工具清理 | 豆包、豆包办公、WorkBuddy、Claude、Codex、Devin、Qwen、Trae、Kiro、Kimi、Pi、ZCode、Cursor、Windsurf、Gemini、Chatbox、Cherry Studio、Copilot CLI 共 18 款客户端的缓存、日志、更新包与模型残留 |
 | 微信 / QQ 缓存 | 只清 cache、temp、xweb、旧版 Applet 与 libcef；聊天内容（`msg\attach`、`msg\file`、`db_storage`、表情）一条都不碰 |
-| 第三方软件缓存 | 网易云、QQ 音乐、酷狗、PotPlayer、VLC、迅雷、百度网盘、阿里云盘、夸克、WPS、钉钉、飞书、腾讯会议、Steam、Epic、WeGame、搜狗/微软输入法 等约 30 条规则的缓存与日志目录 |
+| 第三方软件缓存 | 网易云、QQ 音乐、酷狗、PotPlayer、VLC、迅雷、百度网盘、阿里云盘、夸克、WPS、钉钉、飞书、腾讯会议、Epic、WeGame、搜狗/微软输入法 等约 30 条规则的缓存与日志目录；Steam 着色器缓存（路径取自注册表）；字体缓存与缩略图缓存 |
 | 商店应用缓存 | `%LOCALAPPDATA%\Packages\*` 下的 LocalCache / TempState，按后缀枚举所有 UWP 应用；默认不勾（个别应用把离线数据放在这里） |
-| 浏览器缓存 | Chrome、Edge、Brave、Vivaldi、Opera、QQ 浏览器、360 极速、Arc、Chromium 全 Profile × 6 个缓存子目录；Firefox 的 cache2 / startupCache / crashes |
+| 浏览器缓存 | Chrome、Edge、Brave、Vivaldi、Opera、QQ 浏览器、360 极速、Arc、Chromium 全 Profile × 8 个缓存子目录（含 Service Worker 脚本缓存、Media Cache）；Firefox 的 cache2 / startupCache / crashes |
 | 开发缓存 | npm、pnpm、Yarn、Bun、pip、uv、Cargo、Gradle、Go 的下载与构建缓存；另含 NuGet v3-cache、Maven wrapper、VS Code 系 CachedData、Unity PackageCache、安卓 `.android\cache`、vcpkg downloads。源码、lockfile、本地仓库、已装包不动 |
 | 系统升级残留 | Windows.old、`$WINDOWS.~BT/~WS`、`$WinREAgent`、memory.dmp、Minidump。默认不勾，需管理员 |
 | 本地模型文件 | Ollama、Hugging Face、LM Studio、Jan、GPT4All 权重。默认不勾，删了要重下 |
@@ -25,6 +25,20 @@
 | 搬家可撤回 | 搬迁记录持久化在 `MovedApps\*.wc-move.json`，软件改名或注册表项丢失也能从「迁移记录」撤回；junction 不再被扫描漏掉 |
 | 用户文件夹迁移 | 可选目标盘（默认剩余空间最大的），原路径持久化，重启程序也能撤回；复制失败自动重试 |
 | AI 分析 | 导出诊断快照给任意 AI 判断该删哪些；也可挂 MCP，让本机 AI 直接查询候选清单并提建议 |
+
+## 命令行（首选入口）
+
+`omnisweep-cli.exe` 把同一份数据搬到终端：任何有 shell 的 agent、定时任务、CI 都能直接取，不用挂服务、不用配协议。
+
+| 子命令 | 作用 |
+| --- | --- |
+| `scan [--json] [--fresh]` | 汇总：项数、合计体积、每项状态 |
+| `list [--json] [--safe-only] [--min-mb N] [--limit N]` | 按体积降序的候选清单 |
+| `explain <id>` | 单项：是什么、多大、删了会怎样 |
+| `propose --ids a,b --reason "..."` | 写 `ai-proposal.json`，界面读取并勾选；危险项写入前就剔除 |
+| `export [--out 路径]` | 导出诊断包，与界面按钮同一份结构 |
+
+命令行不执行删除：回收站、清单、撤销这三样只在主程序里齐备。退出码 `0` 正常、`1` 运行错误、`2` 参数或 id 不存在、`3` 建议全被拒。
 
 ## AI 分析（两种切口）
 
