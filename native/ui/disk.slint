@@ -1,0 +1,269 @@
+import "../fonts/ui-serif.ttf";
+
+export struct CleanRow {
+    title: string,
+    size: string,
+    note: string,
+    checked: bool,
+    danger: bool,
+    key: int,
+    bytes: float,
+}
+
+export component DiskWindow inherits Window {
+    title: "OmniSweep · C 盘专清";
+    width: 1080px;
+    height: 720px;
+    background: #0b0b0d;
+    default-font-family: "OmniSerif";
+
+    in-out property <[CleanRow]> rows: [];
+    in-out property <[CleanRow]> areas: [];
+    in-out property <string> headline: "C:";
+    in-out property <string> pct-label: "";
+    in-out property <float> pct: 0;
+    in-out property <bool> busy: false;
+    in-out property <float> progress: 0;
+    in-out property <string> hint: "正在扫描…";
+    in-out property <int> checked-count: 0;
+    in-out property <string> selection-label: "没有勾选";
+
+    callback toggle(int);
+    callback run();
+    callback rescan();
+
+    VerticalLayout {
+        padding: 40px;
+        spacing: 0px;
+
+        // ── 标题 ────────────────────────────────
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "C 盘专清";
+                color: #f2efe9;
+                font-size: 30px;
+                letter-spacing: 2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "重新扫描";
+                color: root.busy ? #45454b : #8a8a90;
+                font-size: 13px;
+                vertical-alignment: center;
+                rescan-touch := TouchArea {
+                    clicked => { if (!root.busy) { root.rescan(); } }
+                }
+            }
+        }
+
+        Rectangle { height: 22px; }
+
+        // ── 占用 ────────────────────────────────
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.headline;
+                color: #f2efe9;
+                font-size: 26px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.pct-label;
+                color: #8a8a90;
+                font-size: 15px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        Rectangle { height: 10px; }
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: #1c1c21;
+            Rectangle {
+                x: 0px;
+                width: parent.width * (root.pct / 100.0);
+                height: parent.height;
+                border-radius: 2px;
+                background: #d8d3c8;
+            }
+        }
+
+        Rectangle { height: 24px; }
+
+        // ── 空间都去哪了（只读）────────────────
+        Text {
+            text: "空间都去哪了 · 只读";
+            color: #7a7a81;
+            font-size: 12px;
+            letter-spacing: 1.5px;
+        }
+        Rectangle { height: 8px; }
+        for area in root.areas : HorizontalLayout {
+            height: 22px;
+            Text {
+                text: area.title;
+                color: #b8b6b1;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: area.size;
+                color: #7a7a81;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 20px; }
+
+        // ── 可清清单 ────────────────────────────
+        HorizontalLayout {
+            Text {
+                text: "这一页能清的";
+                color: #f2efe9;
+                font-size: 15px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.hint;
+                color: #7a7a81;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { height: 10px; }
+
+        // 扫描进度（细线，扫完消失）
+        Rectangle {
+            height: 2px;
+            width: parent.width * root.progress;
+            background: #2e2e34;
+            visible: root.progress > 0 && root.progress < 1;
+        }
+        Rectangle { height: 6px; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            flick := Flickable {
+                width: parent.width - 8px;
+                height: parent.height;
+                viewport-width: self.width;
+                viewport-height: max(content.height, self.height);
+                interactive: true;
+
+                content := VerticalLayout {
+                    width: flick.viewport-width;
+                    height: 34px * root.rows.length;
+
+                    for row[i] in root.rows : Rectangle {
+                        height: 34px;
+                        background: row-touch.has-hover && !row.danger ? #15151a : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 2px;
+                            padding-right: 8px;
+                            spacing: 12px;
+
+                            // 勾选框
+                            Rectangle {
+                                width: 15px;
+                                height: 15px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: row.danger ? #2e2e34 : (row.checked ? #d8d3c8 : #3f3f45);
+                                background: row.checked ? #d8d3c8 : transparent;
+                                Rectangle {
+                                    visible: row.checked;
+                                    width: 7px;
+                                    height: 7px;
+                                    x: 3px;
+                                    y: 3px;
+                                    border-radius: 1px;
+                                    background: #0b0b0d;
+                                }
+                            }
+
+                            Text {
+                                text: row.title;
+                                color: row.danger ? #7a7a81 : (row-touch.has-hover ? #ffffff : #ddd9d2);
+                                font-size: 14px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.note;
+                                color: #6f6f76;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: row.size;
+                                color: row.checked ? #f2efe9 : #8a8a90;
+                                font-size: 14px;
+                                horizontal-alignment: right;
+                                min-width: 84px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        row-touch := TouchArea {
+                            clicked => {
+                                if (!row.danger) { root.toggle(i); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 自绘滚动条
+            Rectangle {
+                x: parent.width - 3px;
+                width: 2px;
+                visible: flick.viewport-height > flick.height;
+                height: max(20px, parent.height * (flick.height / flick.viewport-height));
+                y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
+                background: #2b2b31;
+            }
+        }
+
+        // ── 吸底操作条 ──────────────────────────
+        Rectangle { height: 14px; }
+        HorizontalLayout {
+            spacing: 14px;
+            Text {
+                text: root.busy ? "正在处理，请稍候" : root.selection-label;
+                color: root.busy ? #7a7a81 : #8a8a90;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 258px;
+                height: 46px;
+                border-radius: 4px;
+                background: root.busy ? #1c1c21 : (btn.has-hover ? #f2efe9 : #ddd9d2);
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.busy ? "处理中" : "清理所选";
+                        color: root.busy ? #4a4a50 : #0b0b0d;
+                        font-size: 15px;
+                        letter-spacing: 2px;
+                        vertical-alignment: center;
+                    }
+                }
+                btn := TouchArea {
+                    clicked => { if (!root.busy && root.checked-count > 0) { root.run(); } }
+                }
+            }
+        }
+    }
+}

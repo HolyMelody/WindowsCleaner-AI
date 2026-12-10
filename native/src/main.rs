@@ -1,7 +1,26 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 slint::include_modules!();
 
+mod ai_models;
+mod ai_tools;
+mod apps;
+mod clean;
+mod config;
+mod dev;
+mod disk;
+mod file_cleanup;
+mod manifest;
+mod paths;
+mod recycle;
+mod system_leftover;
+mod tencent;
+mod winapp2;
+
+use clean::{CleanOption, CleanResult};
+use slint::{Model, ModelRc, VecModel};
 use std::os::windows::ffi::OsStrExt;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 #[link(name = "kernel32")]
@@ -17,7 +36,8 @@ extern "system" {
 }
 
 const DRIVE_FIXED: u32 = 3;
-const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+const MB: f64 = 1024.0 * 1024.0;
+const GB: f64 = MB * 1024.0;
 
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -57,6 +77,75 @@ fn read_disks() -> Vec<Disk> {
     out
 }
 
+fn human(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1000.0 * MB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else if b >= 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else if b > 0.0 {
+        format!("{bytes} B")
+    } else {
+        String::new()
+    }
+}
+
+/// C 盘专清这一页拿到的全部条目，下标即界面的 key。
+fn all_options() -> Vec<CleanOption> {
+    let mut v: Vec<CleanOption> = clean::quick_options().to_vec();
+    for extra in [
+        CleanOption::StoreCache,
+        CleanOption::AiModels,
+        CleanOption::SystemLeftovers,
+        CleanOption::LogFilesC,
+        CleanOption::MspFiles,
+        CleanOption::RecycleBin,
+        CleanOption::RestorePoints,
+        CleanOption::Hibernation,
+    ] {
+        if !v.contains(&extra) {
+            v.push(extra);
+        }
+    }
+    v
+}
+
+/// 默认勾选：常规缓存推荐清；回收站、模型、聊天缓存默认不动。
+fn default_checked(o: CleanOption) -> bool {
+    !matches!(
+        o,
+        CleanOption::RecycleBin | CleanOption::AiModels | CleanOption::TencentCache
+    )
+}
+
+/// 只展示、不可勾选（要靠系统工具或需单独确认）。
+fn read_only(o: CleanOption) -> bool {
+    matches!(o, CleanOption::RestorePoints | CleanOption::Hibernation)
+}
+
+fn note_of(o: CleanOption) -> &'static str {
+    match o {
+        CleanOption::RecycleBin => "永久删除，不进回收站",
+        CleanOption::RestorePoints => "系统保护里管理",
+        CleanOption::Hibernation => "powercfg 里关",
+        CleanOption::AiModels => "删了要重新下",
+        CleanOption::TencentCache => "含聊天图片",
+        CleanOption::SoftwareDistribution => "更新时自动跳过",
+        _ => "",
+    }
+}
+
+fn fill_c_usage(ui: &MainWindow) {
+    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
+        ui.set_c_used(format!("{:.1}", c.used).into());
+        ui.set_c_total(format!("{:.1}", c.total).into());
+        ui.set_c_pct((c.used / c.total * 100.0) as f32);
+        ui.set_c_pct_label(format!("{:.0}%", c.used / c.total * 100.0).into());
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
 
@@ -76,43 +165,299 @@ fn main() -> Result<(), slint::PlatformError> {
         })
         .collect();
 
-    if let Some(s) = system {
-        ui.set_c_used(format!("{:.1}", s.used).into());
-        ui.set_c_total(format!("{:.1}", s.total).into());
-        ui.set_c_pct((s.used / s.total * 100.0) as f32);
-        ui.set_c_pct_label(format!("{:.0}%", s.used / s.total * 100.0).into());
-    }
-    ui.set_others(slint::ModelRc::new(slint::VecModel::from(others)));
+    fill_c_usage(&ui);
+    ui.set_others(ModelRc::new(VecModel::from(others)));
 
     let started = Instant::now();
     ui.set_foot_note(
         format!(
-            "原生预览版 0.1.0 · 盘符数据实时读取，用时 {} ms · 清理动作尚未接回",
+            "原生版 0.1.0 · 盘符实时读取，用时 {} ms",
             started.elapsed().as_millis().max(1)
         )
         .into(),
     );
 
+    // 一键清理：勾推荐项直接清
     {
         let weak = ui.as_weak();
         ui.on_clean_clicked(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_busy(true);
-                ui.set_foot_note("清理引擎还没接回原生界面，下一步接 C 盘专清（含回收站撤销）".into());
-                ui.set_busy(false);
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() {
+                return;
             }
+            ui.set_busy(true);
+            ui.set_foot_note("正在清理推荐项…".into());
+            let weak2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let opts: Vec<CleanOption> = clean::quick_options()
+                    .iter()
+                    .copied()
+                    .filter(|o| !read_only(*o) && default_checked(*o))
+                    .collect();
+                let r = clean::run(&opts);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        ui.set_busy(false);
+                        ui.set_foot_note(summary(&r).into());
+                        fill_c_usage(&ui);
+                    }
+                });
+            });
         });
     }
+
+    // 入口：C 盘体检 → 专清页
     {
         let weak = ui.as_weak();
         ui.on_open_pane(move |pane| {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_foot_note(format!("入口已接：{pane}（页面还没做）").into());
+            let Some(ui) = weak.upgrade() else { return };
+            if pane.contains("C 盘") || pane.contains("c 盘") || pane.to_lowercase().contains("disk")
+            {
+                open_disk();
+            } else {
+                ui.set_foot_note(format!("{pane}：这一页还没做").into());
             }
         });
     }
 
-    // 让回调的 Rc 生命周期跟随窗口
-    let _keep: Rc<()> = Rc::new(());
+    // 自检入口：--clean-test 走一遍清理引擎（只动可再生的缓存）
+    if std::env::args().any(|a| a == "--clean-test") {
+        let opts = [CleanOption::Prefetch, CleanOption::Thumbnails];
+        let r = clean::run(&opts);
+        println!(
+            "clean-test freed={} errors={:?} locked={} denied={}",
+            r.bytes_freed, r.errors, r.skipped_locked, r.skipped_denied
+        );
+        return Ok(());
+    }
+    // 自检入口：omnisweep-native.exe --disk 直接开 C 盘专清
+    if std::env::args().any(|a| a == "--disk") {
+        slint::Timer::single_shot(std::time::Duration::from_millis(400), || open_disk());
+    }
+
     ui.run()
+}
+
+fn summary(r: &CleanResult) -> String {
+    let mut s = format!("已释放 {}", human(r.bytes_freed));
+    if !r.errors.is_empty() {
+        s.push_str(&format!(" · {} 项被跳过", r.errors.len()));
+    }
+    if r.skipped_locked + r.skipped_denied > 0 {
+        s.push_str(&format!(
+            " · 占用中 {} / 无权限 {}",
+            r.skipped_locked, r.skipped_denied
+        ));
+    }
+    s
+}
+
+/// 打开 C 盘专清窗口：先出占用，再逐项量体积。
+fn open_disk() {
+    let Ok(win) = DiskWindow::new() else { return };
+    let all = Arc::new(all_options());
+
+    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
+        win.set_headline(format!("{:.1} GB / {:.1} GB", c.used, c.total).into());
+        win.set_pct((c.used / c.total * 100.0) as f32);
+        win.set_pct_label(
+            format!(
+                "{:.0}% 已用 · 剩 {:.1} GB",
+                c.used / c.total * 100.0,
+                c.total - c.used
+            )
+            .into(),
+        );
+    }
+
+    // 勾选：直接改模型里的 checked，勾选状态以界面为准
+    {
+        let weak = win.as_weak();
+        let all = all.clone();
+        win.on_toggle(move |idx| {
+            let Some(ui) = weak.upgrade() else { return };
+            let i = idx as usize;
+            if i >= all.len() || read_only(all[i]) {
+                return;
+            }
+            let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+            if let Some(r) = rows.get_mut(i) {
+                r.checked = !r.checked;
+            }
+            ui.set_rows(ModelRc::new(VecModel::from(rows)));
+            refresh_selection(&ui);
+        });
+    }
+
+    // 清理所选
+    {
+        let weak = win.as_weak();
+        let all = all.clone();
+        win.on_run(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() {
+                return;
+            }
+            let opts: Vec<CleanOption> = ui
+                .get_rows()
+                .iter()
+                .filter(|r| r.checked && !r.danger && r.key >= 0)
+                .filter_map(|r| all.get(r.key as usize).copied())
+                .collect();
+            if opts.is_empty() {
+                ui.set_hint("没有勾选任何条目".into());
+                return;
+            }
+            ui.set_busy(true);
+            ui.set_hint(format!("正在清理 {} 项…", opts.len()).into());
+            let weak2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let r = clean::run(&opts);
+                let r2 = r.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        // 清完把已清的行归零
+                        let keys: Vec<i32> = ui
+                            .get_rows()
+                            .iter()
+                            .filter(|row| row.checked)
+                            .map(|row| row.key)
+                            .collect();
+                        let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+                        for row in rows.iter_mut() {
+                            if keys.contains(&row.key) {
+                                row.size = "".into();
+                                row.bytes = 0.0;
+                                row.checked = false;
+                            }
+                        }
+                        ui.set_rows(ModelRc::new(VecModel::from(rows)));
+                        ui.set_busy(false);
+                        ui.set_hint(summary(&r2).into());
+                        if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
+                            ui.set_headline(format!("{:.1} GB / {:.1} GB", c.used, c.total).into());
+                            ui.set_pct((c.used / c.total * 100.0) as f32);
+                            ui.set_pct_label(
+                                format!(
+                                    "{:.0}% 已用 · 剩 {:.1} GB",
+                                    c.used / c.total * 100.0,
+                                    c.total - c.used
+                                )
+                                .into(),
+                            );
+                        }
+                        refresh_selection(&ui);
+                    }
+                });
+            });
+        });
+    }
+
+    // 重新扫描
+    {
+        let weak = win.as_weak();
+        let all = all.clone();
+        win.on_rescan(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() {
+                return;
+            }
+            ui.set_rows(ModelRc::new(VecModel::from(Vec::<CleanRow>::new())));
+            ui.set_progress(0.0);
+            ui.set_hint("正在扫描…".into());
+            refresh_selection(&ui);
+            start_scan(ui.as_weak(), all.clone());
+        });
+    }
+
+    win.show().ok();
+    refresh_selection(&win);
+    start_scan(win.as_weak(), all.clone());
+}
+
+/// 扫描线程：先空间分布，再逐项量体积，边扫边填。
+fn start_scan(weak: slint::Weak<DiskWindow>, all: Arc<Vec<CleanOption>>) {
+    std::thread::spawn(move || {
+        let weak_areas = weak.clone();
+        if let Ok(rep) = std::panic::catch_unwind(|| disk::report(false)) {
+            let areas: Vec<CleanRow> = rep
+                .top
+                .iter()
+                .take(5)
+                .map(|n| CleanRow {
+                    title: n.name.clone().into(),
+                    size: human(n.bytes).into(),
+                    note: if n.partial { "抽样".into() } else { "".into() },
+                    checked: false,
+                    danger: true,
+                    key: -1,
+                    bytes: n.bytes as f32,
+                })
+                .collect();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_areas.upgrade() {
+                    ui.set_areas(ModelRc::new(VecModel::from(areas)));
+                }
+            });
+        }
+
+        let total = all.len();
+        for (i, opt) in all.iter().enumerate() {
+            let bytes = if read_only(*opt) {
+                0
+            } else {
+                clean::measure(*opt)
+            };
+            let row = CleanRow {
+                title: opt.label().into(),
+                size: human(bytes).into(),
+                note: note_of(*opt).into(),
+                checked: default_checked(*opt) && bytes > 0 && !read_only(*opt),
+                danger: read_only(*opt),
+                key: i as i32,
+                bytes: bytes as f32,
+            };
+            let weak2 = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    let mut rows: Vec<CleanRow> = ui.get_rows().iter().collect();
+                    if rows.len() == i {
+                        rows.push(row);
+                    } else if let Some(slot) = rows.get_mut(i) {
+                        *slot = row;
+                    }
+                    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+                    ui.set_progress((i as f32 + 1.0) / total as f32);
+                    ui.set_hint(format!("已扫 {}/{} 项 · 可继续勾选", i + 1, total).into());
+                    refresh_selection(&ui);
+                }
+            });
+        }
+
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_busy(false);
+                ui.set_hint("扫描完成 · 勾选后清理".into());
+                ui.set_progress(1.0);
+                refresh_selection(&ui);
+            }
+        });
+    });
+}
+
+fn refresh_selection(ui: &DiskWindow) {
+    let mut n = 0i32;
+    let mut bytes = 0f64;
+    for row in ui.get_rows().iter() {
+        if row.checked && !row.danger {
+            n += 1;
+            bytes += row.bytes as f64;
+        }
+    }
+    ui.set_checked_count(n);
+    ui.set_selection_label(if n == 0 {
+        "没有勾选".into()
+    } else {
+        format!("已选 {} 项 · 约 {}", n, human(bytes as u64)).into()
+    });
 }
