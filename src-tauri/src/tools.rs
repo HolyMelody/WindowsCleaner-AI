@@ -193,4 +193,21 @@ mod tests {
     fn rejects_non_json_output() {
         assert!(parse_ws_json("ws: 只列了前 8 个").is_none());
     }
+
+    /// 需要本机真的装了 Win顺；默认跳过，用 `cargo test --lib live_ws -- --ignored --nocapture` 跑。
+    #[test]
+    #[ignore]
+    fn live_ws_returns_sizes() {
+        let Some(cli) = ws_cli() else {
+            println!("未探测到 ws.exe，跳过");
+            return;
+        };
+        println!("ws = {}", cli.display());
+        let items = ws_largest(20, None).expect("ws 应返回带体积的条目");
+        println!("返回 {} 条", items.len());
+        for (path, size) in items.iter().take(3) {
+            println!("{:.0} MB  {}", *size as f64 / 1048576.0, path);
+        }
+        assert!(!items.is_empty(), "带 -l 之后必须能拿到 size");
+    }
 }
