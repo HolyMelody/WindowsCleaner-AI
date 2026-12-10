@@ -67,7 +67,7 @@ export default function HomeScreen() {
   }, [loadDrives]);
 
   const system = drives.find((d) => d.letter.toUpperCase() === "C:") ?? drives[0];
-  const others = drives.filter((d) => d !== system).slice(0, 2);
+  const others = drives.filter((d) => d !== system).slice(0, 3);
 
   const usedPct = system && system.total > 0
     ? Math.min(100, Math.round((system.used / system.total) * 100))
@@ -171,128 +171,125 @@ export default function HomeScreen() {
 
       <div className="home-body">
         <div className="home-verse">
-          <h1>
-            {t("home.line1", "时时勤拂拭，")}
-            <br />
-            {t("home.line2", "勿使惹尘埃。")}
-          </h1>
+          <h1>{t("home.verse", "时时勤拂拭，勿使惹尘埃。")}</h1>
           <p>{t("home.lineEn", "Sweep each day, lest dust gather.")}</p>
         </div>
 
-        {system && (
-          <button
-            className="home-hero"
-            onClick={() => void openCustom("disk")}
-            title={t("home.cDriveClean", "C 盘专清")}
-          >
-            <div className="home-hero-top">
-              <span className="home-hero-label">
-                {system.label} ({system.letter})
-              </span>
-              <span className={`home-pill ${fill}`}>{pillText}</span>
-            </div>
-            <div className="home-hero-num">
-              <b>{gb(system.free)}</b>
-              <span>GB {t("home.available", "可用")}</span>
-            </div>
-            <div className="home-hero-sub">
-              {t("home.ofTotal", "共")} {gb(system.total, 0)} GB ·{" "}
-              {t("home.used", "已用")} {usedPct}%
-            </div>
-            <div className="home-bar">
-              <i className={fill} style={{ width: `${usedPct}%` }} />
-            </div>
-            <div className="home-hero-foot">
-              <span>
-                {t("home.usedAmount", "已用")} {gb(system.used)} GB
-              </span>
-              <span className="home-hero-cta">
-                {t("home.cDriveClean", "C 盘专清")} <em>→</em>
-              </span>
-            </div>
-          </button>
-        )}
+        <div className="home-main">
+          {system && (
+            <button
+              className="home-hero"
+              onClick={() => void openCustom("disk")}
+              title={t("home.cDriveClean", "C 盘专清")}
+            >
+              <div className="home-hero-top">
+                <span className="home-hero-label">
+                  {system.label} ({system.letter})
+                </span>
+                <span className={`home-pill ${fill}`}>{pillText}</span>
+              </div>
+              <div className="home-hero-num">
+                <b>{gb(system.free)}</b>
+                <span>GB {t("home.available", "可用")}</span>
+              </div>
+              <div className="home-hero-sub">
+                {t("home.ofTotal", "共")} {gb(system.total, 0)} GB ·{" "}
+                {t("home.used", "已用")} {usedPct}%
+              </div>
+              <div className="home-bar">
+                <i className={fill} style={{ width: `${usedPct}%` }} />
+              </div>
+              <div className="home-hero-foot">
+                <span>
+                  {t("home.usedAmount", "已用")} {gb(system.used)} GB
+                </span>
+                <span className="home-hero-cta">
+                  {t("home.cDriveClean", "C 盘专清")} <em>→</em>
+                </span>
+              </div>
+            </button>
+          )}
 
-        {others.length > 0 && (
-          <div className="home-minis">
-            {others.map((drive) => {
-              const pct = drive.total > 0
-                ? Math.min(100, Math.round((drive.used / drive.total) * 100))
-                : 0;
-              return (
-                <button
-                  key={drive.letter}
-                  className="home-mini"
-                  onClick={() => void invoke("open_path", { path: drive.mount })}
-                  title={t("home.openInExplorer", "在资源管理器中打开")}
-                >
-                  <div className="home-mini-top">
-                    <b>
-                      {drive.label} ({drive.letter})
-                    </b>
-                    <span>
-                      {t("home.used", "已用")} {pct}%
-                    </span>
-                  </div>
-                  <div className="home-mini-num">
-                    {gb(drive.free)} <span>GB {t("home.available", "可用")}</span>
-                  </div>
-                  <div className="home-bar">
-                    <i style={{ width: `${pct}%` }} />
-                  </div>
-                </button>
-              );
-            })}
+          <div className="home-cta-row">
+            <button
+              className="home-cta"
+              onClick={() => void runQuickClean()}
+              disabled={phase === "cleaning"}
+            >
+              {phase === "cleaning"
+                ? t("home.ctaCleaning", "正在清理…")
+                : t("home.ctaClean", "一键清理")}
+            </button>
+            <button className="home-peek" onClick={() => void openCustom("general")}>
+              {t("home.ctaPeek", "先看看能清什么")}
+            </button>
           </div>
-        )}
 
-        <div className="home-cta-row">
-          <button
-            className="home-cta"
-            onClick={() => void runQuickClean()}
-            disabled={phase === "cleaning"}
-          >
-            {phase === "cleaning"
-              ? t("home.ctaCleaning", "正在清理…")
-              : t("home.ctaClean", "一键清理")}
-          </button>
-          <button className="home-peek" onClick={() => void openCustom("general")}>
-            {t("home.ctaPeek", "先看看能清什么")}
-          </button>
+          <div className="home-reassure">
+            {t("home.reassure", "默认走回收站，误删可撤销。危险项一律不勾。")}
+          </div>
         </div>
 
-        <div className="home-reassure">
-          {t("home.reassure", "默认走回收站，误删可撤销。危险项一律不勾。")}
-        </div>
+        <aside className="home-side">
+          <div className="home-side-label">{t("home.otherDrives", "其他磁盘")}</div>
 
-        <div className="home-links">
-          <button onClick={() => void openCustom("disk")}>
-            {t("home.linkDisk", "C 盘体检")}
-          </button>
-          <button onClick={() => void openCustom("general")}>
-            {t("home.linkCustom", "自定义清理")}
-          </button>
-          <button onClick={() => void openCustom("softwareMove")}>
-            {t("home.linkMove", "搬家迁移")}
-          </button>
-          <button
-            className="home-links-end"
-            onClick={() => void invoke("open_settings_window")}
-          >
-            {t("home.linkSettings", "设置")}
-          </button>
-        </div>
+          {others.length > 0 ? (
+            <div className="home-minis">
+              {others.map((drive) => {
+                const pct = drive.total > 0
+                  ? Math.min(100, Math.round((drive.used / drive.total) * 100))
+                  : 0;
+                return (
+                  <button
+                    key={drive.letter}
+                    className="home-mini"
+                    onClick={() => void invoke("open_path", { path: drive.mount })}
+                    title={t("home.openInExplorer", "在资源管理器中打开")}
+                  >
+                    <div className="home-mini-top">
+                      <b>{drive.label}</b>
+                      <span>
+                        {t("home.used", "已用")} {pct}%
+                      </span>
+                    </div>
+                    <div className="home-mini-num">
+                      {gb(drive.free)} <span>GB {t("home.available", "可用")}</span>
+                    </div>
+                    <div className="home-bar">
+                      <i style={{ width: `${pct}%` }} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="home-side-empty">
+              {t("home.noOtherDrives", "这台机器只有一块盘。")}
+            </div>
+          )}
+
+          <nav className="home-links">
+            <button onClick={() => void openCustom("disk")}>
+              {t("home.linkDisk", "C 盘体检")}
+            </button>
+            <button onClick={() => void openCustom("general")}>
+              {t("home.linkCustom", "自定义清理")}
+            </button>
+            <button onClick={() => void openCustom("softwareMove")}>
+              {t("home.linkMove", "搬家迁移")}
+            </button>
+            <button onClick={() => void invoke("open_settings_window")}>
+              {t("home.linkSettings", "设置")}
+            </button>
+          </nav>
+        </aside>
 
         <div className="home-foot">
           <span>OmniSweep</span>
-          <span>·</span>
+          <span className="home-dot">·</span>
           <span>{t("home.localOnly", "本地运行，不联网")}</span>
-          <span>·</span>
           <button onClick={() => void invoke("open_about_window")}>
             {t("home.linkAbout", "关于")}
-          </button>
-          <button onClick={() => void invoke("open_donate_window")}>
-            {t("home.linkDonate", "捐赠")}
           </button>
         </div>
       </div>
@@ -313,10 +310,7 @@ export default function HomeScreen() {
                 ? cleanError
                 : undoNote
                   ? undoNote
-                  : t(
-                      "home.resultNote",
-                      "删掉的文件都进了回收站，反悔还来得及。",
-                    )}
+                  : t("home.resultNote", "删掉的文件都进了回收站，反悔还来得及。")}
             </p>
             <div className="home-sheet-actions">
               {!cleanError && (

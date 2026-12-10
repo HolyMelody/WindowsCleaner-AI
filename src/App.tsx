@@ -8,11 +8,10 @@ import { loadSettings, saveSettings } from "./constants/settings";
 import type { AppSettings, AppTheme } from "./types/settings";
 
 // 每个窗口都加载同一份 HTML，但只有自己的路由会被解析。
-// 主窗口因此不再需要下载和解析设置、关于、捐赠、自定义清理四套代码。
+// 主窗口因此不再需要下载和解析设置、关于、自定义清理三套代码。
 const CustomCleanWindow = lazy(() => import("./components/CustomCleanWindow/CustomCleanWindow"));
 const SettingsWindow = lazy(() => import("./components/SettingsWindow/SettingsWindow"));
 const AboutWindow = lazy(() => import("./components/AboutWindow/AboutWindow"));
-const DonateWindow = lazy(() => import("./components/DonateWindow/DonateWindow"));
 
 function App() {
   const { i18n } = useTranslation();
@@ -60,9 +59,7 @@ function App() {
         ? SettingsWindow
         : route === "#/about"
           ? AboutWindow
-          : route === "#/donate"
-            ? DonateWindow
-            : null;
+          : null;
     if (Window) {
       return (
         <Suspense fallback={null}>

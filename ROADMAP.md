@@ -464,3 +464,43 @@ v0.9.0 把 C 盘空间算清楚了，但主界面还是"一眼水货"：320×400
 - 前端主 chunk 622 KB → 420 KB（主界面不再打包 DiskInfo / ActionButtons / Footer，也不再走 useAutoSizeWindow）。
 - 主窗 742×971 物理像素（scale 1.5，约 494×647 逻辑），冷启动到出图不再有白屏。
 - 截图自检通道：`agent-desktop launch` → `list-windows` → `screenshot --window-id`，同一台机器上能反复看真实渲染结果，不再靠"编译通过"猜界面。
+
+## 十七、v0.11.0：3:2 横版主窗 + 内嵌字体 + 撤捐赠（2026-12-10）
+
+### 1. 为什么要改
+
+v0.10.0 的 480×640 是竖版单列，把窗口拉宽只会让整列飘在左边，或者被居中后两侧空得尴尬——那不是留白，是没排完。Roomy 开屏截图实测 1741×1207，比例 1.44，接近 3:2，横向铺开才有"屋子大不拥挤"的感觉。
+
+### 2. 版式
+
+- 主窗改成 **1080×720**（3:2），min 900×600，可缩放。
+- grid 三行两列：`verse verse / main side / foot foot`，右列固定 292px。
+- 偈子横贯顶部一行，46px、字距 .09em、`white-space: nowrap`；英文副题 16px 斜体。
+- 左下是 C 盘主卡（数字 56px）+ 唯一的按钮（258px 宽，不再通栏），右下是其他盘与四个入口。
+- 中间的空是刻意的：`margin-top: auto` 把按钮压到底，上半部分自己留黑。
+
+### 3. 字体（随包内嵌，不依赖系统）
+
+- 中文：思源宋体（Noto Serif SC）可变字重切到 wght=300，只保留「时时勤拂拭，勿使惹尘埃。」这 13 个字形，**7.5 KB**。
+- 英文：EB Garamond Italic，同样切子集，**30 KB**。
+- 两者都是 SIL OFL，可随程序分发；`scripts/make-font-subset.py` 可重跑（源文件放 `fonts-src/`，不入库）。
+- 之前的 30px 华文中宋在放大后显粗、显实，配不上那块黑；换成浅字重的思源宋体后横画细、竖画稳，大字才立得住。
+
+### 4. 撤捐赠
+
+- 删掉主窗页脚「捐赠」、`#/donate` 路由、`DonateWindow` 组件、`donate.png`、Rust 侧 `open_donate_window` 与 `window_spec` 的 donate 分支。
+- 「关于」窗口重写为深色版，只三行：改编自 `darkmatter2048/WindowsCleaner`、本仓库 `HolyMelody/WindowsCleaner-AI`、遵循 CC BY-NC-SA 4.0 改动见 ROADMAP。
+- 顺手去掉原来指向上游 `wc.dyblog.online/version.json` 的更新检查——本版已与上游分叉，拿它的版本号比对只会误导。
+- **CC BY-NC-SA 4.0 要求署名原作者、给许可证名、说明改动**，所以"原作者信息只留一个链接"已经是能做到的极限，再删就不是改版而是侵权。
+
+### 5. 实测
+
+- 主 chunk 419.91 KB（v0.10.0 为 419.98 KB），字体另计 37 KB，随包进 exe。
+- 主窗 1080×720 逻辑尺寸，125%/150% 文字缩放下按比例放大并用工作区夹住。
+
+### 6. 自检通道（本轮新增）
+
+- `wc.exe --probe=disk|about|settings` 启动即开对应窗口，用来确认落页与渲染；桌面自动化点不进自家 WebView 时（UIA 不暴露、跨完整性级别被 UIPI 拦）这是唯一能拿到证据的路子。
+- 顺手修了一个真 bug：`main.rs` 里自提权重启时 `ShellExecuteW` 的 `lpParameters` 传的是 null，参数全丢，所以带参启动的那一次什么参数都不生效。现在原样转交（含空格的参数补引号）。
+- 实测证据：`--probe=disk` → 窗口标题 `自定义清理 · C 盘`，左栏停在「C 盘空间」，页面已出数据（163.52 GB / 203.19 GB）；`--probe=about` → 关于窗按新的三行署名渲染。
+- 遗留：自定义清理窗口仍是 Fluent 亮色，和主窗的深色两套皮肤并存，下一轮再统一。

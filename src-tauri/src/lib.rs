@@ -34,8 +34,8 @@ use winreg::enums::*;
 use winreg::RegKey;
 
 const APP_RUN_KEY: &str = "WindowsCleaner";
-const MAIN_WINDOW_WIDTH: f64 = 480.0;
-const MAIN_WINDOW_HEIGHT: f64 = 640.0;
+const MAIN_WINDOW_WIDTH: f64 = 1080.0;
+const MAIN_WINDOW_HEIGHT: f64 = 720.0;
 
 fn windows_text_scale_factor() -> f64 {
     let value = RegKey::predef(HKEY_CURRENT_USER)
@@ -316,7 +316,10 @@ fn open_named_window(app: &tauri::AppHandle, label: &str) -> Result<(), String> 
         builder = builder.icon(icon.clone()).map_err(|e| e.to_string())?;
     }
 
-    let window = builder.build().map_err(|e| e.to_string())?;
+    let window = builder.build().map_err(|e| {
+        logger::error("window", "Failed to build window", &format!("{label}: {e}"));
+        e.to_string()
+    })?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
     Ok(())
@@ -352,22 +355,13 @@ fn window_spec(label: &str) -> Option<WindowSpec> {
             min_height: 500.0,
             resizable: false,
         },
-        "donate" => WindowSpec {
-            title: "捐赠",
-            url: "index.html#/donate",
-            width: 380.0,
-            height: 480.0,
-            min_width: 340.0,
-            min_height: 420.0,
-            resizable: false,
-        },
         "about" => WindowSpec {
             title: "关于",
             url: "index.html#/about",
-            width: 400.0,
-            height: 460.0,
-            min_width: 340.0,
-            min_height: 420.0,
+            width: 420.0,
+            height: 400.0,
+            min_width: 380.0,
+            min_height: 380.0,
             resizable: false,
         },
         _ => return None,
@@ -465,11 +459,6 @@ async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn open_about_window(app: tauri::AppHandle) -> Result<(), String> {
     open_named_window(&app, "about")
-}
-
-#[tauri::command]
-async fn open_donate_window(app: tauri::AppHandle) -> Result<(), String> {
-    open_named_window(&app, "donate")
 }
 
 #[tauri::command]
@@ -774,7 +763,7 @@ pub fn run() {
                     // 系统字号放大（125%/150%）时按同比例放大窗口，
                     // 免得大字号用户被挤在 480×640 里看半截。
                     size_main_window_for_text(&main);
-                    let _ = main.set_min_size(Some(tauri::LogicalSize::new(420.0, 560.0)));
+                    let _ = main.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
                 }
                 let config = load_startup_config(&app.handle());
                 if let Ok(mut hide) = app.state::<AppState>().hide_on_startup.lock() {
@@ -785,6 +774,36 @@ pub fn run() {
                         let _ = main.show();
                     }
                 }
+            }
+
+            // 自检用：`wc.exe --probe=disk|about|settings` 启动即开对应窗口。
+            // 桌面自动化点不进自家 WebView 时，靠它确认落页与渲染。
+            let probe_arg = std::env::args()
+                .find_map(|a| a.strip_prefix("--probe=").map(|s| s.to_string()));
+            if let Some(probe) = probe_arg {
+                logger::info("probe", "probe arg", &probe);
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    std::thread::sleep(std::time::Duration::from_millis(1600));
+                    if probe == "disk" {
+                        let state = handle.state::<AppState>();
+                        match open_custom_clean_window(
+                            handle.clone(),
+                            state,
+                            Some("disk".to_string()),
+                        )
+                        .await
+                        {
+                            Ok(()) => logger::info("probe", "custom-clean opened", "pane=disk"),
+                            Err(e) => logger::error("probe", "custom-clean failed", &e),
+                        }
+                    } else {
+                        match open_named_window(&handle, probe.as_str()) {
+                            Ok(()) => logger::info("probe", "window opened", &probe),
+                            Err(e) => logger::error("probe", "window failed", &e),
+                        }
+                    }
+                });
             }
 
             // 启动 15 秒后再查更新：让窗口先画出来，别和冷启动抢网络与磁盘
@@ -832,7 +851,6 @@ pub fn run() {
             take_pending_pane,
             open_settings_window,
             open_about_window,
-            open_donate_window,
             get_startup_settings,
             set_autostart_enabled,
             set_close_behavior,

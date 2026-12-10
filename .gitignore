@@ -28,3 +28,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# 字体子集的原料（几十 MB，不入库，用 scripts/make-font-subset.py 现切）
+fonts-src/
