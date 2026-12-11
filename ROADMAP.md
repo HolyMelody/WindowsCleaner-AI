@@ -796,3 +796,64 @@ D 盘回收站有 1.7 万个条目，其中 3 千多个是「`$R` 数据已丢�
 ### 4. 仍需要用户手点一次 UAC
 
 提权链路（`ShellExecuteExW` + `runas` → 提权实例跑 `--clean-recycle`）已用 `consent.exe` 被拉起、主进程等待验证。但安全桌面上的确认框无法被程序代点，必须人点「是」。这一点不打算绕，也不该绕。
+
+---
+
+## 二十七、v0.19.0：体检（health）与事务化搬迁（move_engine2）并入主线
+
+这两块原本在独立的 worktree（`D:\Wu\OmniSweep-health`，分支 `feat/health-move`，提交 4f72695，父提交 v0.17.0）里开发，本轮合进 main。
+
+### 1. 合并本身
+
+`git merge --no-ff` 自动完成，零冲突：v0.18.x 三个提交只动 `clean.rs` / `file_cleanup.rs` / `main.rs` 的清理段，那份只动 `move.slint` 末尾（纯追加，唯一的删除是把文件末 `}` 挪位）和新增目录。
+
+对方按约定把 `main.rs` 还原了，挂载留给主工作区加。本轮补上：
+
+```
+mod health;
+mod move_engine2;
+// main() 开头，且在 acquire_single_instance 之前
+if health::health_cli(&argv) { return Ok(()); }
+if health::move2_cli(&argv) { return Ok(()); }
+```
+
+放在单实例检查之前是必须的：主程序开着时这两条命令拿不到锁，会静默什么都不做。
+
+### 2. 界面接线（本轮新做）
+
+`health.slint` 原本是孤儿文件，没挂进任何页面。这轮接上：
+
+- `shell.slint`：六个属性（rows / hint / busy / progress / scanned-at / risk-filter）+ 五个回调；侧栏「工具」组加一行「体检」；路由用 `page == 7`，不动既有 0–6 的编号
+- 进页不自动扫，沿用「切页不干活」的约定，只放一句「点重新扫描跑一轮」
+- `build_health_rows`：Item → HealthRow 的映射。策略取当前生效值（可能已被上限夹过）；`Never` 项和 `fix.kind == "manual"` 的不给修复按钮
+- 扫描在后台线程，结果经 `invoke_from_event_loop` 回主线程；修复后重扫一次刷新行
+
+### 3. 中文 word-wrap 会拖死界面
+
+`health.slint` 原来对两段中文用了 `wrap: word-wrap`。中文按词断行要 ICU 分词模型，本机 slint 没带，于是每渲染一行就报一次：
+
+```
+ICU4X data error: No segmentation model for complex script: Chinese/Japanese
+```
+
+207 项 × 每行多次 = 上千行报错，界面直接不响应。改成 `wrap: no-wrap` + `overflow: elide` 后正常。
+
+这一条值得记下来：本项目别的地方没暴露，是因为那些文本都是短句、单行放得下；体检的 detail 长，才把它逼出来。
+
+### 4. 实测
+
+| 项 | 结果 |
+| --- | --- |
+| `cargo build`（合并态） | 通过，3m01s |
+| `cargo test` | **38 passed / 0 failed / 2 ignored**（新增 7 条来自 health 模块） |
+| `--health --fresh` | 46.8 s，207 项：ok=40 warn=132 bad=31 unknown=4 |
+| `--move2 journal` / `targets` | 正常，历史事务与默认目标根 `E:\DustlessTarget` 都在 |
+| 界面 | `--checkup-scan` 跑完后截图确认：207 项、四列（状态/检查项与出处/风险/策略/修复）、三档筛选、回收站那行策略「询问」+ 修复「清空」 |
+
+体检实际抓到的真问题（本机）：`%JAVA_HOME%\bin`、VMware bin、两处 Oracle client bin 指向的目录已不存在；三个卷的脏标记读不到（非管理员）；系统还原占用读不到。
+
+### 5. 还没有的
+
+- 体检页的「永不动」筛选下来有 39 项，点进去只看得到，没有批量处理入口——按设计就是这个行为，但列表长，滚动性能没测过极限
+- 搬迁引擎 2 的界面（`Move2Pane`）仍只有 CLI，没接进「应用搬家」页；现有 `MovePane` 走旧引擎，两者并存
+- 那 39 项里有一部分其实可以给「人工处理建议」的文案，现在只有一个状态
