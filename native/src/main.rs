@@ -1294,6 +1294,39 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    // 自检入口：--purge-test <目录> 只测并行删除的吞吐，把结果写文件
+    if std::env::args().any(|a| a == "--purge-test") {
+        let args: Vec<String> = std::env::args().collect();
+        let pos = args.iter().position(|a| a == "--purge-test").unwrap();
+        let dir = args.get(pos + 1).cloned().unwrap_or_default();
+        let log = args.get(pos + 2).cloned().unwrap_or_else(|| "purge-test.log".to_string());
+        let mut files = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(&dir)];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => stack.push(e.path()),
+                    Ok(_) => files.push(e.path()),
+                    _ => {}
+                }
+            }
+        }
+        let n = files.len();
+        let started = std::time::Instant::now();
+        let (bytes, failed) = clean::parallel_remove_files(&files);
+        let secs = started.elapsed().as_secs_f64();
+        let out = format!(
+            "files={n} freed={bytes} failed={failed} secs={secs:.2} rate={:.0}/s\n",
+            if secs > 0.0 { n as f64 / secs } else { 0.0 }
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            use std::io::Write;
+            let _ = f.write_all(out.as_bytes());
+        }
+        return Ok(());
+    }
+
     // 提权实例的入口：--clean-recycle <日志> 只做「删干净所有盘的回收站」，
     // 把释放量写进日志给主进程读。放在单实例检查之前，否则主实例开着时它拿不到锁。
     if std::env::args().any(|a| a == "--clean-recycle") {
