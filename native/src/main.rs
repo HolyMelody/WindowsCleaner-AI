@@ -101,6 +101,84 @@ fn read_disks() -> Vec<Disk> {
     out
 }
 
+/// 以管理员身份重新拉起自己（走 UAC 的标准 runas）。
+///
+/// 行为约定：函数返回 Ok 就说明用户已经点过「是」、新进程已起来（ShellExecuteExW 会阻塞等到
+/// 用户在安全桌面上作答）；返回 Err 可能是点了「否」（错误码 1223），也可能是策略禁提权。
+/// 调用方拿到 Ok 之后要立刻退出当前进程，否则两个实例会抢同一个界面。
+fn relaunch_elevated(params: Option<&str>) -> Result<(), String> {
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut std::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut std::ffi::c_void,
+        lp_id_list: *mut std::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut std::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon: *mut std::ffi::c_void,
+        h_process: *mut std::ffi::c_void,
+    }
+
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    let exe = std::env::current_exe().map_err(|e| format!("拿不到自身路径：{e}"))?;
+    // 自检用：不弹真 UAC 也能把「用户点了否」这条分支跑一遍
+    if std::env::var("OMNI_FAKE_UAC_DENY").is_ok() {
+        return Err("提权被取消：你在 UAC 窗口点了「否」（自检模拟）".to_string());
+    }
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let params: Vec<u16> = params
+        .unwrap_or("")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: std::ptr::null(),
+        n_show: 1,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        let err = unsafe { GetLastError() };
+        return Err(match err {
+            1223 => "提权被取消：你在 UAC 窗口点了「否」".to_string(),
+            5 => "提权被系统策略挡住（错误码 5）".to_string(),
+            e => format!("提权请求失败（错误码 {e}）"),
+        });
+    }
+    Ok(())
+}
+
 /// 盘容量缓存。查卷要问系统，机械盘刚唤醒时能卡住一两秒；
 /// 点了侧栏还去同步问一次，就是用户说的「一卡一卡」。所以只在后台量，界面读缓存。
 static DISK_SNAP: std::sync::OnceLock<std::sync::Mutex<Vec<(String, f64, f64)>>> =
@@ -1374,6 +1452,65 @@ fn main() -> Result<(), slint::PlatformError> {
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
 
+    // 提权：标题栏那颗胶囊。普通权限时点它 → 放掉单实例锁 → runas 重开自己 → 本进程退出。
+    // 用户点「否」时 ShellExecuteExW 返回 1223，我们把锁抢回来、在原位提示，什么都不改。
+    ui.set_admin(clean::is_elevated());
+    {
+        let weak = ui.as_weak();
+        ui.on_request_admin(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if clean::is_elevated() {
+                ui.set_admin(true);
+                return;
+            }
+            if ui.get_admin_asking() {
+                return;
+            }
+            ui.set_admin_asking(true);
+            ui.set_admin_note("".into());
+            // 记住当前页号，提权后还停在这一页
+            let page = ui.get_page();
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                // 先把「请求中…」这一帧画出来，否则 UAC 一弹整窗停在那儿看不出反应
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                tray::release_single_instance();
+                match relaunch_elevated(Some(&format!("--page {page}"))) {
+                    Ok(()) => {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            // 管理员实例已经起来了，这个普通权限的先走
+                            std::process::exit(0);
+                        });
+                    }
+                    Err(msg) => {
+                        // 没提成：把锁抢回来，继续以普通权限跑
+                        let back = tray::acquire_single_instance();
+                        let weak3 = weak2.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak2.upgrade() {
+                                ui.set_admin_asking(false);
+                                ui.set_admin_note(msg.clone().into());
+                                if ui.get_page() == PAGE_HEALTH {
+                                    ui.set_health_hint(msg.clone().into());
+                                }
+                            }
+                        });
+                        let _ = back;
+                        // 6 秒后把胶囊恢复成「普通权限 · 提权」，别一直红着
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(6));
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak3.upgrade() {
+                                    ui.set_admin_note("".into());
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+        });
+    }
+
     // 左栏折叠：状态存进配置，下次开窗还是上次的样子
     {
         let weak = ui.as_weak();
@@ -1881,6 +2018,22 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
+    // 提权重启时带过来的页号：不然提完权会退回概览，用户还得自己再点一次
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if let Some(i) = argv.iter().position(|a| a == "--page") {
+            if let Some(n) = argv.get(i + 1).and_then(|v| v.parse::<i32>().ok()) {
+                let page = n.clamp(0, 8);
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(400), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        goto(&ui, page);
+                    }
+                });
+            }
+        }
+    }
+
     // 自检入口：--disk / --custom / --move / --settings / --about 直接切到对应页
     for arg in std::env::args().skip(1) {
         let page = match arg.as_str() {
@@ -2254,6 +2407,17 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // 自检：--admin-ask 进来 1.5 秒后自己按一下标题栏那颗「提权」，
+// 用来验证 UAC 那条路真的会被拉起（而不是只改了界面颜色）。
+    if std::env::args().any(|a| a == "--admin-ask") {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_request_admin();
+            }
+        });
+    }
+
     // 自检：--move-page 之外再给 --move-src <目录>，进页后自动跑一次「检查」，
 // 用来看体积/占用/提示这一串在真数据上的排版。
     if std::env::args().any(|a| a == "--move-page") {
@@ -2328,18 +2492,22 @@ fn fill_move2(ui: &Shell) {
         .collect();
     ui.set_move2_txns(ModelRc::new(VecModel::from(rows)));
 
-    let roots: Vec<slint::SharedString> = move_engine2::ui::roots()
+    let roots: Vec<RootChip> = move_engine2::ui::roots()
         .into_iter()
-        .map(|r| r.as_str().into())
+        .map(|(label, wide)| RootChip {
+            label: label.into(),
+            wide,
+        })
         .collect();
     ui.set_move2_roots(ModelRc::new(VecModel::from(roots)));
 
     let folders: Vec<KnownFolderRow> = move_engine2::ui::known_rows()
         .into_iter()
-        .map(|(id, name, current)| KnownFolderRow {
+        .map(|(id, name, current, back)| KnownFolderRow {
             id: id.into(),
             name: name.into(),
             current: current.into(),
+            back_id: back.into(),
         })
         .collect();
     ui.set_move2_folders(ModelRc::new(VecModel::from(folders)));
@@ -2508,7 +2676,14 @@ fn goto(ui: &Shell, page: i32) {
             ui.set_page_name("体检".into());
             // 同样不自动扫：47 秒的事不能挂在切页上。
             if ui.get_health_rows().row_count() == 0 && !ui.get_health_busy() {
-                ui.set_health_hint("点「重新扫描」跑一轮（首轮约 45 秒，之后 10 分钟内复用缓存）".into());
+                ui.set_health_hint(
+                    if clean::is_elevated() {
+                        "点「重新扫描」跑一轮（首轮约 45 秒，之后 10 分钟内复用缓存）"
+                    } else {
+                        "点「重新扫描」跑一轮；现在是普通权限，卷脏标记、系统还原这几项读不到，点右上角「提权」再扫一次"
+                    }
+                    .into(),
+                );
             }
         }
         PAGE_MOVE2 => {
@@ -2533,6 +2708,14 @@ fn summary(r: &CleanResult) -> String {
             " · 占用中 {} / 无权限 {}",
             r.skipped_locked, r.skipped_denied
         ));
+        // 明确给出下一步，而不是让用户看着一堆数字发愣
+        if r.skipped_denied > 0 {
+            s.push_str(if clean::is_elevated() {
+                "（已是管理员，剩下的属系统自保护）"
+            } else {
+                "（点右上角「提权」可再清一批）"
+            });
+        }
     }
     if r.skipped_full > 0 {
         s.push_str(&format!(" · 回收站装不下 {}", r.skipped_full));

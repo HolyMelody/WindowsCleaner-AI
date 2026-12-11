@@ -53,11 +53,33 @@ fn stage_text(stage: &str) -> &'static str {
         "rename_done" => "已改名",
         "link_created" => "指针已建",
         "backup_removed" => "旧目录已删",
+        "back_copy_done" => "回迁：已复制回来",
+        "back_verify_done" => "回迁：已校验",
+        "back_pointed" => "回迁：已指回原位",
+        "back_removed" => "回迁：副本已删",
         "done" => "完成",
         "rolled_back" => "已退干净",
         "failed" => "上次失败 · 可接着搬或退干净",
         _ => "进行中",
     }
+}
+
+/// 事务 id 头一段是时间戳，摘成「12-11 19:18」给人看。
+/// 两种写法都得认：老的是 `2026-12-11T191851Z-…`，新的是 `2026-12-11191851Z-…`（没有 T）。
+fn when_of(id: &str) -> String {
+    let Some(z) = id.find('Z') else {
+        return String::new();
+    };
+    let head = &id[..z];
+    if head.len() < 16 || &head[4..5] != "-" || &head[7..8] != "-" {
+        return String::new();
+    }
+    let date = &head[..10];
+    let time = &head[head.len() - 6..];
+    if !time.bytes().all(|b| b.is_ascii_digit()) {
+        return String::new();
+    }
+    format!("{} {}:{}", &date[5..], &time[0..2], &time[2..4])
 }
 
 /// 最近事务，新的在前。最多 40 条，够看、不拖界面。
@@ -94,15 +116,16 @@ pub fn txns() -> Vec<TxnRow> {
             .unwrap_or(false);
         let stage = if moved_back { "已搬回" } else { stage };
         let ended = last == "done" || last == "rolled_back";
-        // 默认目录改的是 Known Folder 指向，回迁得连注册表和指针一起处理，
-        // 这一步还没做，所以不给「搬回」按钮，只留接着搬。
-        let can_back = last == "done" && snap.kind != "known_folder" && !moved_back;
+        // 目录与默认目录都能回迁了：目录拆指针，默认目录是复制回来再改指向（known_back）。
+        let can_back = last == "done" && !moved_back;
+        let when = when_of(&id);
         out.push(TxnRow {
             id,
             name,
             stage: stage.to_string(),
             detail: format!(
-                "{kind} · {} / {} 个文件 · {}",
+                "{}{kind} · {} / {} 个文件 · {}",
+                if when.is_empty() { String::new() } else { format!("{when} · ") },
                 util::human(snap.bytes),
                 snap.files,
                 plain(&snap.target_root)
@@ -116,14 +139,17 @@ pub fn txns() -> Vec<TxnRow> {
 }
 
 /// 目标根的快捷按钮：最近用过的，再补上本机固定盘符。
-pub fn roots() -> Vec<String> {
+/// 第二项 true 表示「带路径」，界面上给宽一点；纯盘符画成小方块。
+pub fn roots() -> Vec<(String, bool)> {
     let cfg = target::load();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(String, bool)> = Vec::new();
     let mut push = |text: &str| {
         let t = text.trim().trim_end_matches('\\');
         let t = if t.is_empty() { text.trim().to_string() } else { t.to_string() };
-        if !t.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
-            out.push(t);
+        if !t.is_empty() && !out.iter().any(|(x, _)| x.eq_ignore_ascii_case(&t)) {
+            // 只有盘符（C: 或 C:\）的按钮画成小方块
+            let wide = t.len() > 2;
+            out.push((t, wide));
         }
     };
     push(&cfg.default_root);
@@ -145,17 +171,59 @@ pub fn set_default(root: &str) -> Result<(), String> {
     target::set_default(Path::new(root))
 }
 
-/// 六个默认目录 + 当前实际路径。取不到就标出来，不假装没事。
-pub fn known_rows() -> Vec<(String, String, String)> {
+/// 六个默认目录 + 当前实际路径 + 可回迁的事务 id（没有就是空串）。
+/// 取不到路径就标出来，不假装没事。
+pub fn known_rows() -> Vec<(String, String, String, String)> {
     known::FOLDERS
         .iter()
         .map(|f| {
             let current = known::current_path(f)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "（取不到当前路径）".into());
-            (f.id.to_string(), f.name.to_string(), current)
+            let back = known_back_id(f.id, &current).unwrap_or_default();
+            (f.id.to_string(), f.name.to_string(), current, back)
         })
         .collect()
+}
+
+/// 这个默认目录此刻有没有一条已完成、还没搬回的事务。
+/// 只认「当前指向 == 那条事务的目标」，用户自己手动改过就不给按钮。
+fn known_back_id(folder_id: &str, current: &str) -> Option<String> {
+    let mut ids = journal::list_ids();
+    ids.sort();
+    ids.reverse();
+    let here = current.trim_end_matches('\\').to_lowercase();
+    for id in ids.into_iter().take(80) {
+        let journal = Journal::for_id(&id);
+        let Some(snap) = journal.snapshot() else { continue };
+        if snap.kind != "known_folder" || journal.last_stage().as_deref() != Some("done") {
+            continue;
+        }
+        let records = journal.records();
+        let moved_back = records
+            .iter()
+            .rev()
+            .find(|r| r.stage == "done")
+            .map(|r| r.data.get("direction").and_then(|v| v.as_str()) == Some("back"))
+            .unwrap_or(false);
+        if moved_back {
+            continue;
+        }
+        let Some(fid) = records
+            .iter()
+            .find_map(|r| r.data.get("known_folder").and_then(|v| v.as_str()))
+        else {
+            continue;
+        };
+        if fid != folder_id {
+            continue;
+        }
+        if plain(&snap.dest).trim_end_matches('\\').to_lowercase() != here {
+            continue;
+        }
+        return Some(id);
+    }
+    None
 }
 
 /// 桌面是否被 OneDrive 接管：接上就提前说，不要等用户点下去才拒绝。
@@ -258,7 +326,7 @@ pub fn run_rollback(id: &str) -> Result<String, String> {
     Ok(format!("已退干净，源目录复原：{}", snap.source))
 }
 
-/// 单项回迁：这一条从目标搬回原位，指针拆掉。不是批量。
+/// 单项回迁：这一条从目标搬回原位。目录拆指针；默认目录走 known_back（复制回来再改指向）。
 pub fn run_back(id: &str) -> Result<String, String> {
     let journal = Journal::for_id(id);
     let Some(snap) = journal.snapshot() else {
@@ -266,6 +334,9 @@ pub fn run_back(id: &str) -> Result<String, String> {
     };
     if journal.last_stage().as_deref() != Some("done") {
         return Err("这条事务还没走到完成，搬不回去（先接着搬或退干净）".into());
+    }
+    if snap.kind == "known_folder" {
+        return super::known_back(id);
     }
     move_back(&journal, &snap)?;
     Ok(format!(

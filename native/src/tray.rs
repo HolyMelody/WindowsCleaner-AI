@@ -377,15 +377,37 @@ pub fn acquire_single_instance() -> bool {
     }
     unsafe {
         let name = wide("Local\\OmniSweep.SingleInstance.v1");
-        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // 广播一条「出来吧」，不依赖标题和 pid：旧版本实例活着也照样能叫出来
             PostMessageW(HWND_BROADCAST, relay_msg(), 0, 0);
             show_main();
             return false;
         }
+        SINGLE_HANDLE.store(h as isize, std::sync::atomic::Ordering::SeqCst);
+        true
     }
-    true
+}
+
+static SINGLE_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 提权重启前先把锁放开，否则新的（管理员）实例一进来就以为「已经有一个在跑」而退出。
+pub fn release_single_instance() {
+    let h = SINGLE_HANDLE.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if h != 0 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        unsafe {
+            CloseHandle(h as *mut std::ffi::c_void);
+        }
+    }
+}
+
+/// 占位：接口保留，供后续「单实例已释放」时判断。
+pub fn single_held() -> bool {
+    SINGLE_HANDLE.load(std::sync::atomic::Ordering::SeqCst) != 0
 }
 
 /// 起托盘线程：左键打开窗口，右键退出。

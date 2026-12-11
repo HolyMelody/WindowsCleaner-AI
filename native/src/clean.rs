@@ -832,7 +832,7 @@ fn elevate_purge_recycle() -> Result<u64, String> {
 }
 
 /// 当前进程是不是提权管理员。
-fn is_elevated() -> bool {
+pub fn is_elevated() -> bool {
     #[link(name = "shell32")]
     extern "system" {
         fn IsUserAnAdmin() -> i32;

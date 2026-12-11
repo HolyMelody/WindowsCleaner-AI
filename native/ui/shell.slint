@@ -6,7 +6,7 @@ import { DriveRow, CleanRow, AppRow, RecRow, Tri, Flow, LotusRow, ZPath, GzRow }
 import { HomePane } from "home.slint";
 import { DiskPane } from "disk.slint";
 import { ZiduPane } from "zidu.slint";
-import { MovePane, Move2Pane, Move2Txn, KnownFolderRow } from "move.slint";
+import { MovePane, Move2Pane, Move2Txn, KnownFolderRow, RootChip } from "move.slint";
 import { GuizangPane } from "guizang.slint";
 import { SettingsPane } from "settings.slint";
 import { AboutPane } from "about.slint";
@@ -228,7 +228,7 @@ export component Shell inherits Window {
 
     // 搬迁（事务化引擎 2）：目录级、单项、可回迁
     in-out property <[Move2Txn]> move2-txns: [];
-    in-out property <[string]> move2-roots: [];
+    in-out property <[RootChip]> move2-roots: [];
     in-out property <[KnownFolderRow]> move2-folders: [];
     in-out property <string> move2-default-root: "";
     in-out property <string> move2-picked-root: "";
@@ -249,7 +249,13 @@ export component Shell inherits Window {
     callback move2-rescan();
     callback move2-move-known(string);
 
+    // ── 权限（标题栏右上角那颗）──
+    in-out property <bool> admin: false;
+    in-out property <bool> admin-asking: false;
+    in-out property <string> admin-note: "";
+
     callback win-cmd(string);
+    callback request-admin();
     callback rail-toggle();
     callback goto(int);
     callback home-clean();
@@ -329,11 +335,45 @@ export component Shell inherits Window {
             TouchArea {
                 x: 0;
                 y: 0;
-                width: parent.width - 132px;
+                width: parent.width - 256px;
                 height: parent.height;
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.down) {
                         root.win-cmd("drag");
+                    }
+                }
+            }
+
+            // 权限胶囊：普通权限时是「提权」，点了弹 UAC 重启自己；已经是管理员就只报状态
+            Rectangle {
+                x: parent.width - 248px;
+                y: (parent.height - 26px) / 2;
+                width: 108px;
+                height: 26px;
+                border-radius: 13px;
+                background: root.admin ? #EEF3F0 : (adm-box.has-hover ? T.hair-2 : transparent);
+                border-width: 1px;
+                border-color: root.admin ? #CFE0D8 : T.hair;
+                animate background { duration: 120ms; }
+
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    font-size: 11px;
+                    letter-spacing: 0.2px;
+                    color: root.admin ? T.accent : (root.admin-note == "" ? T.ink-2 : T.zhu);
+                    text: root.admin ? "· 管理员" : (root.admin-asking ? "请求中…" : (root.admin-note == "" ? "普通权限 · 提权" : "未提权 · 再试"));
+                }
+                adm-box := TouchArea {
+                    clicked => {
+                        if (!root.admin && !root.admin-asking) {
+                            root.request-admin();
+                        }
                     }
                 }
             }
@@ -429,7 +469,34 @@ export component Shell inherits Window {
                 height: 1px;
                 background: T.hair;
             }
+
+            // 提权被拒的那句话：浮在标题栏下面一条，6 秒后自己收（Rust 侧清 admin-note）
+            Rectangle {
+                x: parent.width - 396px;
+                y: parent.height + 8px;
+                width: 380px;
+                height: 40px;
+                border-radius: 6px;
+                background: T.card;
+                border-width: 1px;
+                border-color: T.hair;
+                visible: root.admin-note != "";
+                z: 20;
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: root.admin-note;
+                    color: T.zhu;
+                    font-size: 11.5px;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
         }
+
+
 
         HorizontalLayout {
             vertical-stretch: 1;

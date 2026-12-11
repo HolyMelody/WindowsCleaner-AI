@@ -892,6 +892,117 @@ fn cmd_browser_cache(root: &str) {
     }
 }
 
+/// 去掉 `\\?\` 前缀：journal 里存的是长路径，落到 Win32 之前要还原。
+fn strip_long(text: &str) -> &str {
+    for prefix in [r"\\?\", r"\??\"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    text
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches('\\')
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// 默认目录回迁：把副本复制回原位 → 校验 → 指回原位 → 通知系统 → 删副本。
+///
+/// 与目录联接的回迁不同，这里不能只拆指针：Known Folder 的原位目录在正向搬运时已经被删，
+/// 所以必须先把文件复制回来、校验过，再改指向，最后才动副本。任何一步失败都保留现状，
+/// 最坏结果也只是「还指向目标盘」，不会丢文件。
+pub fn known_back(id: &str) -> Result<String, String> {
+    let journal = Journal::for_id(id);
+    let Some(snap) = journal.snapshot() else {
+        return Err(format!("找不到这条事务的快照：{id}"));
+    };
+    if snap.kind != "known_folder" {
+        return Err("这条不是默认目录事务，请用「搬回」的单项目录回迁".into());
+    }
+    if journal.last_stage().as_deref() != Some("done") {
+        return Err("这条还没走到完成，先接着搬或退干净".into());
+    }
+    let records = journal.records();
+    let moved_back = records
+        .iter()
+        .rev()
+        .find(|r| r.stage == "done")
+        .map(|r| r.data.get("direction").and_then(|v| v.as_str()) == Some("back"))
+        .unwrap_or(false);
+    if moved_back {
+        return Err("这条已经搬回去了，不用再来一次".into());
+    }
+    let folder_id = records
+        .iter()
+        .find_map(|r| r.data.get("known_folder").and_then(|v| v.as_str()).map(String::from))
+        .ok_or_else(|| "这条事务里没记默认目录名，不敢动".to_string())?;
+    let Some(folder) = known::find(&folder_id) else {
+        return Err(format!("不认识的默认目录：{folder_id}"));
+    };
+    let dest = PathBuf::from(strip_long(&snap.dest));
+    let origin = PathBuf::from(strip_long(&snap.source));
+    if !util::exists(&dest) {
+        return Err(format!("副本不在了：{}，无从回迁", dest.display()));
+    }
+    let Some(cur) = known::current_path(folder) else {
+        return Err(format!("取不到 {} 的当前路径", folder.name));
+    };
+    if !same_path(&cur, &dest) {
+        return Err(format!(
+            "{} 现在指向 {}，不是这次搬去的位置（可能被手动改过），先确认再动",
+            folder.name,
+            cur.display()
+        ));
+    }
+    if util::exists(&origin) {
+        return Err(format!("原位已经有目录：{}，不覆盖", origin.display()));
+    }
+
+    let mut stats = copy::CopyStats::default();
+    copy::copy_tree(&dest, &origin, &mut stats).map_err(|e| format!("复制回来失败：{e}（仍指向目标盘，未动）"))?;
+    let _ = journal.append(
+        "back_copy_done",
+        serde_json::json!({"files": stats.files, "bytes": stats.bytes, "acl": stats.acl_copied}),
+    );
+    copy::verify_tree(&dest, &origin).map_err(|e| {
+        let _ = remove_tree(&origin);
+        format!("校验不一致：{e}（副本删掉了，仍指向目标盘）")
+    })?;
+    let _ = journal.append("back_verify_done", serde_json::json!({"files": stats.files}));
+    if let Err(e) = known::point_to(folder, &origin) {
+        let _ = remove_tree(&origin);
+        return Err(format!("指回原位失败：{e}（副本删掉了，仍指向目标盘）"));
+    }
+    let _ = journal.append("back_pointed", serde_json::json!({"known_folder": folder.id, "origin": origin.display().to_string()}));
+    match remove_tree(&dest) {
+        Ok(()) => {
+            let _ = journal.append("back_removed", serde_json::json!({"removed": dest.display().to_string()}));
+            let _ = journal.append("done", serde_json::json!({"direction": "back"}));
+            Ok(format!(
+                "搬回完成：{} 已回到 {}（{} / {} 个文件），目标副本已删",
+                folder.name,
+                origin.display(),
+                util::human(stats.bytes),
+                stats.files
+            ))
+        }
+        Err(e) => {
+            let _ = journal.append("done", serde_json::json!({"direction": "back"}));
+            Ok(format!(
+                "已指回 {}，但目标副本没删干净：{e}（手动删 {} 即可）",
+                origin.display(),
+                dest.display()
+            ))
+        }
+    }
+}
+
 pub fn move2_cli(args: &[String]) -> bool {
     if !has(args, "--move2") {
         return false;
@@ -953,12 +1064,19 @@ pub fn move2_cli(args: &[String]) -> bool {
             (Some(id), Some(to)) => cmd_known(id, &to),
             _ => println!("用法：--move2 known <desktop|downloads|...> --to <目标根>"),
         },
+        Some("known-back") => match value_of(args, "--id").or_else(|| rest.first().cloned()) {
+            Some(id) => match known_back(&id) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => println!("{e}"),
+            },
+            None => println!("用法：--move2 known-back --id <事务id>"),
+        },
         Some("browser-cache") => match rest.first() {
             Some(root) => cmd_browser_cache(root),
             None => println!("用法：--move2 browser-cache <浏览器数据目录>"),
         },
-        Some(other) => println!("未知子命令：{other}。可用：scan check move resume rollback journal target-set targets known browser-cache"),
-        None => println!("用法：--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|browser-cache>"),
+        Some(other) => println!("未知子命令：{other}。可用：scan check move resume rollback journal target-set targets known known-back browser-cache"),
+        None => println!("用法：--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|known-back|browser-cache>"),
     }
     true
 }
