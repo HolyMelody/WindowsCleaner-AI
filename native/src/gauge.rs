@@ -234,6 +234,21 @@ pub fn flows(p: f32, dx: f32, dy: f32) -> Vec<Flow> {
         .collect()
 }
 
+/// 轻量版：只留三层最浓的水脉，清理期间每帧只改透明度，不再重算几何。
+pub fn flows_light(p: f32, dx: f32, dy: f32) -> Vec<Flow> {
+    let defs = [
+        (9.0f32, 0.22f32, 2.6f32, 1.2f32, 0.0f32),
+        (3.5, 0.30, 2.8, 1.8, 0.0),
+        (1.0, 0.18, 3.6, 3.1, 0.0),
+    ];
+    defs.iter()
+        .map(|(w, a, amp, ph0, side)| Flow {
+            cmds: strand(p, *w, *amp, *ph0, *side, dx, dy).into(),
+            alpha: *a,
+        })
+        .collect()
+}
+
 // ── 莲花 ──
 
 /// 一整朵莲花（8 瓣，不看瓣数）：used 比例决定几瓣被墨浸到。

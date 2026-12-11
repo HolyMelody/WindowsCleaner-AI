@@ -205,10 +205,78 @@ unsafe extern "system" fn tray_proc(hwnd: isize, msg: u32, w: usize, l: isize) -
     DefWindowProcW(hwnd, msg, w, l)
 }
 
+#[repr(C)]
+struct Pt {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct MinMaxInfo {
+    reserved: Pt,
+    max_size: Pt,
+    max_position: Pt,
+    min_track: Pt,
+    max_track: Pt,
+}
+
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_NCHITTEST: u32 = 0x0084;
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetWindowRect(hwnd: isize, rect: *mut WinRect) -> i32;
+}
+
 unsafe extern "system" fn main_proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
     if msg == WM_CLOSE && !EXITING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
         ShowWindow(hwnd, SW_HIDE);
         return 0;
+    }
+    // 无边框窗口默认被当成固定尺寸：Slint 建窗时把最小/最大跟踪尺寸钳成同一个值，
+    // 于是铺满按钮发多少命令都弹不回去。这里把上下限放开。
+    if msg == WM_GETMINMAXINFO {
+        let info = l as *mut MinMaxInfo;
+        if !info.is_null() {
+            (*info).min_track = Pt { x: 1280, y: 800 };
+            (*info).max_track = Pt { x: 8192, y: 8192 };
+        }
+        return 0;
+    }
+    // 贴边拖拽改尺寸：窗口没有系统边框，自己在四周 6px 内交出对应的非客户区命中码。
+    if msg == WM_NCHITTEST {
+        let mut pt = Point { x: 0, y: 0 };
+        let mut rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut rect) != 0 {
+            let edge = 6;
+            let left = pt.x - rect.left < edge;
+            let right = rect.right - pt.x < edge;
+            let top = pt.y - rect.top < edge;
+            let bottom = rect.bottom - pt.y < edge;
+            let code = match (left, right, top, bottom) {
+                (true, _, true, _) => Some(13),      // HTTOPLEFT
+                (_, true, true, _) => Some(14),      // HTTOPRIGHT
+                (true, _, _, true) => Some(16),      // HTBOTTOMLEFT
+                (_, true, _, true) => Some(17),      // HTBOTTOMRIGHT
+                (true, _, _, _) => Some(10),         // HTLEFT
+                (_, true, _, _) => Some(11),         // HTRIGHT
+                (_, _, true, _) => Some(12),         // HTTOP
+                (_, _, _, true) => Some(15),         // HTBOTTOM
+                _ => None,
+            };
+            if let Some(code) = code {
+                return code;
+            }
+        }
+        return 1; // HTCLIENT
     }
     let prev = OLD_PROC.load(Ordering::SeqCst);
     if prev != 0 {

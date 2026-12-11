@@ -214,7 +214,7 @@ impl CleanupPlan {
         total
     }
 
-    fn run_observed(
+    pub(crate) fn run_observed(
         &self,
         visit: &(impl Fn(&Path) + Sync),
         deleting: &(impl Fn(&Path) + Sync),

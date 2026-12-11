@@ -326,6 +326,14 @@ fn walk(
 
 /// 清理。逐条处理，部分失败不影响其余条目；`Err` 只用于整批无法执行的情况。
 pub fn clean(paths: &[CustomPath]) -> Result<CleanResult, String> {
+    clean_with(paths, None)
+}
+
+/// 同上，但每清完一条就往进度总线记一笔，界面据此画进度与当前项。
+pub fn clean_with(
+    paths: &[CustomPath],
+    progress: Option<std::sync::Arc<crate::progress::Progress>>,
+) -> Result<CleanResult, String> {
     if paths.is_empty() {
         return Err("没有配置任何路径".to_string());
     }
@@ -372,6 +380,9 @@ pub fn clean(paths: &[CustomPath]) -> Result<CleanResult, String> {
                         crate::manifest::record_sized(&root, bytes);
                         result.moved += 1;
                         result.bytes = result.bytes.saturating_add(bytes);
+                        if let Some(p) = &progress {
+                            p.finish_item(bytes, &cp.path);
+                        }
                     }
                     Err(error) => result
                         .failed
@@ -393,6 +404,9 @@ pub fn clean(paths: &[CustomPath]) -> Result<CleanResult, String> {
                             crate::manifest::record_sized(&path, size);
                             result.moved += 1;
                             result.bytes = result.bytes.saturating_add(size);
+                            if let Some(p) = &progress {
+                                p.tick(&path, size);
+                            }
                         }
                         Err(error) => result
                             .failed
@@ -423,6 +437,9 @@ pub fn clean(paths: &[CustomPath]) -> Result<CleanResult, String> {
                     crate::manifest::record_sized(&root, size);
                     result.moved += 1;
                     result.bytes = result.bytes.saturating_add(size);
+                    if let Some(p) = &progress {
+                        p.finish_item(size, &cp.path);
+                    }
                 }
                 Err(error) => result
                     .failed

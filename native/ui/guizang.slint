@@ -1,4 +1,5 @@
-// 归藏：把清掉的东西收回来。范围先按来源分，再按批次。
+// 清理记录（归藏）：进页面先不读账，留白、一句古语、一把剑。
+// 点了「翻开」才去核回收站；一次喂 200 行，翻到底再取。
 import { T } from "theme.slint";
 import { GzRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
@@ -28,6 +29,123 @@ component GzTab inherits Rectangle {
     TouchArea { clicked => { root.picked(); } }
 }
 
+// 一把剑：线描，不填色。剑身带一点弧、剑格两翼收尖、柄上缠绳、下垂一绺剑穗。
+component Sword inherits Rectangle {
+    in property <color> ink: T.ink;
+    in property <length> h: 260px;
+
+    width: h * 0.5;
+    height: h;
+
+    // 剑身
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 30 6 C 31.6 20 34.4 28 35.2 46 L 35.8 114 L 24.2 114 L 24.8 46 C 25.6 28 28.4 20 30 6 Z";
+        fill: #FBF9F5;
+        stroke: root.ink;
+        stroke-width: 1.05px;
+    }
+    // 血槽
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 30 34 L 30 106";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 0.45px;
+    }
+    // 剑格：两翼收成尖，中间略抬
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 10 121 C 16 117.5 24 116.5 30 117 C 36 116.5 44 117.5 50 121 C 44 124.5 36 125.5 30 125 C 24 125.5 16 124.5 10 121 Z";
+        fill: #FBF9F5;
+        stroke: root.ink;
+        stroke-width: 0.95px;
+    }
+    // 剑柄
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 25.6 125 C 25.4 137 25.2 150 25 160 L 35 160 C 34.8 150 34.6 137 34.4 125 Z";
+        fill: #FBF9F5;
+        stroke: root.ink;
+        stroke-width: 0.85px;
+    }
+    // 缠绳：横向两道、斜向三道
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 25.4 133 L 34.8 136 M 25.2 143 L 34.9 146 M 25.1 153 L 35 156";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 0.6px;
+    }
+    // 剑首
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 25 160 C 22 160 21.6 168.5 25 168.5 L 35 168.5 C 38.4 168.5 38 160 35 160 Z";
+        fill: #FBF9F5;
+        stroke: root.ink;
+        stroke-width: 0.85px;
+    }
+    // 剑穗：一结三绺，粗细有别
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 27.6 168.5 C 27 173.6 33 173.6 32.4 168.5 Z";
+        fill: #FBF9F5;
+        stroke: root.ink;
+        stroke-width: 0.7px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 27.8 173.4 C 22.4 181 20.6 189 23.6 197.6";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 0.8px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 30 174 C 29.9 182 30.7 190 31.6 198.4";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 0.7px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 60;
+        viewbox-height: 200;
+        commands: "M 32.2 173.4 C 36.6 181.4 37.2 188.6 34.6 195.6";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 0.55px;
+    }
+}
+
 export component GuizangPane inherits Rectangle {
     background: T.paper;
 
@@ -36,9 +154,14 @@ export component GuizangPane inherits Rectangle {
     in property <string> total: "—";
     in property <string> hint: "";
     in property <bool> busy: false;
+    in property <bool> open: false;
+    in property <bool> can-more: false;
+    in property <string> more-hint: "";
 
     callback tab-pick(int);
     callback restore();
+    callback load();
+    callback more();
 
     VerticalLayout {
         width: parent.width;
@@ -53,11 +176,11 @@ export component GuizangPane inherits Rectangle {
             height: 38px;
             spacing: 12px;
             Text {
-                text: "归藏";
+                text: "清理记录";
                 color: T.ink;
-                font-size: 28px;
+                font-size: 26px;
                 font-family: "OmniSerif";
-                letter-spacing: 6px;
+                letter-spacing: 4px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
@@ -70,146 +193,257 @@ export component GuizangPane inherits Rectangle {
             }
         }
 
-        Text {
-            text: "戏生新儿怡雏蝶，春意萌芽又相逢　·　菩提落叶化泥尘";
-            color: T.ink-4;
-            font-size: 10px;
-            font-family: "OmniSerif";
-            letter-spacing: 1px;
-            height: 18px;
-        }
+        Rectangle { height: 22px; }
 
-        Rectangle { height: 16px; }
-
-        // ── 范围 ──
-        HorizontalLayout {
-            height: 26px;
-            spacing: 8px;
-            GzTab { label: "全部"; active: root.tab == 0; picked => { root.tab-pick(0); } }
-            GzTab { label: "涤除"; active: root.tab == 1; picked => { root.tab-pick(1); } }
-            GzTab { label: "自度"; active: root.tab == 2; picked => { root.tab-pick(2); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-
-        Rectangle { height: 12px; }
-        Rectangle { height: 1px; background: T.hair; }
-
-        // ── 明细 ──
-        Rectangle {
+        // ── 没翻开：留白、古语、剑 ──
+        if !root.open : VerticalLayout {
             vertical-stretch: 1;
-            clip: true;
+            width: parent.width;
+            spacing: 0px;
 
-            if root.rows.length == 0 : Text {
+            Rectangle { vertical-stretch: 1; }
+
+            Text {
                 width: parent.width;
-                height: parent.height;
+                height: 30px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                text: "这个范围里没有可复生的记录。";
-                color: T.ink-4;
-                font-size: 11px;
+                text: "我有故人抱剑去　斩尽春风未肯归";
+                color: T.ink-2;
+                font-family: "OmniSerif";
+                font-size: 17px;
+                letter-spacing: 3px;
             }
-
-            lflick := Flickable {
+            Rectangle { height: 14px; }
+            HorizontalLayout {
                 width: parent.width;
-                height: parent.height;
-                interactive: true;
-                viewport-width: self.width;
-                viewport-height: max(34px * root.rows.length, self.height);
+                alignment: center;
 
-                VerticalLayout {
-                    width: lflick.viewport-width;
-                    height: max(34px * root.rows.length, lflick.height);
+                // 剑 + 身后一枚淡月
+                Rectangle {
+                    width: 240px;
+                    height: min(300px, root.height * 0.40);
+                    background: transparent;
 
-                    for r in root.rows : Rectangle {
-                        height: 34px;
-                        background: transparent;
-
-                        Rectangle {
-                            y: parent.height - 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: T.hair;
-                        }
-                        HorizontalLayout {
-                            padding-left: 2px;
-                            padding-right: 8px;
-                            spacing: 10px;
-
-                            Rectangle {
-                                width: 5px;
-                                height: 5px;
-                                border-radius: 2.5px;
-                                background: r.live ? T.accent-2 : T.worn;
-                                y: (parent.height - 5px) / 2;
-                            }
-                            Text {
-                                text: r.path;
-                                color: r.live ? T.ink-2 : T.ink-4;
-                                font-size: 11.5px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            Text {
-                                text: r.source;
-                                color: T.ink-4;
-                                font-size: 10px;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: r.live ? r.size : "已失效";
-                                color: r.live ? T.ink : T.zhu;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-                        }
+                    Rectangle {
+                        x: (parent.width - 196px) / 2;
+                        y: (parent.height - 196px) / 2;
+                        width: 196px;
+                        height: 196px;
+                        border-radius: 98px;
+                        background: #F2EFE8;
+                    }
+                    Sword {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        h: parent.height * 0.94;
+                        ink: #2B2823;
                     }
                 }
             }
-
-            Rectangle {
-                y: parent.height - 22px;
+            Rectangle { height: 22px; }
+            HorizontalLayout {
                 width: parent.width;
-                height: 22px;
-                background: @linear-gradient(180deg, #00000000 0%, T.paper 100%);
+                alignment: center;
+                Rectangle {
+                    width: 136px;
+                    height: 38px;
+                    border-radius: 4px;
+                    background: root.busy ? T.ink-3 : (gate.has-hover ? #2C2C33 : T.ink);
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.busy ? "核对中" : "翻开旧账";
+                        color: T.paper;
+                        font-size: 12px;
+                        letter-spacing: 2px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    gate := TouchArea { clicked => { if (!root.busy) { root.load(); } } }
+                }
             }
+            Rectangle { height: 14px; }
+            Text {
+                width: parent.width;
+                height: 16px;
+                horizontal-alignment: center;
+                text: "只读本地清单，不点就不动";
+                color: T.ink-4;
+                font-size: 10px;
+            }
+
+            Rectangle { vertical-stretch: 1; }
         }
 
-        // ── 底条 ──
-        Rectangle { height: 12px; }
-        Rectangle { height: 1px; background: T.hair; }
-        Rectangle { height: 12px; }
+        // ── 翻开之后：范围 + 明细 ──
+        if root.open : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
 
-        HorizontalLayout {
-            height: 40px;
-            spacing: 14px;
-
-            Text {
-                text: root.total;
-                color: T.ink;
-                font-size: 15px;
-                font-family: "OmniSerif";
-                vertical-alignment: center;
+            HorizontalLayout {
+                height: 26px;
+                spacing: 8px;
+                GzTab { label: "全部"; active: root.tab == 0; picked => { root.tab-pick(0); } }
+                GzTab { label: "涤除"; active: root.tab == 1; picked => { root.tab-pick(1); } }
+                GzTab { label: "自度"; active: root.tab == 2; picked => { root.tab-pick(2); } }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.more-hint;
+                    color: T.ink-4;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
             }
 
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { height: 12px; }
+            Rectangle { height: 1px; background: T.hair; }
 
             Rectangle {
-                width: 132px;
-                height: 36px;
-                border-radius: 3px;
-                background: root.busy ? T.ink-3 : T.ink;
-                Text {
+                vertical-stretch: 1;
+                clip: true;
+
+                if root.rows.length == 0 : Text {
                     width: parent.width;
                     height: parent.height;
                     horizontal-alignment: center;
                     vertical-alignment: center;
-                    text: root.busy ? "复生中" : "尽复此范围";
-                    color: T.paper;
+                    text: root.busy ? "正在核对回收站…" : "这个范围里没有可复生的记录。";
+                    color: T.ink-4;
                     font-size: 11px;
-                    letter-spacing: 2px;
                 }
-                TouchArea { clicked => { if (!root.busy && root.rows.length > 0) { root.restore(); } } }
+
+                lflick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    interactive: true;
+                    viewport-width: self.width;
+                    viewport-height: max(34px * root.rows.length, self.height);
+
+                    VerticalLayout {
+                        width: lflick.viewport-width;
+                        height: max(34px * root.rows.length, lflick.height);
+
+                        for r in root.rows : Rectangle {
+                            height: 34px;
+                            background: transparent;
+
+                            Rectangle {
+                                y: parent.height - 1px;
+                                width: parent.width;
+                                height: 1px;
+                                background: T.hair;
+                            }
+                            HorizontalLayout {
+                                padding-left: 2px;
+                                padding-right: 8px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    width: 5px;
+                                    height: 5px;
+                                    border-radius: 2.5px;
+                                    background: r.live ? T.accent-2 : T.worn;
+                                    y: (parent.height - 5px) / 2;
+                                }
+                                Text {
+                                    text: r.path;
+                                    color: r.live ? T.ink-2 : T.ink-4;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: r.source;
+                                    color: T.ink-4;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: r.live ? r.size : "已失效";
+                                    color: r.live ? T.ink : T.zhu;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 22px;
+                    width: parent.width;
+                    height: 22px;
+                    background: @linear-gradient(180deg, #00000000 0%, T.paper 100%);
+                }
+
+                // 翻到底：再取 200
+                if root.can-more : Rectangle {
+                    x: (parent.width - 108px) / 2;
+                    y: parent.height - 30px;
+                    width: 108px;
+                    height: 26px;
+                    border-radius: 13px;
+                    border-width: 1px;
+                    border-color: T.hair;
+                    background: T.paper;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: "再取 200 条";
+                        color: T.ink-2;
+                        font-size: 10px;
+                        letter-spacing: 1px;
+                    }
+                    TouchArea { clicked => { root.more(); } }
+                }
+            }
+
+            Rectangle { height: 12px; }
+            Rectangle { height: 1px; background: T.hair; }
+            Rectangle { height: 12px; }
+
+            HorizontalLayout {
+                height: 40px;
+                spacing: 14px;
+
+                Text {
+                    text: root.total;
+                    color: T.ink;
+                    font-size: 15px;
+                    font-family: "OmniSerif";
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    width: 132px;
+                    height: 36px;
+                    border-radius: 3px;
+                    background: root.busy || root.rows.length == 0 ? T.ink-3 : T.ink;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        text: root.busy ? "复生中" : "尽复此范围";
+                        color: T.paper;
+                        font-size: 11px;
+                        letter-spacing: 2px;
+                    }
+                    TouchArea {
+                        clicked => {
+                            if (!root.busy && root.rows.length > 0) {
+                                root.restore();
+                            }
+                        }
+                    }
+                }
             }
         }
     }

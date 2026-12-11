@@ -346,6 +346,15 @@ pub(crate) fn append_rules_for(plan: &mut CleanupPlan, option: CleanOption) {
 }
 
 pub(crate) fn run_clean_options(options: &[CleanOption]) -> CleanResult {
+    run_clean_options_with(options, None)
+}
+
+/// 同上，但把「删到哪一件了」写进进度总线。worker 线程只动原子量，
+/// 不回主线程——几万个文件逐条刷界面会把窗口刷成「未响应」。
+pub(crate) fn run_clean_options_with(
+    options: &[CleanOption],
+    progress: Option<std::sync::Arc<crate::progress::Progress>>,
+) -> CleanResult {
     let _run = CLEAN_RUN.lock().unwrap_or_else(|error| error.into_inner());
     let before = measure_c_free().ok();
     let mut result = CleanResult::new();
@@ -364,7 +373,16 @@ pub(crate) fn run_clean_options(options: &[CleanOption]) -> CleanResult {
             add_option_rules(&mut plan, *option, &mut result);
         }
     }
-    result.merge(plan.run());
+    result.merge(match &progress {
+        Some(p) => {
+            let p = p.clone();
+            plan.run_observed(&|_| {}, &move |path| {
+                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                p.tick(path, size);
+            })
+        }
+        None => plan.run(),
+    });
     crate::winapp2::clean_registry_keys(&registry_keys);
     for option in seen {
         match option {
@@ -452,4 +470,22 @@ pub fn quick_options() -> &'static [CleanOption] {
 /// 执行清理。危险项必须由调用方确认，否则在界面层就该被拦住。
 pub fn run(options: &[CleanOption]) -> CleanResult {
     run_clean_options(options)
+}
+
+/// 带进度总线的清理：界面每 100 ms 读一次快照，不逐件回主线程。
+pub fn run_with(
+    options: &[CleanOption],
+    progress: std::sync::Arc<crate::progress::Progress>,
+) -> CleanResult {
+    run_clean_options_with(options, Some(progress))
+}
+
+/// 这一组选项大概能清多少：给首页那行「可清」小字用，带预算，量不完就少报。
+pub fn measure_options(options: &[CleanOption], budget: std::time::Duration) -> u64 {
+    let mut plan = CleanupPlan::default();
+    let mut sink = CleanResult::new();
+    for option in options {
+        add_option_rules(&mut plan, *option, &mut sink);
+    }
+    plan.measure_within(budget)
 }

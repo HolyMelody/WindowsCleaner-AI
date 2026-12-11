@@ -16,6 +16,7 @@ mod logger;
 mod manifest;
 mod move_engine;
 mod paths;
+mod progress;
 mod recycle;
 mod system_leftover;
 mod tencent;
@@ -110,7 +111,81 @@ fn human(bytes: u64) -> String {
     }
 }
 
-/// 把一帧太极量规推给界面。mode 决定读法，frac 是已用比例，spin 是卦环转角。
+/// 黄庭这一轮量到的体积，按选项下标存。首页那行「可清」小字直接复用，
+/// 免得为了一行数字再把整个 C 盘扫一遍。
+static SCAN_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, u64>>> =
+    std::sync::OnceLock::new();
+
+fn scan_cache() -> &'static std::sync::Mutex<std::collections::HashMap<i32, u64>> {
+    SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 拂拭到底会清哪些：快捷项里推荐清、且不是只读的那些。
+fn sweep_options() -> Vec<CleanOption> {
+    clean::quick_options()
+        .iter()
+        .copied()
+        .filter(|o| !read_only(*o) && default_checked(*o))
+        .collect()
+}
+
+/// 首页拂拭右边那行小字：可清多少。没扫过就给「—」，绝不假装知道。
+fn sweep_cleanable() -> Option<u64> {
+    let all = all_options();
+    let cache = scan_cache().lock().ok()?;
+    let mut total = 0u64;
+    let mut seen = false;
+    for opt in sweep_options() {
+        if let Some(i) = all.iter().position(|o| *o == opt) {
+            if let Some(b) = cache.get(&(i as i32)) {
+                seen = true;
+                total = total.saturating_add(*b);
+            }
+        }
+    }
+    if seen {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn refresh_cleanable(ui: &Shell) {
+    ui.set_home_cleanable(
+        match sweep_cleanable() {
+            Some(b) if b > 0 => format!("≈ {}", human(b)),
+            Some(_) => "≈ 0".to_string(),
+            None => "—".to_string(),
+        }
+        .into(),
+    );
+}
+
+/// 进度泵：每 100 ms 读一次原子快照推给界面。清理线程从不直接碰模型，
+/// 几万个文件也只是几万次原子加，主线程始终有空处理点击。
+fn start_pump(
+    weak: slint::Weak<Shell>,
+    progress: Arc<progress::Progress>,
+    done: Arc<AtomicBool>,
+    apply: impl Fn(&Shell, &progress::Snapshot, u32) + 'static,
+) -> Rc<slint::Timer> {
+    let timer = Rc::new(slint::Timer::default());
+    let t0 = Instant::now();
+    let timer_in = timer.clone();
+    let apply = Rc::new(apply);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+        let finished = done.load(Ordering::SeqCst);
+        let snap = progress.snapshot();
+        let eta = snap.eta_secs(t0.elapsed().as_secs_f32()).unwrap_or(0);
+        if let Some(ui) = weak.upgrade() {
+            apply(&ui, &snap, eta);
+        }
+        if finished {
+            timer_in.stop();
+        }
+    });
+    timer
+}
 fn apply_gauge(ui: &Shell, frac: f32, spin: f32) {
     let f = gauge::frame(ui.get_home_mode(), frac, spin);
     ui.set_home_black(f.black.into());
@@ -165,6 +240,7 @@ fn fill_home(ui: &Shell) {
         });
     }
     ui.set_home_lotuses(ModelRc::new(VecModel::from(lotuses)));
+    refresh_cleanable(ui);
 }
 
 /// C 盘专清这一页拿到的全部条目，下标即界面的 key。
@@ -230,7 +306,23 @@ fn fill_disk_usage(ui: &Shell) {
     }
 }
 
-// ── 自度页 ───────────────────────────────────────────
+// ── 自定义清理页（自度）──────────────────────────────
+// 上：我的路径（目录/文件/通配，逐条勾选）；中：AI 专清（按工具一家一行）；
+// 下：规则库（卡片式，带说明）。三块合起来才是"自定义清理"的完整口径。
+
+static ZIDU_RULES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, bool>>> =
+    std::sync::OnceLock::new();
+static ZIDU_RULE_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, u64>>> =
+    std::sync::OnceLock::new();
+static ZIDU_PATH_CHECKS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
+    std::sync::OnceLock::new();
+static ZIDU_TOOLS: std::sync::OnceLock<std::sync::Mutex<Vec<ai_tools::Tool>>> =
+    std::sync::OnceLock::new();
+static ZIDU_AI_CHECK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, bool>>> =
+    std::sync::OnceLock::new();
+static ZIDU_AI_STARTED: AtomicBool = AtomicBool::new(false);
+static ZIDU_MEASURED: AtomicBool = AtomicBool::new(false);
+
 static ZIDU_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
     std::sync::OnceLock::new();
 
@@ -238,75 +330,292 @@ fn zidu_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<String, u
     ZIDU_SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+fn zidu_rules_state() -> &'static std::sync::Mutex<std::collections::HashMap<i32, bool>> {
+    ZIDU_RULES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn zidu_rule_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<i32, u64>> {
+    ZIDU_RULE_SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn zidu_path_checks() -> &'static std::sync::Mutex<std::collections::HashMap<String, bool>> {
+    ZIDU_PATH_CHECKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn zidu_tools_state() -> &'static std::sync::Mutex<Vec<ai_tools::Tool>> {
+    ZIDU_TOOLS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn zidu_ai_check() -> &'static std::sync::Mutex<std::collections::HashMap<usize, bool>> {
+    ZIDU_AI_CHECK.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 规则库的说明：写在卡片上，别让人对着一个名字猜它会动哪里。
+fn rule_desc(o: CleanOption) -> &'static str {
+    match o {
+        CleanOption::Prefetch => "开机预读缓存。删了下次开机会慢一点，之后自己长回来",
+        CleanOption::UserTemp => "%TEMP% 下的临时文件，安装包解压残留、程序中间产物",
+        CleanOption::WindowsTemp => "系统临时目录。被占用的文件会自动跳过",
+        CleanOption::SystemLogs => "系统日志。排障用的，平时只增不减",
+        CleanOption::SoftwareDistribution => "Windows 更新下载的安装包，更新时自动跳过",
+        CleanOption::BrowserCache => "Edge / Chrome / Firefox 的网页缓存，不含书签与密码",
+        CleanOption::TempFilesC => "C 盘各处的 *.tmp 与 *.cache，按扩展名匹配",
+        CleanOption::LogFilesC => "C 盘各处的 *.log，按扩展名匹配",
+        CleanOption::MspFiles => "安装补丁留下的 *.msp，装完就没用了",
+        CleanOption::DeliveryOptimization => "传递优化的分发缓存，删了会自动重建",
+        CleanOption::Thumbnails => "缩略图缓存。删了资源管理器会重新生成",
+        CleanOption::Defender => "Defender 扫描历史记录，不影响防护本身",
+        CleanOption::InetCache => "IE / 系统组件的网络缓存",
+        CleanOption::WerReports => "错误报告转储，崩过才有",
+        CleanOption::ShaderCache => "DirectX / NVIDIA / AMD 的着色器缓存，游戏会重建",
+        CleanOption::NvidiaDebugLogs => "NVIDIA 的 debug.log，纯日志，没有配置",
+        CleanOption::WpsBackups => "WPS 的自动备份副本，本体文档不动",
+        CleanOption::AiTools => "AI 客户端的缓存、日志、更新包，不碰会话与登录态",
+        CleanOption::DevCaches => "npm / pip / cargo 等开发工具的缓存，重装依赖会变慢一次",
+        CleanOption::Winapp2 => "Winapp2.ini 里定义的应用规则，按文件里的条目走",
+        CleanOption::AppsCache => "常见桌面应用的缓存目录，不碰用户数据",
+        CleanOption::StoreCache => "微软商店应用的缓存",
+        CleanOption::AiModels => "本地模型权重。删了要重新下载，默认不勾",
+        CleanOption::SystemLeftovers => "系统升级留下的残留目录，需要单独确认",
+        CleanOption::TencentCache => "微信 / QQ 的图片与文件缓存，含聊天记录里的图",
+        CleanOption::RecycleBin => "回收站。这一项是永久删除，不进撤销清单",
+        CleanOption::RestorePoints => "系统还原点，得在系统保护里管，本程序不动",
+        CleanOption::Hibernation => "休眠文件，得用 powercfg 关，本程序不动",
+    }
+}
+
 fn fill_zidu(ui: &Shell) {
     let list = custom_paths::load();
     let sizes = zidu_sizes().lock().map(|g| g.clone()).unwrap_or_default();
+    let checks = zidu_path_checks().lock().map(|g| g.clone()).unwrap_or_default();
     let mut rows: Vec<ZPath> = Vec::with_capacity(list.len());
-    let mut total = 0u64;
+    let mut path_total = 0u64;
     for cp in &list {
         let b = sizes.get(&cp.id).copied().unwrap_or(0);
-        total += b;
+        if *checks.get(&cp.id).unwrap_or(&true) {
+            path_total = path_total.saturating_add(b);
+        }
         rows.push(ZPath {
             id: cp.id.clone().into(),
             path: cp.path.clone().into(),
             size: if b > 0 { human(b) } else { "—".to_string() }.into(),
             note: cp.note.clone().into(),
             is_file: cp.kind == "file",
+            checked: *checks.get(&cp.id).unwrap_or(&true),
         });
     }
     ui.set_zidu_count(rows.len() as i32);
     ui.set_zidu_paths(ModelRc::new(VecModel::from(rows)));
-    ui.set_zidu_total(
-        if total > 0 {
-            format!("可清 {}", human(total))
-        } else if list.is_empty() {
-            "还没有路径".to_string()
-        } else {
-            "点「重扫」量体积".to_string()
-        }
-        .into(),
-    );
-    // 规则库是只读清单：列清楚这程序到底会动哪些地方
+
+    // ── AI 专清 ──
+    // 进页面只列「装了哪几个」，不量体积；点「量体积」才动硬盘。
+    let measured = ZIDU_MEASURED.load(Ordering::SeqCst);
+    let tools = if measured {
+        zidu_tools_state().lock().map(|g| g.clone()).unwrap_or_default()
+    } else {
+        std::panic::catch_unwind(ai_tools::list).unwrap_or_default()
+    };
+    let ai_checks = zidu_ai_check().lock().map(|g| g.clone()).unwrap_or_default();
+    let mut ai_total = 0u64;
+    let ai_rows: Vec<CleanRow> = tools
+        .iter()
+        .map(|t| {
+            let on = *ai_checks.get(&t.id).unwrap_or(&true);
+            if on {
+                ai_total = ai_total.saturating_add(t.bytes);
+            }
+            CleanRow {
+                title: t.name.into(),
+                size: if t.bytes > 0 {
+                    human(t.bytes).into()
+                } else {
+                    "—".into()
+                },
+                note: t.note.into(),
+                checked: on,
+                danger: false,
+                key: t.id as i32,
+                bytes: t.bytes as f32,
+            }
+        })
+        .collect();
+    ui.set_zidu_ai_rows(ModelRc::new(VecModel::from(ai_rows)));
+
+    // ── 规则库 ──
+    let rule_checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
+    let rule_sizes = zidu_rule_sizes().lock().map(|g| g.clone()).unwrap_or_default();
+    let mut rule_total = 0u64;
     let rules: Vec<CleanRow> = all_options()
         .iter()
         .enumerate()
-        .map(|(i, o)| CleanRow {
-            title: o.label().into(),
-            size: "".into(),
-            note: note_of(*o).into(),
-            checked: default_checked(*o),
-            danger: read_only(*o),
-            key: i as i32,
-            bytes: 0.0,
+        .map(|(i, o)| {
+            let on = *rule_checks.get(&(i as i32)).unwrap_or(&default_checked(*o));
+            let b = rule_sizes.get(&(i as i32)).copied().unwrap_or(0);
+            if on {
+                rule_total = rule_total.saturating_add(b);
+            }
+            CleanRow {
+                title: o.label().into(),
+                size: if b > 0 { human(b).into() } else { "—".into() },
+                note: rule_desc(*o).into(),
+                checked: on,
+                danger: read_only(*o),
+                key: i as i32,
+                bytes: b as f32,
+            }
         })
         .collect();
     ui.set_zidu_rules(ModelRc::new(VecModel::from(rules)));
+
+    let total = path_total.saturating_add(ai_total).saturating_add(rule_total);
+    ui.set_zidu_total(
+        if total > 0 {
+            format!("可清 {}", human(total))
+        } else if paths_hint_empty(ui) {
+            "还没有可清的项".to_string()
+        } else {
+            "点「量体积」出数字".to_string()
+        }
+        .into(),
+    );
+}
+
+fn paths_hint_empty(ui: &Shell) -> bool {
+    ui.get_zidu_paths().row_count() == 0 && ui.get_zidu_ai_rows().row_count() == 0
+}
+
+/// 加一条路径：目录、文件、通配都走这里，只是 kind / patterns 不同。
+fn add_custom_path(ui: &Shell, cp: custom_paths::CustomPath) {
+    if let Err(e) = custom_paths::validate_path(&cp) {
+        ui.set_zidu_hint(format!("不能加：{e}").into());
+        return;
+    }
+    let mut list = custom_paths::load();
+    if list.iter().any(|p| p.path.eq_ignore_ascii_case(&cp.path)) {
+        ui.set_zidu_hint("这条路径已经在列表里了".into());
+        return;
+    }
+    let label = cp.path.clone();
+    list.push(cp);
+    match custom_paths::save(&list) {
+        Ok(()) => {
+            ui.set_zidu_hint(format!("已加入 {label}").into());
+            fill_zidu(ui);
+        }
+        Err(e) => ui.set_zidu_hint(format!("写入失败：{e}").into()),
+    }
 }
 
 fn wire_zidu(ui: &Shell) {
     fill_zidu(ui);
 
-    // 添加一条路径
+    // ＋ 目录
     {
         let weak = ui.as_weak();
-        ui.on_zidu_add(move || {
+        ui.on_zidu_add_dir(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(folder) = pick_folder("选一个要清理的目录") else {
+            let Some(dir) = pick_folder("选一个要清理的目录", false) else {
                 return;
             };
-            let mut list = custom_paths::load();
-            if list.iter().any(|p| p.path.eq_ignore_ascii_case(&folder)) {
-                ui.set_zidu_hint("这条路径已经在列表里了".into());
+            add_custom_path(&ui, custom_paths::CustomPath::new(dir, "dir"));
+        });
+    }
+
+    // ＋ 文件
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_add_file(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(file) = pick_folder("选一个要清理的文件", true) else {
+                return;
+            };
+            let p = std::path::Path::new(&file);
+            if p.is_dir() {
+                ui.set_zidu_hint("刚才选的是目录，用「＋ 目录」加".into());
                 return;
             }
-            list.push(custom_paths::CustomPath::new(folder.clone(), "dir"));
-            match custom_paths::save(&list) {
-                Ok(()) => {
-                    ui.set_zidu_hint(format!("已加入 {folder}").into());
-                    fill_zidu(&ui);
-                }
-                Err(e) => ui.set_zidu_hint(format!("写入失败：{e}").into()),
+            add_custom_path(&ui, custom_paths::CustomPath::new(file, "file"));
+        });
+    }
+
+    // ＋ 通配：输入一条带 * 或 ? 的完整路径
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_add_pattern(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let raw = text.trim().to_string();
+            if raw.is_empty() {
+                return;
             }
+            let path = std::path::Path::new(&raw);
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                _ => {
+                    ui.set_zidu_hint("通配要写成完整路径，例如 D:\\logs\\*.log".into());
+                    return;
+                }
+            };
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !name.contains('*') && !name.contains('?') {
+                ui.set_zidu_hint("最后一段要带 * 或 ?，例如 *.log".into());
+                return;
+            }
+            let mut cp = custom_paths::CustomPath::new(parent.to_string_lossy().to_string(), "dir");
+            cp.patterns = vec![name];
+            cp.note = "只删命中的文件".to_string();
+            add_custom_path(&ui, cp);
+            ui.set_zidu_pattern_on(false);
+        });
+    }
+
+    // 勾选 / 取消
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_toggle_path(move |idx| {
+            let Some(ui) = weak.upgrade() else { return };
+            let rows: Vec<ZPath> = ui.get_zidu_paths().iter().collect();
+            let Some(row) = rows.get(idx as usize) else { return };
+            let id = row.id.to_string();
+            if let Ok(mut guard) = zidu_path_checks().lock() {
+                let now = !*guard.get(&id).unwrap_or(&true);
+                guard.insert(id, now);
+            }
+            fill_zidu(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_toggle_ai(move |idx| {
+            let Some(ui) = weak.upgrade() else { return };
+            let key = idx as usize;
+            if let Ok(mut guard) = zidu_ai_check().lock() {
+                let now = !*guard.get(&key).unwrap_or(&true);
+                guard.insert(key, now);
+            }
+            fill_zidu(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_toggle_rule(move |idx| {
+            let Some(ui) = weak.upgrade() else { return };
+            let all = all_options();
+            let key = idx as i32;
+            if all.get(key as usize).is_some_and(|o| read_only(*o)) {
+                return;
+            }
+            if let Ok(mut guard) = zidu_rules_state().lock() {
+                let fallback = all
+                    .get(key as usize)
+                    .map(|o| default_checked(*o))
+                    .unwrap_or(false);
+                let now = !*guard.get(&key).unwrap_or(&fallback);
+                guard.insert(key, now);
+            }
+            fill_zidu(&ui);
         });
     }
 
@@ -324,6 +633,9 @@ fn wire_zidu(ui: &Shell) {
             if let Ok(mut g) = zidu_sizes().lock() {
                 g.remove(&gone.id);
             }
+            if let Ok(mut g) = zidu_path_checks().lock() {
+                g.remove(&gone.id);
+            }
             match custom_paths::save(&list) {
                 Ok(()) => {
                     ui.set_zidu_hint(format!("已移除 {}", gone.path).into());
@@ -334,7 +646,7 @@ fn wire_zidu(ui: &Shell) {
         });
     }
 
-    // 重扫：量体积
+    // 量体积：路径 + AI 工具 + 勾选的规则，逐个填，不一次性憋到最后
     {
         let weak = ui.as_weak();
         ui.on_zidu_scan(move || {
@@ -343,38 +655,50 @@ fn wire_zidu(ui: &Shell) {
                 return;
             }
             let list = custom_paths::load();
-            if list.is_empty() {
-                ui.set_zidu_hint("先加一条路径".into());
-                return;
-            }
             ui.set_zidu_busy(true);
             ui.set_zidu_progress(0.0);
             ui.set_zidu_hint("正在量体积…".into());
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
-                let report =
-                    std::panic::catch_unwind(|| custom_paths::scan(&list, Duration::from_secs(60)))
-                        .unwrap_or_default();
-                if let Ok(mut g) = zidu_sizes().lock() {
-                    for item in &report.items {
-                        if let Some(cp) =
-                            list.iter().find(|p| p.path.eq_ignore_ascii_case(&item.path))
-                        {
-                            g.insert(cp.id.clone(), item.bytes);
+                if !list.is_empty() {
+                    let report = std::panic::catch_unwind(|| {
+                        custom_paths::scan(&list, Duration::from_secs(45))
+                    })
+                    .unwrap_or_default();
+                    if let Ok(mut g) = zidu_sizes().lock() {
+                        for item in &report.items {
+                            if let Some(cp) = list
+                                .iter()
+                                .find(|p| p.path.eq_ignore_ascii_case(&item.path))
+                            {
+                                g.insert(cp.id.clone(), item.bytes);
+                            }
                         }
                     }
                 }
-                let total = report.total_bytes;
-                let skipped = report.skipped.len();
+                // 规则库也量一遍，卡片上才有数字
+                let all = all_options();
+                for (i, opt) in all.iter().enumerate() {
+                    if read_only(*opt) {
+                        continue;
+                    }
+                    let bytes = clean::measure_within(*opt, Duration::from_millis(300));
+                    if let Ok(mut g) = zidu_rule_sizes().lock() {
+                        g.insert(i as i32, bytes);
+                    }
+                }
+                // AI 专清：量完之后换成带数字的清单
+                let found = std::panic::catch_unwind(|| ai_tools::detect(Duration::from_millis(120)))
+                    .unwrap_or_default();
+                if let Ok(mut g) = zidu_tools_state().lock() {
+                    *g = found;
+                }
+                ZIDU_MEASURED.store(true, Ordering::SeqCst);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         ui.set_zidu_busy(false);
                         ui.set_zidu_progress(1.0);
-                        ui.set_zidu_hint(if skipped > 0 {
-                            format!("量完 {} · {} 条被跳过", human(total), skipped).into()
-                        } else {
-                            format!("量完 {}", human(total)).into()
-                        });
+                        ui.set_zidu_hint("量完了，勾选后清理".into());
                         fill_zidu(&ui);
                     }
                 });
@@ -382,7 +706,7 @@ fn wire_zidu(ui: &Shell) {
         });
     }
 
-    // 清理
+    // 清理：路径 + AI 工具 + 规则，一个批次，一份清单，一个进度
     {
         let weak = ui.as_weak();
         ui.on_zidu_run(move || {
@@ -390,37 +714,121 @@ fn wire_zidu(ui: &Shell) {
             if ui.get_zidu_busy() {
                 return;
             }
-            let list = custom_paths::load();
-            if list.is_empty() {
-                ui.set_zidu_hint("先加一条路径".into());
+            let all = all_options();
+            let checks = zidu_path_checks().lock().map(|g| g.clone()).unwrap_or_default();
+            let paths: Vec<custom_paths::CustomPath> = custom_paths::load()
+                .into_iter()
+                .filter(|p| *checks.get(&p.id).unwrap_or(&true))
+                .collect();
+            let ai_checks = zidu_ai_check().lock().map(|g| g.clone()).unwrap_or_default();
+            let tools: Vec<ai_tools::Tool> = zidu_tools_state()
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| *ai_checks.get(&t.id).unwrap_or(&true))
+                .collect();
+            let rule_checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
+            let rules: Vec<CleanOption> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| {
+                    !read_only(**o) && *rule_checks.get(&(*i as i32)).unwrap_or(&default_checked(**o))
+                })
+                .map(|(_, o)| *o)
+                .collect();
+            if paths.is_empty() && tools.is_empty() && rules.is_empty() {
+                ui.set_zidu_hint("没有勾选任何东西".into());
                 return;
             }
+            let path_bytes: u64 = {
+                let sizes = zidu_sizes().lock().map(|g| g.clone()).unwrap_or_default();
+                paths
+                    .iter()
+                    .map(|p| sizes.get(&p.id).copied().unwrap_or(0))
+                    .sum()
+            };
+            let ai_bytes: u64 = tools.iter().map(|t| t.bytes).sum();
+            let total = path_bytes.saturating_add(ai_bytes);
+            let items = paths.len() + tools.len() + rules.len();
+
             ui.set_zidu_busy(true);
             ui.set_zidu_progress(0.0);
             ui.set_zidu_hint("正在清到回收站…".into());
+
+            let p = progress::Progress::new();
+            p.set_total(total);
+            p.set_total_items(items as u64);
+            let done = Arc::new(AtomicBool::new(false));
+            {
+                let p2 = p.clone();
+                let d2 = done.clone();
+                start_pump(ui.as_weak(), p2, d2, |ui, snap, eta| {
+                    ui.set_zidu_progress(snap.frac.unwrap_or(0.0));
+                    ui.set_zidu_hint(
+                        format!(
+                            "{}{}",
+                            if snap.current.is_empty() {
+                                "清理中…".to_string()
+                            } else {
+                                snap.current.clone()
+                            },
+                            if eta > 0 {
+                                format!(" · 约剩 {eta} 秒")
+                            } else {
+                                String::new()
+                            }
+                        )
+                        .into(),
+                    );
+                });
+            }
+
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 manifest::set_source("自度");
-                let result = std::panic::catch_unwind(|| custom_paths::clean(&list));
+                let mut moved = 0u64;
+                let mut bytes = 0u64;
+                let mut failed = 0usize;
+                if !paths.is_empty() {
+                    match custom_paths::clean_with(&paths, Some(p.clone())) {
+                        Ok(r) => {
+                            moved += r.moved;
+                            bytes = bytes.saturating_add(r.bytes);
+                            failed += r.failed.len();
+                        }
+                        Err(_) => failed += 1,
+                    }
+                }
+                if !tools.is_empty() {
+                    let (m, b, f) = ai_tools::clean_tools(&tools, Some(p.clone()));
+                    moved += m;
+                    bytes = bytes.saturating_add(b);
+                    failed += f.len();
+                }
+                if !rules.is_empty() {
+                    let r = clean::run_with(&rules, p.clone());
+                    failed += r.errors.len();
+                }
+                done.store(true, Ordering::SeqCst);
+                if let Ok(mut g) = zidu_sizes().lock() {
+                    g.clear();
+                }
+                if let Ok(mut g) = zidu_rule_sizes().lock() {
+                    g.clear();
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         ui.set_zidu_busy(false);
                         ui.set_zidu_progress(1.0);
-                        let note = match result {
-                            Ok(Ok(r)) => {
-                                let mut s = format!("已清 {} 项 · {}", r.moved, human(r.bytes));
-                                if !r.failed.is_empty() {
-                                    s.push_str(&format!(" · {} 项被拦下", r.failed.len()));
-                                }
-                                s
+                        ui.set_zidu_hint(
+                            if failed > 0 {
+                                format!("已清 {moved} 项 · {} · {failed} 项被拦下", human(bytes))
+                            } else {
+                                format!("已清 {moved} 项 · {}", human(bytes))
                             }
-                            Ok(Err(e)) => e,
-                            Err(_) => "清理过程出错，详见日志".to_string(),
-                        };
-                        ui.set_zidu_hint(note.into());
-                        if let Ok(mut g) = zidu_sizes().lock() {
-                            g.clear();
-                        }
+                            .into(),
+                        );
                         fill_zidu(&ui);
                         fill_home(&ui);
                         fill_disk_usage(&ui);
@@ -430,15 +838,71 @@ fn wire_zidu(ui: &Shell) {
         });
     }
 }
+// ── 清理记录（归藏）──────────────────────────────────
+// 进页面什么都不读：留白、一句古语、一把剑，点「翻开」才去核回收站。
+// 一次只喂 200 行，翻到底再取 200——行数跟清过多少文件无关，滑动才不会卡。
 
-/// 归藏页：清单明细 + 按来源复生。
+const GZ_PAGE: usize = 200;
+
+struct GzState {
+    all: Vec<GzRow>,
+    model: Rc<VecModel<GzRow>>,
+}
+
+thread_local! {
+    static GZ_STATE: std::cell::RefCell<Option<GzState>> = const { std::cell::RefCell::new(None) };
+}
+
+fn guizang_scope(tab: i32) -> Option<&'static str> {
+    match tab {
+        1 => Some("涤除"),
+        2 => Some("自度"),
+        _ => None,
+    }
+}
+
 fn wire_guizang(ui: &Shell) {
+    // 翻开：读一次清单 + 核一次回收站
+    {
+        let weak = ui.as_weak();
+        ui.on_gz_load(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_gz_busy() {
+                return;
+            }
+            load_guizang(ui.as_weak(), ui.get_gz_tab());
+        });
+    }
+    // 再取 200
+    {
+        let weak = ui.as_weak();
+        ui.on_gz_more(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            GZ_STATE.with(|s| {
+                let mut guard = s.borrow_mut();
+                let Some(state) = guard.as_mut() else { return };
+                let shown = state.model.row_count();
+                if shown >= state.all.len() {
+                    ui.set_gz_can_more(false);
+                    return;
+                }
+                let end = (shown + GZ_PAGE).min(state.all.len());
+                for row in &state.all[shown..end] {
+                    state.model.push(row.clone());
+                }
+                let total = state.all.len();
+                ui.set_gz_can_more(end < total);
+                ui.set_gz_more_hint(format!("已显示 {end} / {total} 条").into());
+            });
+        });
+    }
     {
         let weak = ui.as_weak();
         ui.on_gz_tab_pick(move |i| {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_gz_tab(i);
-                refresh_guizang(ui.as_weak());
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_gz_tab(i);
+            if ui.get_gz_open() {
+                load_guizang(ui.as_weak(), i);
             }
         });
     }
@@ -469,9 +933,9 @@ fn wire_guizang(ui: &Shell) {
                             None => "复生过程出错，详见日志".to_string(),
                         };
                         ui.set_gz_hint(note.into());
-                        refresh_guizang(ui.as_weak());
                         fill_home(&ui);
                         fill_disk_usage(&ui);
+                        load_guizang(ui.as_weak(), ui.get_gz_tab());
                     }
                 });
             });
@@ -479,26 +943,26 @@ fn wire_guizang(ui: &Shell) {
     }
 }
 
-fn guizang_scope(tab: i32) -> Option<&'static str> {
-    match tab {
-        1 => Some("涤除"),
-        2 => Some("自度"),
-        _ => None,
-    }
-}
-
-fn refresh_guizang(weak: slint::Weak<Shell>) {
+fn load_guizang(weak: slint::Weak<Shell>, tab: i32) {
     let Some(ui) = weak.upgrade() else { return };
-    let tab = ui.get_gz_tab();
+    if ui.get_gz_busy() {
+        return;
+    }
     let scope = guizang_scope(tab);
-    ui.set_gz_total("正在核对回收站…".into());
+    ui.set_gz_busy(true);
+    ui.set_gz_hint("正在核对回收站…".into());
+    ui.set_gz_rows(ModelRc::new(VecModel::from(Vec::<GzRow>::new())));
+    ui.set_gz_can_more(false);
+    ui.set_gz_more_hint("".into());
     std::thread::spawn(move || {
         let list = std::panic::catch_unwind(|| undo::audit(scope)).unwrap_or_default();
         let mut total = 0u64;
         let mut rows: Vec<GzRow> = Vec::with_capacity(list.len());
+        let mut live_bytes = 0u64;
         for (path, size, source, live) in list {
             if live {
                 total += size;
+                live_bytes = live_bytes.saturating_add(size);
             }
             rows.push(GzRow {
                 path: path.into(),
@@ -507,55 +971,88 @@ fn refresh_guizang(weak: slint::Weak<Shell>) {
                 live,
             });
         }
-        // 清单是一次清理的流水，倒序看更有用（最近删的在最上面）
         rows.reverse();
+        let count = rows.len();
         let live_count = rows.iter().filter(|r| r.live).count();
+        let head: Vec<GzRow> = rows.iter().take(GZ_PAGE).cloned().collect();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_gz_rows(ModelRc::new(VecModel::from(rows)));
+                let model = Rc::new(VecModel::from(head));
+                ui.set_gz_rows(ModelRc::from(model.clone()));
+                ui.set_gz_busy(false);
+                ui.set_gz_open(true);
+                ui.set_gz_can_more(count > GZ_PAGE);
+                ui.set_gz_more_hint(if count > GZ_PAGE {
+                    format!("已显示 {} / {count} 条", GZ_PAGE.min(count))
+                } else {
+                    format!("共 {count} 条")
+                }
+                .into());
                 ui.set_gz_total(if total > 0 {
-                    format!("共 {} 项可复生 · {}", live_count, human(total)).into()
+                    format!("共 {live_count} 项可复生 · {}", human(live_bytes))
+                } else if count > 0 {
+                    "记录都在，回收站里已经找不到了".to_string()
                 } else {
                     "没有可复生的记录".into()
+                }
+                .into());
+                GZ_STATE.with(|s| {
+                    *s.borrow_mut() = Some(GzState { all: rows, model });
                 });
             }
         });
     });
 }
+/// 首页那行「可清」要有个数：黄庭没扫过就快速量一遍，每项 200 ms、封顶 2 秒。
+fn seed_cache(opts: &[CleanOption]) -> u64 {
+    let all = all_options();
+    let mut total = 0u64;
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    for opt in opts {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let bytes = clean::measure_within(*opt, left.min(Duration::from_millis(200)));
+        total = total.saturating_add(bytes);
+        if let Some(i) = all.iter().position(|o| o == opt) {
+            if let Ok(mut cache) = scan_cache().lock() {
+                cache.insert(i as i32, bytes);
+            }
+        }
+    }
+    total
+}
 
-/// 黑水：涨水 180ms → 流动到 1000ms → 收敛 1400ms，同时卦环转 200°。
-fn sweep_animation(ui: &Shell) {
-    let weak = ui.as_weak();
-    let (dx, dy) = water_offset(ui);
+/// 清理期间那点动静：墨面按进度往上浸，八卦环一直转。
+/// 水脉只算一次（flows_light），之后每 66 ms 只改一个角度和一个透明度。
+fn start_sweep_motion(
+    weak: slint::Weak<Shell>,
+    p: Arc<progress::Progress>,
+    done: Arc<AtomicBool>,
+) {
     let timer = Rc::new(slint::Timer::default());
-    let t = Rc::new(Cell::new(0.0f32));
+    let tick = Rc::new(Cell::new(0.0f32));
     let timer_in = timer.clone();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(16),
-        move || {
-            t.set(t.get() + 16.0);
-            let ms = t.get();
-            if ms > 1500.0 {
-                timer_in.stop();
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_home_water(0.0);
-                    let empty: Vec<Flow> = Vec::new();
-                    ui.set_home_flows(ModelRc::new(VecModel::from(empty)));
-                    apply_gauge(&ui, ui.get_home_frac(), 0.0);
-                }
-                return;
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(66), move || {
+        tick.set(tick.get() + 1.0);
+        let finished = done.load(Ordering::SeqCst);
+        let snap = p.snapshot();
+        if let Some(ui) = weak.upgrade() {
+            if finished {
+                ui.set_home_water(0.0);
+                apply_gauge(&ui, ui.get_home_frac(), 0.0);
+            } else {
+                // 总量未知时也给一点水位，让人知道在动
+                let level = snap.frac.map(|f| 0.12 + 0.86 * f).unwrap_or(0.30);
+                ui.set_home_water(level);
+                apply_gauge(&ui, ui.get_home_frac(), (tick.get() * 15.0) % 360.0);
             }
-            let k = (ms / 1400.0).min(1.0);
-            let ke = (ms / 900.0).min(1.0);
-            let ease = 1.0 - (1.0 - ke) * (1.0 - ke);
-            if let Some(ui) = weak.upgrade() {
-                ui.set_home_water(k);
-                ui.set_home_flows(ModelRc::new(VecModel::from(gauge::flows(k, dx, dy))));
-                apply_gauge(&ui, ui.get_home_frac(), 200.0 * ease);
-            }
-        },
-    );
+        }
+        if finished {
+            timer_in.stop();
+        }
+    });
 }
 
 // 托盘在别的线程上，拿不到窗口句柄；把弱引用挂在 UI 线程的 thread-local 里，
@@ -616,7 +1113,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ── 概览：拂拭（真扫一遍推荐项，清完放黑水）──
+    // ── 概览：拂拭（真清一遍推荐项，墨从盘底流进左栏）──
     {
         let weak = ui.as_weak();
         ui.on_home_clean(move || {
@@ -624,24 +1121,78 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.get_home_busy() {
                 return;
             }
+            let opts = sweep_options();
+            if opts.is_empty() {
+                ui.set_home_hint("没有可清的项".into());
+                return;
+            }
             ui.set_home_busy(true);
-            ui.set_home_hint("正在拂拭推荐项…".into());
-            sweep_animation(&ui);
+            ui.set_home_hint("正在拂拭…".into());
+            ui.set_home_progress_on(true);
+            ui.set_home_progress(0.0);
+            ui.set_home_progress_text("正在数…".into());
+            ui.set_home_progress_item("".into());
+
+            // 总量：黄庭扫过就直接用，没扫过就快速量一遍（每项 200 ms，封顶 2 s）
+            let total = match sweep_cleanable() {
+                Some(b) => b,
+                None => seed_cache(&opts),
+            };
+            let p = progress::Progress::new();
+            p.set_total(total);
+            p.set_total_items(opts.len() as u64);
+
+            let done = Arc::new(AtomicBool::new(false));
+            let weak_pump = ui.as_weak();
+            let p2 = p.clone();
+            let d2 = done.clone();
+            start_pump(weak_pump, p2, d2, |ui, snap, eta| {
+                ui.set_home_progress(snap.frac.unwrap_or(0.0));
+                ui.set_home_progress_text(format!(
+                    "{} / {}{}",
+                    human(snap.done_bytes),
+                    if snap.total_bytes > 0 {
+                        human(snap.total_bytes)
+                    } else {
+                        "?".to_string()
+                    },
+                    if eta > 0 {
+                        format!(" · 约剩 {eta} 秒")
+                    } else {
+                        String::new()
+                    }
+                )
+                .into());
+                ui.set_home_progress_item(snap.current.clone().into());
+            });
+
+            // 墨面：水脉只算一次，之后只改透明度和卦环角度——最低成本那种动法
+            let (dx, dy) = water_offset(&ui);
+            let flows = gauge::flows_light(1.0, dx, dy);
+            ui.set_home_flows(ModelRc::new(VecModel::from(flows)));
+            start_sweep_motion(ui.as_weak(), p.clone(), done.clone());
+
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
-                let opts: Vec<CleanOption> = clean::quick_options()
-                    .iter()
-                    .copied()
-                    .filter(|o| !read_only(*o) && default_checked(*o))
-                    .collect();
                 manifest::set_source("涤除");
-                let r = clean::run(&opts);
+                let r = clean::run_with(&opts, p);
+                done.store(true, Ordering::SeqCst);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         ui.set_home_busy(false);
+                        ui.set_home_progress_on(false);
+                        ui.set_home_water(0.0);
+                        let empty: Vec<Flow> = Vec::new();
+                        ui.set_home_flows(ModelRc::new(VecModel::from(empty)));
+                        apply_gauge(&ui, ui.get_home_frac(), 0.0);
                         ui.set_home_hint(summary(&r).into());
                         fill_home(&ui);
                         fill_disk_usage(&ui);
+                        refresh_cleanable(&ui);
+                        // 清过的项体积归零，别再拿旧数字骗人
+                        if let Ok(mut cache) = scan_cache().lock() {
+                            cache.clear();
+                        }
                     }
                 });
             });
@@ -707,6 +1258,42 @@ fn main() -> Result<(), slint::PlatformError> {
         shell_open(url);
     });
 
+    // 自检入口：--progress-test 验证进度总线在真实清理时是否吐数（只动预读/缩略图）
+    if std::env::args().any(|a| a == "--progress-test") {
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        let bus = progress::Progress::new();
+        let reader_bus = bus.clone();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let reader_done = done.clone();
+        let reader = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !reader_done.load(AOrd::SeqCst) {
+                let s = reader_bus.snapshot();
+                println!(
+                    "tick frac={:?} bytes={}/{} items={}/{} stage={} cur={} eta={:?}",
+                    s.frac,
+                    s.done_bytes,
+                    s.total_bytes,
+                    s.done_items,
+                    s.total_items,
+                    s.stage,
+                    s.current,
+                    s.eta_secs(start.elapsed().as_secs_f32())
+                );
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let opts = [CleanOption::Prefetch, CleanOption::Thumbnails];
+        let measured = clean::measure_options(&opts, Duration::from_millis(1500));
+        bus.set_total(measured);
+        bus.set_total_items(opts.len() as u64);
+        println!("measured={measured}");
+        let r = clean::run_with(&opts, bus);
+        done.store(true, AOrd::SeqCst);
+        let _ = reader.join();
+        println!("progress-test freed={} errors={:?}", r.bytes_freed, r.errors);
+        return Ok(());
+    }
     // 自检入口：--clean-test 走一遍清理引擎（只动可再生的缓存）
     if std::env::args().any(|a| a == "--clean-test") {
         let opts = [CleanOption::Prefetch, CleanOption::Thumbnails];
@@ -830,6 +1417,34 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // 自检入口：--demo-progress / --demo-gz 用假数据看排版，不碰磁盘
+    if std::env::args().any(|a| a == "--demo-progress") {
+        ui.set_home_progress_on(true);
+        ui.set_home_progress(0.62);
+        ui.set_home_progress_text("已清 6.1 GB / 9.8 GB · 约剩 42 秒".into());
+        ui.set_home_progress_item(r"正在清 C:\Users\…\AppData\Local\Temp\chrome_cache\f_00a1.dat".into());
+        ui.set_home_cleanable("≈ 9.8 GB".into());
+        ui.set_home_busy(true);
+    }
+    if std::env::args().any(|a| a == "--demo-gz") {
+        use slint::Model;
+        let mut rows: Vec<GzRow> = Vec::new();
+        for i in 0..9 {
+            rows.push(GzRow {
+                path: slint::format!(r"C:\Users\xyh\AppData\Local\Temp\pkg_{i}\cache.dat"),
+                size: slint::format!("{} MB", 12 + i * 7),
+                source: if i % 3 == 0 { "涤除" } else { "自度" }.into(),
+                live: i % 4 != 0,
+            });
+        }
+        ui.set_gz_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+        ui.set_gz_open(true);
+        ui.set_gz_can_more(true);
+        ui.set_gz_more_hint("已显示 200 / 1483 条".into());
+        ui.set_gz_total("可复生 1483 条 · 6.2 GB".into());
+        let _ = ui.get_gz_rows().row_count();
+    }
+
     // 主窗口出现后接管 WM_CLOSE：关窗 = 收进托盘
     slint::Timer::single_shot(Duration::from_millis(700), || {
         tray::hook_close_to_tray();
@@ -839,46 +1454,45 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 /// 切页。只换右侧内容，左栏和标题栏都不动。
+/// 进页面一律不干活：扫盘、读清单都得人点一下，点击才不会排队。
 fn goto(ui: &Shell, page: i32) {
     match page {
         PAGE_HOME => {
             fill_home(ui);
             fill_disk_usage(ui);
-            ui.set_page_name("虚室".into());
+            ui.set_page_name("概览".into());
         }
         PAGE_DISK => {
-            ui.set_page_name("黄庭".into());
+            ui.set_page_name("C 盘清理".into());
             fill_disk_usage(ui);
-            if ui.get_disk_rows().row_count() == 0 && !ui.get_disk_busy() {
-                ui.set_disk_progress(0.0);
-                ui.set_disk_hint("正在扫描…".into());
-                start_scan(ui.as_weak(), Arc::new(all_options()), true);
-            }
+            refresh_selection(ui);
         }
         PAGE_ZIDU => {
-            ui.set_page_name("自度".into());
+            ui.set_page_name("自定义清理".into());
             fill_zidu(ui);
         }
         PAGE_MOVE => {
-            ui.set_page_name("徙".into());
+            ui.set_page_name("应用搬家".into());
             if ui.get_move_drives().row_count() == 0 {
                 load_move_drives(ui);
             }
             if ui.get_move_apps().row_count() == 0 && !ui.get_move_busy() {
-                start_move_scan(ui.as_weak());
+                ui.set_move_hint("点「扫描」找 C 盘里能搬的软件".into());
             }
-            refresh_move_records(ui.as_weak());
+            if ui.get_move_records().row_count() == 0 {
+                // 已迁移清单是本地一条小文件，读它不贵，但也不在建页时同步读
+                refresh_move_records(ui.as_weak());
+            }
         }
         PAGE_GUIZANG => {
-            ui.set_page_name("归藏".into());
-            refresh_guizang(ui.as_weak());
+            ui.set_page_name("清理记录".into());
         }
         PAGE_SETTINGS => {
-            ui.set_page_name("守静".into());
+            ui.set_page_name("设置".into());
             load_settings(ui);
         }
         PAGE_ABOUT => {
-            ui.set_page_name("玄同".into());
+            ui.set_page_name("关于".into());
             ui.set_about_version(VERSION.into());
         }
         _ => return,
@@ -947,10 +1561,48 @@ fn wire_disk(ui: &Shell) {
             }
             ui.set_disk_busy(true);
             ui.set_disk_hint(format!("正在清理 {} 项…", opts.len()).into());
+            ui.set_disk_progress(0.0);
+            ui.set_disk_progress_text("正在数…".into());
+            ui.set_disk_current("".into());
+
+            let total: u64 = ui
+                .get_disk_rows()
+                .iter()
+                .filter(|r| r.checked && !r.danger)
+                .map(|r| r.bytes as u64)
+                .sum();
+            let p = progress::Progress::new();
+            p.set_total(total);
+            p.set_total_items(opts.len() as u64);
+            let done = Arc::new(AtomicBool::new(false));
+            {
+                let p2 = p.clone();
+                let d2 = done.clone();
+                start_pump(ui.as_weak(), p2, d2, |ui, snap, eta| {
+                    ui.set_disk_progress(snap.frac.unwrap_or(0.0));
+                    ui.set_disk_progress_text(format!(
+                        "{} / {}{}",
+                        human(snap.done_bytes),
+                        if snap.total_bytes > 0 {
+                            human(snap.total_bytes)
+                        } else {
+                            "?".to_string()
+                        },
+                        if eta > 0 {
+                            format!(" · 约剩 {eta} 秒")
+                        } else {
+                            String::new()
+                        }
+                    )
+                    .into());
+                    ui.set_disk_current(snap.current.clone().into());
+                });
+            }
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 manifest::set_source("涤除");
-                let r = clean::run(&opts);
+                let r = clean::run_with(&opts, p);
+                done.store(true, Ordering::SeqCst);
                 let r2 = r.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
@@ -991,8 +1643,15 @@ fn wire_disk(ui: &Shell) {
                 return;
             }
             ui.set_disk_rows(ModelRc::new(VecModel::from(Vec::<CleanRow>::new())));
+            ui.set_disk_areas(ModelRc::new(VecModel::from(Vec::<CleanRow>::new())));
+            ui.set_disk_scanned(false);
             ui.set_disk_progress(0.0);
+            ui.set_disk_current("".into());
+            ui.set_disk_progress_text("".into());
             ui.set_disk_hint("正在扫描…".into());
+            if let Ok(mut cache) = scan_cache().lock() {
+                cache.clear();
+            }
             fill_disk_usage(&ui);
             refresh_selection(&ui);
             start_scan(ui.as_weak(), all.clone(), true);
@@ -1050,6 +1709,11 @@ fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: 
                 key: i as i32,
                 bytes: bytes as f32,
             };
+            if !skipped {
+                if let Ok(mut cache) = scan_cache().lock() {
+                    cache.insert(i as i32, bytes);
+                }
+            }
             let weak2 = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak2.upgrade() {
@@ -1070,9 +1734,11 @@ fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_disk_busy(false);
+                ui.set_disk_scanned(true);
                 ui.set_disk_hint("扫描完成 · 勾选后清理".into());
                 ui.set_disk_progress(1.0);
                 refresh_selection(&ui);
+                refresh_cleanable(&ui);
             }
         });
     });
@@ -1222,7 +1888,7 @@ fn wire_settings(ui: &Shell) {
         let weak = ui.as_weak();
         ui.on_set_add_exclusion(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(folder) = pick_folder("选一个永远不要清理的目录") else {
+            let Some(folder) = pick_folder("选一个永远不要清理的目录", false) else {
                 return;
             };
             let mut list: Vec<String> = ui.get_set_exclusions().iter().map(|p| p.to_string()).collect();
@@ -1539,9 +2205,11 @@ extern "system" {
     fn CoInitializeEx(reserved: *const std::ffi::c_void, mode: u32) -> i32;
 }
 
-fn pick_folder(title: &str) -> Option<String> {
+fn pick_folder(title: &str, include_files: bool) -> Option<String> {
     const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
     const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+    // 允许在目录对话框里点中文件：比另写一套 GetOpenFileNameW 的结构体省事得多
+    const BIF_BROWSEINCLUDEFILES: u32 = 0x4000;
     let caption = wide(title);
     let display = [0u16; 260];
     unsafe {
@@ -1552,7 +2220,9 @@ fn pick_folder(title: &str) -> Option<String> {
             pidl_root: std::ptr::null(),
             display_name: display.as_ptr(),
             title: caption.as_ptr(),
-            flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            flags: BIF_RETURNONLYFSDIRS
+                | BIF_NEWDIALOGSTYLE
+                | if include_files { BIF_BROWSEINCLUDEFILES } else { 0 },
             callback: 0,
             lparam: 0,
             image: 0,
@@ -1581,13 +2251,108 @@ extern "system" {
     fn ReleaseCapture() -> i32;
     fn SendMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
     fn IsZoomed(hwnd: isize) -> i32;
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn GetDpiForWindow(hwnd: isize) -> u32;
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    size: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+
+/// 窗口现在是铺满状态还是常规尺寸。自绘标题栏没法问系统（这窗口本来就没有最大化框）。
+static MAXED: AtomicBool = AtomicBool::new(false);
+
+/// 临时诊断：把窗口动作写到 OMNI_DEBUG_LOG 指定的文件里（不设环境变量就什么都不做）。
+fn dbg_log(msg: &str) {
+    if let Some(path) = std::env::var_os("OMNI_DEBUG_LOG") {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{msg}");
+        }
+    }
+}
+
+
+fn dpi_scale(hwnd: isize) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+fn work_area(hwnd: isize) -> Rect {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+        let mut info = MonitorInfo {
+            size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+            work: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+            flags: 0,
+        };
+        if monitor != 0 && GetMonitorInfoW(monitor, &mut info) != 0 {
+            return info.work;
+        }
+        Rect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    }
+}
+
+/// 铺满工作区 / 回到 1040×680 居中。
+/// 不用 SW_MAXIMIZE：这窗口是无边框的 WS_POPUP，系统根本不认最大化，发了也是白发。
+fn toggle_max(hwnd: isize) {
+    unsafe {
+        let work = work_area(hwnd);
+        dbg_log(&format!("[max] work={work:?} maxed={}", MAXED.load(Ordering::SeqCst)));
+        let (wx, wy) = (work.left, work.top);
+        let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+        if MAXED.load(Ordering::SeqCst) {
+            let s = dpi_scale(hwnd);
+            let (w, h) = ((1040.0 * s) as i32, (680.0 * s) as i32);
+            SetWindowPos(
+                hwnd,
+                0,
+                wx + (ww - w) / 2,
+                wy + (wh - h) / 2,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            MAXED.store(false, Ordering::SeqCst);
+        } else {
+            SetWindowPos(hwnd, 0, wx, wy, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+            MAXED.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// 自绘标题栏上的三个动作：拖动 / 最小化 / 关闭。
 /// 都作用在当前前台窗口上——点标题栏时它一定已经是前台。
 pub(crate) fn window_cmd(cmd: &str) {
+    static LAST_DRAG: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> =
+        std::sync::OnceLock::new();
+    dbg_log(&format!("[cmd] {cmd}"));
     unsafe {
         let hwnd = GetForegroundWindow();
+        dbg_log(&format!("[cmd] hwnd={hwnd}"));
         if hwnd == 0 {
             return;
         }
@@ -1600,11 +2365,11 @@ pub(crate) fn window_cmd(cmd: &str) {
                 ShowWindow(hwnd, 0); // SW_HIDE
             }
             "max" => {
-                // 在「铺满工作区」和「还原」之间来回切
-                if IsZoomed(hwnd) != 0 {
-                    ShowWindow(hwnd, 9); // SW_RESTORE
-                } else {
-                    ShowWindow(hwnd, 3); // SW_MAXIMIZE
+                toggle_max(hwnd);
+            }
+            "restore" => {
+                if MAXED.load(Ordering::SeqCst) {
+                    toggle_max(hwnd);
                 }
             }
             "close" => {
@@ -1612,9 +2377,24 @@ pub(crate) fn window_cmd(cmd: &str) {
                 PostMessageW(hwnd, 0x0010, 0, 0);
             }
             "drag" => {
-                // 交给系统的非客户区拖拽，贴边吸附、双击最大化都还是原生的
-                ReleaseCapture();
-                SendMessageW(hwnd, 0x00A1, 2, 0); // WM_NCLBUTTONDOWN / HTCAPTION
+                // 双击标题栏 = 铺满 / 还原；单击才是拖窗口
+                let now = Instant::now();
+                let double = {
+                    let store = LAST_DRAG.get_or_init(|| std::sync::Mutex::new(None));
+                    let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+                    let is_double = guard
+                        .map(|t| now.duration_since(t) < Duration::from_millis(380))
+                        .unwrap_or(false);
+                    *guard = if is_double { None } else { Some(now) };
+                    is_double
+                };
+                if double {
+                    toggle_max(hwnd);
+                } else {
+                    // 交给系统的非客户区拖拽，贴边吸附还是原生的
+                    ReleaseCapture();
+                    SendMessageW(hwnd, 0x00A1, 2, 0); // WM_NCLBUTTONDOWN / HTCAPTION
+                }
             }
             _ => {}
         }

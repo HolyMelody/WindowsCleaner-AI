@@ -1,4 +1,5 @@
-// C 盘专清（涤除）：纸白 + 墨，清单为主。
+// C 盘清理（黄庭）：纸白 + 墨，清单为主。
+// 进页面不扫盘：先给一句古语和一颗按钮，人点了才逐项量体积。
 import { T } from "theme.slint";
 import { CleanRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
@@ -6,7 +7,7 @@ import "../fonts/ui-serif.ttf";
 export component DiskPane inherits Rectangle {
     background: transparent;
 
-    in-out property <string> title: "涤除";
+    in-out property <string> title: "C 盘清理";
     in-out property <bool> areas-on: true;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
@@ -18,6 +19,9 @@ export component DiskPane inherits Rectangle {
     in-out property <string> hint: "";
     in-out property <int> count: 0;
     in-out property <string> selection: "没有勾选";
+    in-out property <bool> scanned: false;
+    in-out property <string> progress-text: "";
+    in-out property <string> current: "";
 
     callback toggle(int);
     callback run();
@@ -42,16 +46,26 @@ export component DiskPane inherits Rectangle {
                 letter-spacing: 5px;
                 vertical-alignment: center;
             }
+            Rectangle { width: 4px; }
+            Text {
+                text: "东风不驭孤剑　大道返本归元";
+                color: T.ink-4;
+                font-size: 11px;
+                font-family: "OmniSerif";
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.hint;
                 color: T.ink-3;
                 font-size: 11px;
                 vertical-alignment: center;
+                overflow: elide;
             }
-            Rectangle { width: 18px; }
+            Rectangle { width: 16px; }
             Text {
-                text: "重新扫描";
+                text: root.scanned ? "重新扫描" : "扫描";
                 color: root.busy ? #C6C3BD : T.ink-2;
                 font-size: 12px;
                 letter-spacing: 1px;
@@ -114,198 +128,284 @@ export component DiskPane inherits Rectangle {
 
         Rectangle { height: 22px; }
 
-        // ── 空间分布（只读）──
-        if root.areas-on && root.areas.length > 0 : VerticalLayout {
-            height: 28px + 20px * root.areas.length;
-            alignment: start;
+        // ── 没扫过：一句古语 + 一颗按钮，其余留白 ──
+        if !root.scanned : VerticalLayout {
+            vertical-stretch: 1;
+            width: parent.width;
+            spacing: 0px;
+
+            Rectangle { vertical-stretch: 1; }
+
             Text {
-                text: "空间都去哪了";
-                color: T.ink-3;
-                font-size: 10px;
-                letter-spacing: 2px;
+                width: parent.width;
+                height: 40px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "东风不驭孤剑　大道返本归元";
+                color: T.ink-2;
+                font-family: "OmniSerif";
+                font-size: 18px;
+                letter-spacing: 3px;
             }
-            Rectangle { height: 8px; }
-            for a in root.areas : HorizontalLayout {
-                height: 20px;
+            Rectangle { height: 30px; }
+            HorizontalLayout {
+                width: parent.width;
+                alignment: center;
+                Rectangle {
+                    width: 128px;
+                    height: 40px;
+                    border-radius: 4px;
+                    background: root.busy ? T.ink-3 : (scan-hit.has-hover ? #2C2C33 : T.ink);
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.busy ? "扫描中" : "扫 描";
+                        color: T.paper;
+                        font-size: 12.5px;
+                        letter-spacing: 3px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    scan-hit := TouchArea {
+                        clicked => { if (!root.busy) { root.rescan(); } }
+                    }
+                }
+            }
+            Rectangle { height: 18px; }
+            Text {
+                width: parent.width;
+                height: 16px;
+                horizontal-alignment: center;
+                text: root.busy ? "正在逐项量体积，别关窗口…" : "28 项逐条量体积，约十秒。不点就不动硬盘。";
+                color: T.ink-4;
+                font-size: 10.5px;
+            }
+
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        // ── 扫过之后：空间分布 + 清单 ──
+        if root.scanned : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            if root.areas-on && root.areas.length > 0 : VerticalLayout {
+                height: 28px + 20px * root.areas.length;
+                alignment: start;
                 Text {
-                    text: a.title;
-                    color: T.ink-2;
+                    text: "空间都去哪了";
+                    color: T.ink-3;
+                    font-size: 10px;
+                    letter-spacing: 2px;
+                }
+                Rectangle { height: 8px; }
+                for a in root.areas : HorizontalLayout {
+                    height: 20px;
+                    Text {
+                        text: a.title;
+                        color: T.ink-2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: a.size;
+                        color: T.ink-3;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { height: 14px; }
+            }
+
+            // ── 清单标题 ──
+            HorizontalLayout {
+                height: 24px;
+                Text {
+                    text: "可清项";
+                    color: T.ink;
                     font-size: 12px;
+                    letter-spacing: 2px;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: a.size;
+                    text: root.count + " 项可选";
                     color: T.ink-3;
-                    font-size: 12px;
+                    font-size: 11px;
                     vertical-alignment: center;
                 }
             }
-            Rectangle { height: 14px; }
-        }
 
-        // ── 清单标题 ──
-        HorizontalLayout {
-            height: 24px;
-            Text {
-                text: "可清项";
-                color: T.ink;
-                font-size: 12px;
-                letter-spacing: 2px;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: root.count + " 项可选";
-                color: T.ink-3;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-        }
+            Rectangle { height: 1px; background: T.hair; }
 
-        Rectangle { height: 1px; background: T.hair; }
+            // ── 列表 ──
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
 
-        // ── 列表 ──
-        Rectangle {
-            vertical-stretch: 1;
-            clip: true;
+                flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    interactive: true;
+                    viewport-width: self.width;
+                    viewport-height: max(38px * root.rows.length, self.height);
 
-            flick := Flickable {
-                width: parent.width;
-                height: parent.height;
-                interactive: true;
-                viewport-width: self.width;
-                viewport-height: max(38px * root.rows.length, self.height);
+                    content := VerticalLayout {
+                        width: flick.viewport-width;
+                        height: max(38px * root.rows.length, flick.height);
 
-                content := VerticalLayout {
-                    width: flick.viewport-width;
-                    height: max(38px * root.rows.length, flick.height);
-
-                    for row[i] in root.rows : Rectangle {
-                        height: 38px;
-                        background: hit.has-hover && !row.danger ? T.hair-2 : transparent;
-
-                        Rectangle {
-                            y: parent.height - 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: T.hair;
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 2px;
-                            padding-right: 10px;
-                            spacing: 12px;
+                        for row[i] in root.rows : Rectangle {
+                            height: 38px;
+                            background: hit.has-hover && !row.danger ? T.hair-2 : transparent;
 
                             Rectangle {
-                                width: 14px;
-                                height: 14px;
-                                border-radius: 3px;
-                                border-width: 1px;
-                                border-color: row.danger ? #DCD8D1 : (row.checked ? T.accent : #C9C4BB);
-                                background: row.checked && !row.danger ? T.accent : transparent;
-                                Path {
-                                    visible: row.checked && !row.danger;
+                                y: parent.height - 1px;
+                                width: parent.width;
+                                height: 1px;
+                                background: T.hair;
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 2px;
+                                padding-right: 10px;
+                                spacing: 12px;
+
+                                Rectangle {
                                     width: 14px;
                                     height: 14px;
-                                    viewbox-width: 14;
-                                    viewbox-height: 14;
-                                    commands: "M 3.4 7.2 L 5.9 9.6 L 10.6 4.4";
-                                    fill: transparent;
-                                    stroke: #FAF9F7;
-                                    stroke-width: 1.5px;
+                                    border-radius: 3px;
+                                    border-width: 1px;
+                                    border-color: row.danger ? #DCD8D1 : (row.checked ? T.accent : #C9C4BB);
+                                    background: row.checked && !row.danger ? T.accent : transparent;
+                                    Path {
+                                        visible: row.checked && !row.danger;
+                                        width: 14px;
+                                        height: 14px;
+                                        viewbox-width: 14;
+                                        viewbox-height: 14;
+                                        commands: "M 3.4 7.2 L 5.9 9.6 L 10.6 4.4";
+                                        fill: transparent;
+                                        stroke: #FAF9F7;
+                                        stroke-width: 1.5px;
+                                    }
+                                }
+
+                                Text {
+                                    text: row.title;
+                                    color: row.danger ? T.ink-3 : T.ink;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row.note;
+                                    color: T.ink-3;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text {
+                                    text: row.size == "" ? "—" : row.size;
+                                    color: row.checked ? T.ink : T.ink-2;
+                                    font-size: 13px;
+                                    horizontal-alignment: right;
+                                    min-width: 76px;
+                                    vertical-alignment: center;
                                 }
                             }
 
-                            Text {
-                                text: row.title;
-                                color: row.danger ? T.ink-3 : T.ink;
-                                font-size: 13px;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: row.note;
-                                color: T.ink-3;
-                                font-size: 10.5px;
-                                vertical-alignment: center;
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text {
-                                text: row.size == "" ? "—" : row.size;
-                                color: row.checked ? T.ink : T.ink-2;
-                                font-size: 13px;
-                                horizontal-alignment: right;
-                                min-width: 76px;
-                                vertical-alignment: center;
+                            hit := TouchArea {
+                                clicked => { if (!row.danger) { root.toggle(i); } }
                             }
                         }
+                    }
+                }
 
-                        hit := TouchArea {
-                            clicked => { if (!row.danger) { root.toggle(i); } }
-                        }
+                // 裁断的那一行用纸色收口，不是渲染坏了
+                Rectangle {
+                    y: parent.height - 22px;
+                    width: parent.width;
+                    height: 22px;
+                    background: @linear-gradient(180deg, #00000000 0%, T.paper 100%);
+                }
+
+                Rectangle {
+                    x: parent.width - 2px;
+                    width: 2px;
+                    visible: flick.viewport-height > flick.height;
+                    height: max(20px, parent.height * (flick.height / flick.viewport-height));
+                    y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
+                    background: #DCD8D1;
+                }
+            }
+
+            // ── 清理进度：一根墨线 + 一行小字 ──
+            if root.busy : VerticalLayout {
+                height: 40px;
+                spacing: 5px;
+                padding-top: 8px;
+
+                Rectangle {
+                    height: 1px;
+                    background: T.hair;
+                    Rectangle {
+                        width: parent.width * root.progress;
+                        height: parent.height;
+                        background: T.accent;
+                    }
+                }
+                HorizontalLayout {
+                    height: 14px;
+                    spacing: 10px;
+                    Text {
+                        text: root.progress-text;
+                        color: T.ink-2;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: root.current;
+                        color: T.ink-4;
+                        font-size: 9.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
 
-            // 裁断的那一行用纸色收口，不是渲染坏了
-            Rectangle {
-                y: parent.height - 22px;
-                width: parent.width;
-                height: 22px;
-                background: @linear-gradient(180deg, #00000000 0%, T.paper 100%);
-            }
+            // ── 吸底操作条 ──
+            Rectangle { height: 1px; background: T.hair; }
 
-            // 进度细线
-            Rectangle {
-                x: 0;
-                y: parent.height - 1px;
-                width: parent.width * root.progress;
-                height: 1px;
-                background: T.accent;
-                visible: root.progress > 0 && root.progress < 1;
-            }
-
-            Rectangle {
-                x: parent.width - 2px;
-                width: 2px;
-                visible: flick.viewport-height > flick.height;
-                height: max(20px, parent.height * (flick.height / flick.viewport-height));
-                y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
-                background: #DCD8D1;
-            }
-        }
-
-        // ── 吸底操作条 ──
-        Rectangle { height: 1px; background: T.hair; }
-
-        HorizontalLayout {
-            height: 58px;
-            spacing: 12px;
-            Text {
-                text: root.busy ? "正在处理，请稍候…" : root.selection;
-                color: T.ink-2;
-                font-size: 12px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-            Rectangle {
-                width: 128px;
-                height: 38px;
-                border-radius: 6px;
-                background: root.busy ? #EFECE7 : (btn.has-hover ? #2C2C33 : T.ink);
+            HorizontalLayout {
+                height: 58px;
+                spacing: 12px;
                 Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.busy ? "处理中" : "损之又损";
-                    color: root.busy ? #B4B1AB : #FAF9F7;
-                    font-size: 12.5px;
-                    letter-spacing: 1.5px;
-                    horizontal-alignment: center;
+                    text: root.busy ? "正在处理，请稍候…" : root.selection;
+                    color: T.ink-2;
+                    font-size: 12px;
                     vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
                 }
-                btn := TouchArea {
-                    clicked => { if (!root.busy && root.count > 0) { root.run(); } }
+                Rectangle {
+                    width: 128px;
+                    height: 38px;
+                    border-radius: 6px;
+                    background: root.busy ? #EFECE7 : (btn.has-hover ? #2C2C33 : T.ink);
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.busy ? "处理中" : "损之又损";
+                        color: root.busy ? #B4B1AB : #FAF9F7;
+                        font-size: 12.5px;
+                        letter-spacing: 1.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    btn := TouchArea {
+                        clicked => { if (!root.busy && root.count > 0) { root.run(); } }
+                    }
                 }
             }
         }

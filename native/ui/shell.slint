@@ -80,16 +80,18 @@ component WinBtn inherits Rectangle {
 export component Shell inherits Window {
     no-frame: true;
     title: "OmniSweep";
-    width: 1040px;
-    height: 680px;
+    min-width: 960px;
+    min-height: 620px;
+    preferred-width: 1040px;
+    preferred-height: 680px;
     background: T.paper;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
 
     in-out property <int> page: 0;
-    in-out property <string> page-name: "虚室";
+    in-out property <string> page-name: "概览";
 
-    // ── 虚室 ──
+    // ── 概览 ──
     in-out property <string> home-left: "—";
     in-out property <string> home-used: "—";
     in-out property <string> home-total: "—";
@@ -106,29 +108,40 @@ export component Shell inherits Window {
     in-out property <[Flow]> home-flows: [];
     in-out property <float> home-water: 0;
     in-out property <[LotusRow]> home-lotuses: [];
+    in-out property <string> home-cleanable: "—";
+    in-out property <bool> home-progress-on: false;
+    in-out property <float> home-progress: 0;
+    in-out property <string> home-progress-text: "";
+    in-out property <string> home-progress-item: "";
 
-    // ── 黄庭 ──
-    in-out property <string> disk-title: "黄庭";
+    // ── C 盘清理 ──
+    in-out property <string> disk-title: "C 盘清理";
     in-out property <bool> disk-areas-on: true;
     in-out property <[CleanRow]> disk-rows: [];
     in-out property <[CleanRow]> disk-areas: [];
     in-out property <string> disk-left: "—";
-    in-out property <string> disk-sub: "东风不驭孤剑　大道返本归元";
+    in-out property <string> disk-sub: "";
     in-out property <float> disk-pct: 0;
     in-out property <bool> disk-busy: false;
     in-out property <float> disk-progress: 0;
     in-out property <string> disk-hint: "";
     in-out property <int> disk-count: 0;
     in-out property <string> disk-selection: "没有勾选";
+    in-out property <bool> disk-scanned: false;
+    in-out property <string> disk-progress-text: "";
+    in-out property <string> disk-current: "";
 
-    // ── 自度 ──
+    // ── 自定义清理 ──
     in-out property <[ZPath]> zidu-paths: [];
+    in-out property <[CleanRow]> zidu-ai-rows: [];
     in-out property <[CleanRow]> zidu-rules: [];
     in-out property <bool> zidu-busy: false;
     in-out property <float> zidu-progress: 0;
     in-out property <string> zidu-hint: "";
     in-out property <string> zidu-total: "";
     in-out property <int> zidu-count: 0;
+    in-out property <bool> zidu-pattern-on: false;
+    in-out property <string> zidu-pattern-text: "";
 
     // ── 徙 ──
     in-out property <[AppRow]> move-apps: [];
@@ -150,6 +163,9 @@ export component Shell inherits Window {
     in-out property <string> gz-total: "—";
     in-out property <string> gz-hint: "";
     in-out property <bool> gz-busy: false;
+    in-out property <bool> gz-open: false;
+    in-out property <bool> gz-can-more: false;
+    in-out property <string> gz-more-hint: "";
 
     // ── 守静 ──
     in-out property <bool> set-recycle: true;
@@ -171,7 +187,13 @@ export component Shell inherits Window {
     callback disk-toggle(int);
     callback disk-run();
     callback disk-rescan();
-    callback zidu-add();
+    callback zidu-add-dir();
+    callback zidu-add-file();
+    callback zidu-add-pattern(string);
+    callback zidu-pattern-cancel();
+    callback zidu-toggle-path(int);
+    callback zidu-toggle-ai(int);
+    callback zidu-toggle-rule(int);
     callback zidu-remove(int);
     callback zidu-scan();
     callback zidu-run();
@@ -182,6 +204,8 @@ export component Shell inherits Window {
     callback move-rescan();
     callback gz-tab-pick(int);
     callback gz-restore();
+    callback gz-load();
+    callback gz-more();
     callback set-recycle-toggle();
     callback set-manifest-toggle();
     callback set-tray-toggle();
@@ -269,6 +293,7 @@ export component Shell inherits Window {
             // ── 左栏：常驻墨色 ──
             Rectangle {
                 width: 200px;
+                vertical-stretch: 1;
                 background: T.rail;
 
                 VerticalLayout {
@@ -317,16 +342,16 @@ export component Shell inherits Window {
 
                     Rectangle { height: 18px; }
 
-                    NavRow { label: "虚室"; tag: "概览"; active: root.page == 0; picked => { root.goto(0); } }
-                    NavRow { label: "黄庭"; tag: "C 盘"; active: root.page == 1; picked => { root.goto(1); } }
-                    NavRow { label: "自度"; tag: "自定"; active: root.page == 2; picked => { root.goto(2); } }
-                    NavRow { label: "徙"; tag: "搬家"; active: root.page == 3; picked => { root.goto(3); } }
-                    NavRow { label: "归藏"; tag: "撤回"; active: root.page == 4; picked => { root.goto(4); } }
+                    NavRow { label: "概览"; tag: ""; active: root.page == 0; picked => { root.goto(0); } }
+                    NavRow { label: "C 盘清理"; tag: ""; active: root.page == 1; picked => { root.goto(1); } }
+                    NavRow { label: "自定义清理"; tag: ""; active: root.page == 2; picked => { root.goto(2); } }
+                    NavRow { label: "应用搬家"; tag: ""; active: root.page == 3; picked => { root.goto(3); } }
+                    NavRow { label: "清理记录"; tag: ""; active: root.page == 4; picked => { root.goto(4); } }
 
                     Rectangle { vertical-stretch: 1; }
 
-                    NavRow { label: "守静"; tag: "设置"; active: root.page == 5; picked => { root.goto(5); } }
-                    NavRow { label: "玄同"; tag: "关于"; active: root.page == 6; picked => { root.goto(6); } }
+                    NavRow { label: "设置"; tag: ""; active: root.page == 5; picked => { root.goto(5); } }
+                    NavRow { label: "关于"; tag: ""; active: root.page == 6; picked => { root.goto(6); } }
 
                     Rectangle { height: 14px; }
 
@@ -376,6 +401,11 @@ export component Shell inherits Window {
                     marker: root.home-marker;
                     tris: root.home-tris;
                     lotuses: root.home-lotuses;
+                    cleanable: root.home-cleanable;
+                    progress-on: root.home-progress-on;
+                    progress: root.home-progress;
+                    progress-text: root.home-progress-text;
+                    progress-item: root.home-progress-item;
                     pick(m) => { root.home-pick(m); }
                     sweep => { root.home-clean(); }
                     observe => { root.home-observe(); }
@@ -397,6 +427,9 @@ export component Shell inherits Window {
                     hint: root.disk-hint;
                     count: root.disk-count;
                     selection: root.disk-selection;
+                    scanned: root.disk-scanned;
+                    progress-text: root.disk-progress-text;
+                    current: root.disk-current;
                     toggle(i) => { root.disk-toggle(i); }
                     run => { root.disk-run(); }
                     rescan => { root.disk-rescan(); }
@@ -406,13 +439,22 @@ export component Shell inherits Window {
                     width: content.width;
                     height: content.height;
                     paths: root.zidu-paths;
+                    ai-rows: root.zidu-ai-rows;
                     rules: root.zidu-rules;
                     busy: root.zidu-busy;
                     progress: root.zidu-progress;
                     hint: root.zidu-hint;
                     total: root.zidu-total;
                     count: root.zidu-count;
-                    add => { root.zidu-add(); }
+                    pattern-on: root.zidu-pattern-on;
+                    pattern-text: root.zidu-pattern-text;
+                    add-dir => { root.zidu-add-dir(); }
+                    add-file => { root.zidu-add-file(); }
+                    add-pattern(t) => { root.zidu-add-pattern(t); }
+                    pattern-cancel => { root.zidu-pattern-cancel(); }
+                    toggle-path(i) => { root.zidu-toggle-path(i); }
+                    toggle-ai(i) => { root.zidu-toggle-ai(i); }
+                    toggle-rule(i) => { root.zidu-toggle-rule(i); }
                     remove(i) => { root.zidu-remove(i); }
                     scan => { root.zidu-scan(); }
                     run => { root.zidu-run(); }
@@ -448,8 +490,13 @@ export component Shell inherits Window {
                     total: root.gz-total;
                     hint: root.gz-hint;
                     busy: root.gz-busy;
+                    open: root.gz-open;
+                    can-more: root.gz-can-more;
+                    more-hint: root.gz-more-hint;
                     tab-pick(i) => { root.gz-tab-pick(i); }
                     restore => { root.gz-restore(); }
+                    load => { root.gz-load(); }
+                    more => { root.gz-more(); }
                 }
 
                 if root.page == 5 : SettingsPane {
