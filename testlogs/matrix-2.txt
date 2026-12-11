@@ -1,0 +1,24 @@
+== move done: journal ==
+2026-12-11 12:09:47Z plan           {"source":"\\\\?\\C:\\Users\\xyh\\dustless-test\\big-app","target_root":"\\\\?\\E:\\DustlessTarget"}
+2026-12-11 12:09:47Z reserved       {"lock":"ok"}
+2026-12-11 12:09:47Z renamed        {"staged":"\\\\?\\C:\\Users\\xyh\\dustless-test\\.big-app.dustless-moving"}
+2026-12-11 12:09:47Z copy_start     {"bytes":12884916739,"dest":"\\\\?\\E:\\DustlessTarget\\.big-app.dustless-tmp","files":14}
+2026-12-11 12:10:21Z copy_done      {"acl":0,"acl_failed":17,"bytes":12884916739,"dirs":3,"files":14,"ms":34084,"streams":0}
+2026-12-11 12:10:21Z verify_done    {"bytes":12884916739,"checked_bytes":106499,"dirs":3,"files":14,"ms":47,"streams":0}
+2026-12-11 12:10:21Z rename_done    {"dest":"\\\\?\\E:\\DustlessTarget\\big-app"}
+2026-12-11 12:10:21Z link_created   {"link":"\\\\?\\C:\\Users\\xyh\\dustless-test\\big-app","target":"\\\\?\\E:\\DustlessTarget\\big-app"}
+2026-12-11 12:10:21Z backup_removed {"removed":"\\\\?\\C:\\Users\\xyh\\dustless-test\\.big-app.dustless-moving"}
+2026-12-11 12:10:21Z done           {"dest":"\\\\?\\E:\\DustlessTarget\\big-app","source":"\\\\?\\C:\\Users\\xyh\\dustless-test\\big-app"}
+== junction & run ==
+linktype=Junction target=E:\DustlessTarget\big-app
+run_stdout='LAPTOP-UC93AMMR' exit=0
+== dest tree ==
+dest_bytes=12884916739 dest_files=14
+== back E->C ==
+back_cmd_ms=47586
+linktype_after=''
+src_bytes=12884916739 src_files=14
+run_stdout='LAPTOP-UC93AMMR' exit=0
+2026-12-11 12:10:38Z link_backup    {"path":"\\\\?\\C:\\Users\\xyh\\dustless-test\\.big-app.dustless-moving"}
+2026-12-11 12:11:26Z moved_back     {"source":"\\\\?\\C:\\Users\\xyh\\dustless-test\\big-app"}
+2026-12-11 12:11:26Z done           {"direction":"back"}

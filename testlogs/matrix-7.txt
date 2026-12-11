@@ -1,0 +1,11 @@
+起点：junction=False 2684369411 字节 / 42 项（应为 2684369411 / 44）
+新事务=2026-12-11130637Z-04c3a505-kill-app.jsonl 等 1.3 s 观测到 copy_start=True
+被杀前进程活着=True
+被杀瞬间最后一条={"ts":"2026-12-11 13:06:37Z","stage":"copy_start","data":{"bytes":2684369411,"dest":"\\\\?\\E:\\DustlessTarget\\.kill-app.dustless-tmp","files":42}}
+残留：staged=True tmp=True dest=False 源目录还在=False
+半截临时目录 134217728 字节（说明 kill 落在复制中途）
+rolled_back 源目录已复原：\\?\C:\Users\xyh\dustless-test\kill-app
+2026-12-11 13:06:38Z rolled_back    {"ok":true}
+rollback 后：junction=False 源 2684369411 字节 / 42 项（基线 2684369411 / 44）
+rollback 后 staged=False tmp=False dest=False
+rollback 后运行 run.exe：'LAPTOP-UC93AMMR'

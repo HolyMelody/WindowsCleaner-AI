@@ -1,0 +1,24 @@
+== 1. move ==
+plan id=2026-12-11114936Z-326ea300-small-app
+  源      \\?\C:\Users\xyh\dustless-test\small-app
+  暂存    \\?\C:\Users\xyh\dustless-test\.small-app.dustless-moving
+  目标    \\?\E:\DustlessTarget\small-app
+  目标根  \\?\E:\DustlessTarget
+  体积    15 KB / 3 个文件
+  说明    目标根 E:\DustlessTarget（NTFS，已校验空间）
+done 2026-12-11114936Z-326ea300-small-app ms=435 源已变成 junction，指向 \\?\E:\DustlessTarget\small-app
+cmd_total_ms=15558
+== 2. run via junction ==
+stdout='LAPTOP-UC93AMMR' exit=0
+linktype=Junction target=E:\DustlessTarget\small-app
+== 3. back ==
+搬回完成：\\?\C:\Users\xyh\dustless-test\small-app ← \\?\E:\DustlessTarget\small-app，指针已拆
+cmd_total_ms=390
+linktype_after=''
+== 4. run after back ==
+stdout='LAPTOP-UC93AMMR' exit=0
+== 5. tree after back ==
+C:\Users\xyh\dustless-test\small-app\sub
+C:\Users\xyh\dustless-test\small-app\readme.txt
+C:\Users\xyh\dustless-test\small-app\tiny-app.exe
+C:\Users\xyh\dustless-test\small-app\sub\inner.txt

@@ -1,0 +1,11 @@
+== 6. 复制中途被杀（copy_start）→ resume ==
+被杀前的 journal 尾：
+2026-12-11 12:33:12Z renamed        {"staged":"\\\\?\\C:\\Users\\xyh\\dustless-test\\.big-app.dustless-moving"}
+2026-12-11 12:33:12Z copy_start     {"bytes":12884916739,"dest":"\\\\?\\D:\\MovedAppsProbe\\.big-app.dustless-tmp","files":14}
+resume id=2026-12-11123312Z-05cbf2bd-big-app 最后阶段=copy_start 上次失败=否
+resume_ms=29391
+2026-12-11 12:33:12Z plan           {"source":"\\\\?\\C:\\Users\\xyh\\dustless-test\\big-app","target_root":"\\\\?\\D:\\MovedAppsProbe"}
+2026-12-11 12:33:12Z reserved       {"lock":"ok"}
+2026-12-11 12:33:12Z renamed        {"staged":"\\\\?\\C:\\Users\\xyh\\dustless-test\\.big-app.dustless-moving"}
+2026-12-11 12:33:12Z copy_start     {"bytes":12884916739,"dest":"\\\\?\\D:\\MovedAppsProbe\\.big-app.dustless-tmp","files":14}
+2026-12-11 12:34:37Z copy_start     {"bytes":12884916739,"dest":"\\\\?\\D:\\MovedAppsProbe\\.big-app.dustless-tmp","files":14}

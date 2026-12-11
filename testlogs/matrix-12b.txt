@@ -1,0 +1,11 @@
+=== 测试 12 补测（22:51:25）===
+confirm 取 disk.recycle_bin / safe 取 scan.budget
+confirm disk.recycle_bin=auto → policy disk.recycle_bin risk=confirm wanted=auto effective=ask（已按上限夹紧：Never/Confirm 不能到 auto）
+confirm disk.recycle_bin=ask → policy disk.recycle_bin risk=confirm wanted=ask effective=ask
+confirm disk.recycle_bin=off → policy disk.recycle_bin risk=confirm wanted=off effective=off
+safe scan.budget=auto → policy scan.budget risk=safe wanted=auto effective=auto
+safe scan.budget=ask → policy scan.budget risk=safe wanted=ask effective=ask
+safe scan.budget=off → policy scan.budget risk=safe wanted=off effective=off
+--- 复位为 auto（safe 允许 auto）
+policy scan.budget risk=safe wanted=auto effective=auto
+policy disk.recycle_bin risk=confirm wanted=ask effective=ask
