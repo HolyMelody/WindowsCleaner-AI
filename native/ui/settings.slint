@@ -6,6 +6,7 @@ export component SettingsPane inherits Rectangle {
     background: transparent;
 
     in-out property <bool> recycle: true;
+    in-out property <bool> fast-cache: true;
     in-out property <bool> manifest: true;
     in-out property <bool> tray-on-close: true;
     in-out property <[string]> exclusions: [];
@@ -13,6 +14,7 @@ export component SettingsPane inherits Rectangle {
     in-out property <string> hint: "";
 
     callback toggle-recycle();
+    callback toggle-fast-cache();
     callback toggle-manifest();
     callback toggle-tray();
     callback open-path(string);
@@ -50,6 +52,35 @@ export component SettingsPane inherits Rectangle {
         }
 
         Rectangle { height: 26px; }
+
+        // 缓存直接删
+        HorizontalLayout {
+            height: 70px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 5px;
+                Text { text: "缓存直接删"; color: T.ink; font-size: 14px; }
+                Text { text: "不进回收站，快十几倍；只影响缓存与临时文件"; color: T.ink-3; font-size: 12px; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 44px;
+                height: 24px;
+                border-radius: 13px;
+                background: root.fast-cache ? T.accent : #DDD8D1;
+                Rectangle {
+                    width: 17px;
+                    height: 17px;
+                    y: 3.5px;
+                    x: root.fast-cache ? 23px : 3.5px;
+                    border-radius: 9px;
+                    background: #FFFFFF;
+                }
+                TouchArea { clicked => { root.toggle-fast-cache(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: T.hair; }
 
         // 删除到回收站
         HorizontalLayout {

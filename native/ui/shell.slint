@@ -21,40 +21,42 @@ component NavRow inherits Rectangle {
     in property <bool> wide: true;
     callback picked();
 
-    height: 40px;
-    border-radius: 4px;
-    background: hit.has-hover ? #FFFFFF10 : transparent;
+    height: 38px;
+    border-radius: 5px;
+    // 选中：底下一层极淡的白 + 左侧石青竖线；悬停只给一点点
+    background: root.active ? #FFFFFF0C : (hit.has-hover ? #FFFFFF08 : transparent);
 
     hit := TouchArea { clicked => { root.picked(); } }
 
-    // 当前页：左侧一道 2px 石青竖线
     Rectangle {
-        x: 0;
-        y: 9px;
+        x: 1px;
+        y: 10px;
         width: 2px;
-        height: parent.height - 18px;
+        height: parent.height - 20px;
         background: T.accent-2;
         opacity: root.active ? 1 : 0;
+        animate opacity { duration: 140ms; }
     }
     HorizontalLayout {
         // 折叠时不能只把字藏起来：Slint 里 visible:false 的元件照样占位，
         // 会把单字挤到栏外。所以两种形态各用各的元件，用 if 切换。
-        if root.wide : Rectangle { width: 16px; }
+        if root.wide : Rectangle { width: 20px; }
         if root.wide : Text {
             text: root.label;
             horizontal-stretch: 1;
-            color: root.active ? T.rail-strong : #8E8B85;
-            font-size: 14px;
+            color: root.active ? T.rail-strong : (hit.has-hover ? #B4AFA6 : #8B8680);
+            font-size: 13.5px;
             font-family: "OmniSerif";
-            letter-spacing: 2px;
+            letter-spacing: 1.6px;
             vertical-alignment: center;
+            animate color { duration: 140ms; }
         }
         if !root.wide : Text {
             width: parent.width;
             text: root.short;
             horizontal-alignment: center;
-            color: root.active ? T.rail-strong : #8E8B85;
-            font-size: 14px;
+            color: root.active ? T.rail-strong : #8B8680;
+            font-size: 13.5px;
             font-family: "OmniSerif";
             vertical-alignment: center;
         }
@@ -95,9 +97,9 @@ export component Shell inherits Window {
 
     in-out property <int> page: 0;
     in-out property <string> page-name: "概览";
-    // 左栏：展开 200 / 收起 56
+    // 左栏：展开 200 / 收起 0（收起不留黑带，只在标题栏左侧浮一个 ≡）
     in-out property <bool> rail-open: true;
-    out property <length> rail-w: root.rail-open ? 200px : 56px;
+    out property <length> rail-w: root.rail-open ? 200px : 0px;
 
     // ── 概览 ──
     in-out property <string> home-left: "—";
@@ -121,6 +123,8 @@ export component Shell inherits Window {
     in-out property <float> home-progress: 0;
     in-out property <string> home-progress-text: "";
     in-out property <string> home-progress-item: "";
+    in-out property <float> home-phase: 0;
+    in-out property <length> home-item-w: 0px;
 
     // ── C 盘清理 ──
     in-out property <string> disk-title: "C盘清理";
@@ -178,6 +182,7 @@ export component Shell inherits Window {
 
     // ── 守静 ──
     in-out property <bool> set-recycle: true;
+    in-out property <bool> set-fast-cache: true;
     in-out property <bool> set-manifest: true;
     in-out property <bool> set-tray: true;
     in-out property <[string]> set-exclusions: [];
@@ -188,6 +193,7 @@ export component Shell inherits Window {
     in-out property <string> about-version: "";
 
     callback win-cmd(string);
+    callback rail-toggle();
     callback goto(int);
     callback home-clean();
     callback home-pick(int);
@@ -217,6 +223,7 @@ export component Shell inherits Window {
     callback gz-load();
     callback gz-more();
     callback set-recycle-toggle();
+    callback set-fast-cache-toggle();
     callback set-manifest-toggle();
     callback set-tray-toggle();
     callback set-open-path(string);
@@ -228,9 +235,9 @@ export component Shell inherits Window {
         width: parent.width;
         height: parent.height;
 
-        // ── 自绘标题栏（40px）：左边墨、右边纸 ──
+        // ── 自绘标题栏（44px）：左边墨、右边纸 ──
         Rectangle {
-            height: 40px;
+            height: 44px;
             background: transparent;
 
             Rectangle {
@@ -238,6 +245,7 @@ export component Shell inherits Window {
                 width: root.rail-w;
                 height: parent.height;
                 background: T.rail;
+                animate width { duration: 160ms; easing: ease-out; }
             }
             Rectangle {
                 x: root.rail-w;
@@ -246,17 +254,7 @@ export component Shell inherits Window {
                 background: T.paper;
             }
 
-            Text {
-                x: root.rail-w + 20px;
-                height: parent.height;
-                vertical-alignment: center;
-                text: "DUSTLESS   ·   " + root.page-name;
-                color: T.ink-4;
-                font-size: 10px;
-                letter-spacing: 2.6px;
-            }
-
-            // 拖拽区
+            // 拖拽区：先声明，后面那些按钮才盖在它上面（Slint 里后声明的在上层）
             TouchArea {
                 x: 0;
                 y: 0;
@@ -269,6 +267,70 @@ export component Shell inherits Window {
                 }
             }
 
+            // 展开时才有的栏顶字标
+            if root.rail-open : Text {
+                x: 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: "DUSTLESS";
+                color: #6E6A64;
+                font-size: 10px;
+                letter-spacing: 3px;
+            }
+
+            // 展开时，栏顶右侧留一个收起的钩子
+            if root.rail-open : Rectangle {
+                x: root.rail-w - 42px;
+                y: (parent.height - 30px) / 2;
+                width: 30px;
+                height: 30px;
+                border-radius: 6px;
+                background: fold-open.has-hover ? #FFFFFF10 : transparent;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: "≡";
+                    color: fold-open.has-hover ? T.rail-strong : #6E6A64;
+                    font-size: 15px;
+                }
+                fold-open := TouchArea { clicked => { root.rail-toggle(); } }
+            }
+
+            // 收起后浮在纸上的 ≡：不占黑带，鼠标靠近才显形
+            if !root.rail-open : Rectangle {
+                x: 10px;
+                y: (parent.height - 30px) / 2;
+                width: 30px;
+                height: 30px;
+                border-radius: 6px;
+                background: fold.has-hover ? #0000000A : transparent;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: "≡";
+                    color: fold.has-hover ? T.ink : T.ink-4;
+                    font-size: 15px;
+                }
+                fold := TouchArea { clicked => { root.rail-toggle(); } }
+            }
+
+            Text {
+                x: root.rail-w + (root.rail-open ? 20px : 52px);
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.page-name;
+                color: T.ink-4;
+                font-size: 10px;
+                letter-spacing: 2.6px;
+            }
+
+            // 拖拽区已上移，这里不再重复
             // 最小化
             WinBtn {
                 x: parent.width - 132px;
@@ -300,90 +362,82 @@ export component Shell inherits Window {
         HorizontalLayout {
             vertical-stretch: 1;
 
-            // ── 左栏：常驻墨色，可折到 56 ──
+            // ── 左栏：常驻墨色，可整条折到 0 ──
             Rectangle {
                 width: root.rail-w;
                 vertical-stretch: 1;
                 background: T.rail;
-                animate width { duration: 140ms; easing: ease-out; }
+                clip: true;
+                animate width { duration: 160ms; easing: ease-out; }
 
                 VerticalLayout {
-                    width: parent.width;
+                    width: 200px;
                     height: parent.height;
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 20px;
-                    padding-bottom: 16px;
-                    spacing: 2px;
-
-                    HorizontalLayout {
-                        height: 36px;
-                        padding-left: root.rail-open ? 8px : 0px;
-                        spacing: 8px;
-                        // 折叠开关：展开时在左，收起时只剩它
-                        Rectangle {
-                            width: root.rail-open ? 24px : parent.width;
-                            height: 24px;
-                            border-radius: 4px;
-                            background: col.has-hover ? #FFFFFF12 : transparent;
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                text: "≡";
-                                color: #8E8B85;
-                                font-size: 15px;
-                            }
-                            col := TouchArea { clicked => { root.rail-open = !root.rail-open; } }
-                        }
-                        if root.rail-open : Text {
-                            text: "DUSTLESS";
-                            color: #5E5A54;
-                            font-size: 10px;
-                            letter-spacing: 3px;
-                            vertical-alignment: center;
-                        }
-                        if root.rail-open : Rectangle { horizontal-stretch: 1; }
-                    }
-
-                    Rectangle { height: 16px; }
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 8px;
+                    padding-bottom: 18px;
+                    spacing: 1px;
 
                     NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
                     NavRow { label: "C 盘清理"; short: "C"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
                     NavRow { label: "自定义清理"; short: "自"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
+
+                    // 分组：一道极淡的细线 + 一枚小字
+                    Rectangle {
+                        height: 1px;
+                        width: parent.width - 8px;
+                        background: #FFFFFF10;
+                    }
+                    Rectangle { height: 24px; }
+                    Text {
+                        height: 16px;
+                        text: "工具";
+                        color: #5A5650;
+                        font-size: 9.5px;
+                        font-family: "OmniSerif";
+                        letter-spacing: 3px;
+                        horizontal-alignment: left;
+                    }
+                    Rectangle { height: 6px; }
+
                     NavRow { label: "应用搬家"; short: "移"; wide: root.rail-open; active: root.page == 3; picked => { root.goto(3); } }
                     NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
 
                     Rectangle { vertical-stretch: 1; }
 
+                    Rectangle {
+                        height: 1px;
+                        width: parent.width - 8px;
+                        background: #FFFFFF10;
+                    }
+                    Rectangle { height: 10px; }
+
                     NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
                     NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
 
-                    Rectangle { height: 14px; visible: root.rail-open; }
+                    Rectangle { height: 16px; }
 
                     VerticalLayout {
-                        visible: root.rail-open;
-                        padding-left: 14px;
-                        padding-right: 4px;
-                        spacing: 7px;
+                        padding-left: 6px;
+                        padding-right: 2px;
+                        spacing: 6px;
                         Text {
-                            text: "时时勤拂拭，勿使惹尘埃。";
+                            text: "时时勤拂拭";
                             color: #6E6A64;
-                            font-size: 11px;
+                            font-size: 10.5px;
                             font-family: "OmniSerif";
-                            letter-spacing: 0.5px;
+                            letter-spacing: 1.2px;
                             wrap: no-wrap;
                             overflow: elide;
                         }
                         Text {
-                            text: "Sweep each day, lest dust gather.";
-                            color: #4A4741;
-                            font-size: 9.5px;
+                            text: "Sweep each day,\nlest dust gather.";
+                            color: #46433E;
+                            font-size: 9px;
                             font-family: "OmniSerif Italic";
                             letter-spacing: 0.2px;
                             wrap: no-wrap;
-                            overflow: elide;
                         }
                     }
                 }
@@ -416,6 +470,8 @@ export component Shell inherits Window {
                     progress: root.home-progress;
                     progress-text: root.home-progress-text;
                     progress-item: root.home-progress-item;
+                    phase: root.home-phase;
+                    item-w: root.home-item-w;
                     pick(m) => { root.home-pick(m); }
                     sweep => { root.home-clean(); }
                     observe => { root.home-observe(); }
@@ -515,12 +571,14 @@ export component Shell inherits Window {
                     width: content.width;
                     height: content.height;
                     recycle: root.set-recycle;
+                    fast-cache: root.set-fast-cache;
                     manifest: root.set-manifest;
                     tray-on-close: root.set-tray;
                     exclusions: root.set-exclusions;
                     version: root.set-version;
                     hint: root.set-hint;
                     toggle-recycle => { root.set-recycle-toggle(); }
+                    toggle-fast-cache => { root.set-fast-cache-toggle(); }
                     toggle-manifest => { root.set-manifest-toggle(); }
                     toggle-tray => { root.set-tray-toggle(); }
                     open-path(k) => { root.set-open-path(k); }

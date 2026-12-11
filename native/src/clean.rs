@@ -359,7 +359,9 @@ pub(crate) fn run_clean_options_with(
     let before = measure_c_free().ok();
     let mut result = CleanResult::new();
     let mut plan = CleanupPlan::default();
-    let mut seen = Vec::new();
+    // 缓存/临时文件走直接删；回收站留给用户在「自度」里自己指定的路径
+    plan.set_direct(crate::config::fast_cache());
+    let mut seen: Vec<CleanOption> = Vec::new();
     let mut registry_keys = Vec::new();
     // Collect all rules before changing files, including Winapp2 detection.
     for option in options {
@@ -384,6 +386,8 @@ pub(crate) fn run_clean_options_with(
         None => plan.run(),
     });
     crate::winapp2::clean_registry_keys(&registry_keys);
+    // 清单是带缓冲写的，跑完必须落一次盘，撤销才读得到
+    crate::manifest::flush();
     for option in seen {
         match option {
             CleanOption::RestorePoints => result.merge(clean_restore_points()),

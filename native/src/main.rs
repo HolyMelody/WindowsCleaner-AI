@@ -157,6 +157,16 @@ fn human(bytes: u64) -> String {
     }
 }
 
+/// 估一行文字在 9.5px 下的宽度，只为判断「这一行是否超宽，要不要走马灯」。
+/// 精确到 1px 没有意义，宽了就往左挪，窄了就不动。
+fn text_width_px(s: &str) -> f32 {
+    const CJK: f32 = 9.6;
+    const ASCII: f32 = 5.4;
+    s.chars()
+        .map(|c| if (c as u32) > 0x2E80 { CJK } else { ASCII })
+        .sum()
+}
+
 /// 黄庭这一轮量到的体积，按选项下标存。首页那行「可清」小字直接复用，
 /// 免得为了一行数字再把整个 C 盘扫一遍。
 static SCAN_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, u64>>> =
@@ -1161,8 +1171,7 @@ fn seed_cache(opts: &[CleanOption]) -> u64 {
     total
 }
 
-/// 清理期间那点动静：墨面按进度往上浸，八卦环一直转。
-/// 水脉只算一次（flows_light），之后每 66 ms 只改一个角度和一个透明度。
+/// 清理期间那点动静：墨面按进度往上浸，八卦环一直转，水脉按相位真的在流。
 fn start_sweep_motion(
     weak: slint::Weak<Shell>,
     p: Arc<progress::Progress>,
@@ -1178,6 +1187,7 @@ fn start_sweep_motion(
         if let Some(ui) = weak.upgrade() {
             if finished {
                 ui.set_home_water(0.0);
+                ui.set_home_phase(0.0);
                 apply_gauge(&ui, ui.get_home_frac(), 0.0);
             } else {
                 // 总量未知时也给一点水位，让人知道在动
@@ -1189,6 +1199,19 @@ fn start_sweep_motion(
                 };
                 ui.set_home_water(level);
                 apply_gauge(&ui, ui.get_home_frac(), (tick.get() * 15.0) % 360.0);
+
+                // 跑马灯：3 秒走完一轮
+                ui.set_home_phase((tick.get() * 66.0 / 3000.0) % 1.0);
+
+                // 水脉只给甲：别的读法不画，省一份几何
+                if ui.get_home_mode() == 0 {
+                    let phase = tick.get() * 66.0 / 1000.0;
+                    let flows = gauge::water(phase);
+                    ui.set_home_flows(ModelRc::new(VecModel::from(flows)));
+                } else if ui.get_home_flows().row_count() != 0 {
+                    let empty: Vec<Flow> = Vec::new();
+                    ui.set_home_flows(ModelRc::new(VecModel::from(empty)));
+                }
             }
         }
         if finished {
@@ -1229,8 +1252,46 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = Shell::new()?;
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
+
+    // 左栏折叠：状态存进配置，下次开窗还是上次的样子
+    {
+        let weak = ui.as_weak();
+        ui.on_rail_toggle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let open = !ui.get_rail_open();
+            ui.set_rail_open(open);
+            set_cfg_bool("rail_collapsed", !open);
+        });
+    }
     tray::set_close_to_tray(cfg_bool(&read_cfg(), "tray_on_close", true));
     tray::start_tray();
+
+    // 左栏是展开还是收起，认上次关窗时的样子
+    let cfg_now = read_cfg();
+    ui.set_rail_open(!cfg_bool(&cfg_now, "rail_collapsed", false));
+    ui.set_home_mode(cfg_int(&cfg_now, "home_mode", 1).clamp(0, 2));
+
+    // 开局就是收起状态时，Slint 的第一遍布局按旧的 200px 栏宽算过了，
+    // 之后只重画不重排，内容会整体右移一栏。这里在窗口出来后把尺寸轻推 1px 再推回，
+    // 逼它重新走一遍布局——肉眼看不出来。
+    if cfg_bool(&cfg_now, "rail_collapsed", false) {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(60), move || {
+            if let Some(ui) = weak.upgrade() {
+                let win = ui.window();
+                let size = win.size();
+                win.set_size(slint::PhysicalSize::new(size.width + 1, size.height));
+                let weak2 = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(50), move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        let win = ui.window();
+                        let size = win.size();
+                        win.set_size(slint::PhysicalSize::new(size.width - 1, size.height));
+                    }
+                });
+            }
+        });
+    }
 
     let started = Instant::now();
     fill_home(&ui);
@@ -1321,21 +1382,23 @@ fn main() -> Result<(), slint::PlatformError> {
                     0.0
                 };
                 ui.set_home_progress(frac);
+                // 剩多少按兆给：秒数这东西在小文件堆里外推不准，越给越离谱
+                let denom_b = snap.total_bytes.max(snap.done_bytes);
+                let left_b = denom_b.saturating_sub(snap.done_bytes);
                 ui.set_home_progress_text(format!(
-                    "已清 {}{}",
+                    "已清 {} · 约剩 {}",
                     human(snap.done_bytes),
-                    if eta > 0 {
-                        format!(" · 约剩 {eta} 秒")
-                    } else {
-                        String::new()
-                    }
+                    human(left_b.max(1024 * 1024))
                 )
                 .into());
                 ui.set_home_progress_item(snap.current.clone().into());
+                ui.set_home_item_w(text_width_px(&snap.current).into());
             });
 
-            // 墨面：水脉几何只算一次（首页自己的坐标里），之后只改整组透明度
-            ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water())));
+            // 墨面：水脉在「甲」里才流；这里先给一帧，之后由动画定时器每 66ms 重算
+            if ui.get_home_mode() == 0 {
+                ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water(0.0))));
+            }
             start_sweep_motion(ui.as_weak(), p.clone(), done.clone());
 
             let weak2 = ui.as_weak();
@@ -1383,6 +1446,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 ui.set_home_mode(m);
                 apply_gauge(&ui, ui.get_home_frac(), 0.0);
+                set_cfg_int("home_mode", m);
             }
         });
     }
@@ -1598,13 +1662,36 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--demo-progress") {
         ui.set_home_progress_on(true);
         ui.set_home_progress(0.62);
-        ui.set_home_progress_text("已清 6.1 GB / 9.8 GB · 约剩 42 秒".into());
-        ui.set_home_progress_item(r"正在清 C:\Users\…\AppData\Local\Temp\chrome_cache\f_00a1.dat".into());
+        ui.set_home_progress_text("已清 6.1 GB · 约剩 3.7 GB".into());
+        let demo_item = r"C:\Users\xyh\AppData\Local\Temp\chrome_cache\Default\Cache\f_00a1.dat";
+        ui.set_home_progress_item(demo_item.into());
+        ui.set_home_item_w(text_width_px(demo_item).into());
         ui.set_home_cleanable("9.8 G".into());
         ui.set_home_busy(true);
         // 顺带把黑水点亮，方便看水脉落位
-        ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water())));
+        if ui.get_home_mode() == 0 {
+            ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water(0.0))));
+        }
         ui.set_home_water(0.72);
+        // 自检时也让水真的走起来、让那一行路径真的滚起来：66ms 一帧
+        {
+            let weak = ui.as_weak();
+            let timer = Rc::new(slint::Timer::default());
+            let tick = Rc::new(Cell::new(0.0f32));
+            let timer_in = timer.clone();
+            timer.start(slint::TimerMode::Repeated, Duration::from_millis(66), move || {
+                tick.set(tick.get() + 1.0);
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_home_phase((tick.get() * 66.0 / 3000.0) % 1.0);
+                    if ui.get_home_mode() == 0 {
+                        let phase = tick.get() * 66.0 / 1000.0;
+                        ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water(phase))));
+                    }
+                }
+                let _ = &timer_in;
+            });
+            std::mem::forget(timer);
+        }
     }
     if std::env::args().any(|a| a == "--demo-gz") {
         use slint::Model;
@@ -1982,6 +2069,22 @@ fn set_cfg_bool(key: &str, value: bool) {
     write_cfg(&cfg);
 }
 
+fn cfg_int(cfg: &serde_json::Value, key: &str, fallback: i32) -> i32 {
+    cfg.get(key)
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32)
+        .unwrap_or(fallback)
+}
+
+fn set_cfg_int(key: &str, value: i32) {
+    let mut cfg = read_cfg();
+    if !cfg.is_object() {
+        cfg = serde_json::json!({});
+    }
+    cfg[key] = serde_json::Value::from(value);
+    write_cfg(&cfg);
+}
+
 const VERSION: &str = concat!("Dustless ", env!("CARGO_PKG_VERSION"), " · native");
 
 #[link(name = "shell32")]
@@ -2016,6 +2119,7 @@ fn load_settings(ui: &Shell) {
     let cfg = read_cfg();
     ui.set_set_version(VERSION.into());
     ui.set_set_recycle(cfg_bool(&cfg, "recycle", true));
+    ui.set_set_fast_cache(cfg_bool(&cfg, "fast_cache", true));
     ui.set_set_manifest(cfg_bool(&cfg, "manifest", true));
     ui.set_set_tray(cfg_bool(&cfg, "tray_on_close", true));
     ui.set_set_exclusions(ModelRc::new(VecModel::from(
@@ -2027,6 +2131,18 @@ fn load_settings(ui: &Shell) {
 }
 
 fn wire_settings(ui: &Shell) {
+    {
+        let weak = ui.as_weak();
+        ui.on_set_fast_cache_toggle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let v = !ui.get_set_fast_cache();
+            ui.set_set_fast_cache(v);
+            set_cfg_bool("fast_cache", v);
+            ui.set_set_hint(
+                format!("缓存直接删：{}（下次清理生效）", if v { "开" } else { "关" }).into(),
+            );
+        });
+    }
     {
         let weak = ui.as_weak();
         ui.on_set_recycle_toggle(move || {

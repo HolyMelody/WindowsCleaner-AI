@@ -198,17 +198,23 @@ fn strand(w0: f32, amp: f32, phase: f32, side: f32) -> String {
     s
 }
 
-/// 三层水脉，几何只算一次；清理期间只改整组透明度，是这套动画最省的动法。
-pub fn water() -> Vec<Flow> {
+/// 三层水脉。几何每帧重算（三个 61 点的折线，15fps 下可以忽略），
+/// 相位往前走，看上去水真的在流——之前只改透明度，那就是一幅静止的画。
+pub fn water(phase: f32) -> Vec<Flow> {
+    // (宽度, 基准透明度, 摆动幅度, 相位偏移, 流速)
     let defs = [
-        (30.0f32, 0.12f32, 2.0f32, 2.0f32, 0.0f32),
-        (15.0, 0.32, 2.4, 1.1, 0.0),
-        (5.0, 0.72, 3.2, 0.4, 0.0),
+        (30.0f32, 0.10f32, 2.4f32, 0.0f32, 0.55f32),
+        (15.0, 0.30, 2.9, 1.9, 0.85),
+        (5.0, 0.70, 3.6, 3.4, 1.25),
     ];
     defs.iter()
-        .map(|(w, a, amp, ph0, side)| Flow {
-            cmds: strand(*w, *amp, *ph0, *side).into(),
-            alpha: *a,
+        .map(|(w, a, amp, ph0, speed)| {
+            // 慢的那层几乎不呼吸，快的那层呼吸明显，三层不同步才像水
+            let breath = 0.78 + 0.22 * ((phase * speed * 2.0 + ph0).sin());
+            Flow {
+                cmds: strand(*w, *amp, ph0 + phase * speed * 2.4, 0.0).into(),
+                alpha: a * breath,
+            }
         })
         .collect()
 }

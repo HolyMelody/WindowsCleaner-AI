@@ -28,6 +28,9 @@ export component HomePane inherits Rectangle {
     in property <float> progress: 0;
     in property <string> progress-text: "";
     in property <string> progress-item: "";
+    // 跑马灯：phase 由 Rust 侧按 15fps 推，item-w 是那一行路径的大致宽度
+    in property <float> phase: 0;
+    in property <length> item-w: 0px;
 
     callback pick(int);
     callback sweep();
@@ -147,7 +150,8 @@ export component HomePane inherits Rectangle {
             height: 46px;
             horizontal-alignment: center;
             vertical-alignment: center;
-            text: root.busy ? "剩余 —" : "剩余 " + root.left + " GB";
+            // 清理途中也照常显示：数字只会在清完之后自己往下掉
+            text: "剩余 " + root.left + " GB";
             color: T.ink;
             font-family: "OmniSerif";
             font-size: 30px;
@@ -231,12 +235,21 @@ export component HomePane inherits Rectangle {
                     overflow: elide;
                 }
             }
-            Text {
+            // 正在清的那一项：宽度不够就横向慢慢走，够宽就静静摆着
+            item-clip := Rectangle {
                 height: 14px;
-                text: root.progress-item;
-                color: T.ink-4;
-                font-size: 9.5px;
-                overflow: elide;
+                clip: true;
+
+                Text {
+                    text: root.progress-item;
+                    x: root.item-w > item-clip.width ? -root.phase * (root.item-w + 60px) : 0px;
+                    y: 0;
+                    height: 14px;
+                    color: T.ink-4;
+                    font-size: 9.5px;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -302,7 +315,7 @@ export component HomePane inherits Rectangle {
         }
     }
 
-    // ── 黑水：从太极盘底往左流到栏边（贴盘底、按本页自身坐标，最大化也不会错位）──
+    // ── 黑水：只在「甲」这一种读法下流；从太极盘底一路流到栏边 ──
     for f in root.flows : Path {
         x: 0;
         y: dial.y + dial.height * 0.82;
@@ -312,6 +325,6 @@ export component HomePane inherits Rectangle {
         viewbox-height: 120;
         commands: f.cmds;
         fill: T.ink;
-        opacity: f.alpha * root.water;
+        opacity: (root.mode == 0 ? 1 : 0) * f.alpha * root.water;
     }
 }

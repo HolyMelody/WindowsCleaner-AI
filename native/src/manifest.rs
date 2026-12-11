@@ -60,6 +60,15 @@ pub(crate) fn record(path: &Path) {
 
 /// 同上，但体积由调用方给（目录的 metadata().len() 是 0，算过整棵树的就用这个）。
 pub(crate) fn record_sized(path: &Path, size: u64) {
+    record_batch(std::slice::from_ref(&(path.to_path_buf(), size)));
+}
+
+/// 一批一起写。原来每写一行就 flush 一次，几万个小文件就是几万次落盘；
+/// 现在走缓冲区，由调用方在一批结束时 flush 一次。
+pub(crate) fn record_batch(items: &[(PathBuf, u64)]) {
+    if items.is_empty() {
+        return;
+    }
     let Ok(mut guard) = writer().lock() else {
         return;
     };
@@ -68,8 +77,17 @@ pub(crate) fn record_sized(path: &Path, size: u64) {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_else(|_| "涤除".to_string());
-        let _ = writeln!(file, "{}\t{}\t{}", size, tag, path.display());
-        // 立刻落盘，撤销功能要在同一进程内读到刚写的清单。
-        let _ = file.flush();
+        for (path, size) in items {
+            let _ = writeln!(file, "{}\t{}\t{}", size, tag, path.display());
+        }
+    }
+}
+
+/// 把缓冲里的行落盘。撤销功能在同一进程内读清单，清理结束后必须调一次。
+pub(crate) fn flush() {
+    if let Ok(mut guard) = writer().lock() {
+        if let Some(file) = guard.as_mut() {
+            let _ = file.flush();
+        }
     }
 }

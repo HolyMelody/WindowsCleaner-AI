@@ -16,7 +16,33 @@ const NIM_DELETE: u32 = 2;
 const NIF_MESSAGE: u32 = 1;
 const NIF_ICON: u32 = 2;
 const NIF_TIP: u32 = 4;
+const NIF_GUID: u32 = 0x10;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const WM_TRAY_QUIT: u32 = WM_APP + 2;
+const HWND_BROADCAST: isize = 0xFFFF;
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+
+/// 托盘图标的固定身份。带 GUID 注册时，同一个 GUID 再注册就是覆盖，
+/// 不会像 hwnd+uid 那样每启动一次就多一枚（强杀进程时尤其明显）。
+const TRAY_GUID: [u8; 16] = [
+    0x3A, 0x1B, 0x2C, 0x6F, 0x14, 0x8D, 0x77, 0x4C, 0x9A, 0x51, 0x2E, 0x9F, 0x0C, 0x4B, 0x7D, 0x31,
+];
+
+/// 跨进程的「把主窗口叫出来」消息：广播出去，哪个实例的主窗口收到就自己蹦出来。
+/// 不靠标题找窗口，所以旧版/新版同时在也能叫出来。
+static RELAY_MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn relay_msg() -> u32 {
+    *RELAY_MSG.get_or_init(|| unsafe {
+        let name = wide("Dustless.ShowMain.v1");
+        RegisterWindowMessageW(name.as_ptr())
+    })
+}
 
 pub static EXITING: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
@@ -113,6 +139,17 @@ extern "system" {
         cy: i32,
         flags: u32,
     ) -> isize;
+    fn RegisterWindowMessageW(name: *const u16) -> u32;
+    fn SetWindowPos(
+        hwnd: isize,
+        after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn PostQuitMessage(code: i32);
 }
 
 #[repr(C)]
@@ -183,13 +220,48 @@ fn any_main_hwnd() -> isize {
     FOUND.load(Ordering::SeqCst)
 }
 pub(crate) fn show_main() {
+    // 先问一遍「谁的主窗口在」：同一进程内自己叫最省事。
+    let hwnd = main_hwnd();
+    if hwnd != 0 {
+        show_self(hwnd);
+        return;
+    }
+    // 不是自己的窗口（托盘里还活着上一个实例）：广播出去，让它自己出来。
+    unsafe {
+        PostMessageW(HWND_BROADCAST, relay_msg(), 0, 0);
+    }
     let hwnd = any_main_hwnd();
     if hwnd != 0 {
-        unsafe {
-            ShowWindow(hwnd, SW_RESTORE);
-            ShowWindow(hwnd, 5); // SW_SHOW
-            SetForegroundWindow(hwnd);
-        }
+        show_self(hwnd);
+    }
+}
+
+/// 真正把窗口顶到人眼前。
+/// 从托盘/后台叫窗口时，系统会压 SetForegroundWindow——先钉一下 topmost 再摘掉，
+/// 是绕过去的老办法；摘掉这步不能省，否则窗口会一直压在所有程序上面。
+fn show_self(hwnd: isize) {
+    unsafe {
+        ShowWindow(hwnd, SW_RESTORE);
+        ShowWindow(hwnd, 5); // SW_SHOW
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+        SetForegroundWindow(hwnd);
     }
 }
 
@@ -200,6 +272,12 @@ unsafe extern "system" fn tray_proc(hwnd: isize, msg: u32, w: usize, l: isize) -
             WM_RBUTTONUP => show_menu(hwnd),
             _ => {}
         }
+        return 0;
+    }
+    // 退出前先走这里：让托盘线程的 GetMessage 返回 0，才会执行到 NIM_DELETE，
+    // 否则每退一次就给自己留一枚死图标。
+    if msg == WM_TRAY_QUIT {
+        PostQuitMessage(0);
         return 0;
     }
     DefWindowProcW(hwnd, msg, w, l)
@@ -237,6 +315,11 @@ extern "system" {
 }
 
 unsafe extern "system" fn main_proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
+    // 第二个实例广播的那条消息：自己把窗口顶出来
+    if msg == relay_msg() {
+        show_self(hwnd);
+        return 0;
+    }
     if msg == WM_CLOSE && !EXITING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
         ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -292,6 +375,8 @@ pub fn acquire_single_instance() -> bool {
         let name = wide("Local\\OmniSweep.SingleInstance.v1");
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // 广播一条「出来吧」，不依赖标题和 pid：旧版本实例活着也照样能叫出来
+            PostMessageW(HWND_BROADCAST, relay_msg(), 0, 0);
             show_main();
             return false;
         }
@@ -343,12 +428,13 @@ pub fn start_tray() {
         {
             tip[i] = c;
         }
+        TRAY_HWND.store(hwnd, Ordering::SeqCst);
         let icon = load_icon();
         let mut data = NotifyIconDataW {
             cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
             hwnd,
             uid: 1,
-            flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            flags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_GUID,
             callback_message: WM_APP + 1,
             icon,
             tip,
@@ -358,7 +444,7 @@ pub fn start_tray() {
             version: 0,
             info_title: [0; 64],
             info_flags: 0,
-            guid: [0; 16],
+            guid: TRAY_GUID,
             balloon_icon: 0,
         };
         if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
@@ -377,8 +463,9 @@ pub fn start_tray() {
 
 
 /// 内嵌的 ICO：挑 32×32 那一档交给系统缩放，比默认的记事本图标像样。
+/// 图形是「甲」——螺旋双鱼，纸底墨鱼，和首页那枚是同一套语汇。
 fn load_icon() -> isize {
-    const ICO: &[u8] = include_bytes!("../resources/omnisweep.ico");
+    const ICO: &[u8] = include_bytes!("../resources/dustless.ico");
     if ICO.len() < 6 {
         return unsafe { LoadIconW(0, 32512 as *const u16) };
     }
@@ -509,6 +596,13 @@ pub fn hook_close_to_tray() {
 /// 真正退出（从界面里调用）。
 pub fn quit() {
     EXITING.store(true, Ordering::SeqCst);
+    // 先让托盘线程收工（它会删图标），再关窗口
+    let tray = TRAY_HWND.load(Ordering::SeqCst);
+    if tray != 0 {
+        unsafe {
+            PostMessageW(tray, WM_TRAY_QUIT, 0, 0);
+        }
+    }
     let hwnd = main_hwnd();
     if hwnd != 0 {
         unsafe {

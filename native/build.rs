@@ -5,7 +5,7 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winres::WindowsResource::new();
-        res.set_icon("resources/omnisweep.ico");
+        res.set_icon("resources/dustless.ico");
         res.set("ProductName", "Dustless");
         res.set("FileDescription", "Dustless 磁盘清理");
         res.set("LegalCopyright", "CC BY-NC-SA 4.0");
