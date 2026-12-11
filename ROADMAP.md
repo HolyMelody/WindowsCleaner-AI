@@ -708,3 +708,44 @@ v0.11.0 的界面是 Tauri 2：Rust 内核 + WebView2 渲染 React 页面。包�
 - 调试期把 debug target 放在 D 盘，反复编译把 D 盘写满（`rustc-LLVM ERROR: IO failure on output stream: no space on device`）。回收站占了 39.7 GB 是主因，先清自己的构建目录再编。
 - GUI 子系统（`windows_subsystem = "windows"`）里 `println!` 收不到东西，自动化脚本读不到任何输出；诊断日志只能落文件。`dbg_log` 因此除了 `OMNI_DEBUG_LOG` 环境变量，还认 `--dbg-log <路径>` 命令行参数。
 - 自动化点击踩了两个坑：单实例保护会让「带调试参数的新进程」直接退出（拿不到锁就 return，什么都不打印），所以必须先杀干净再启动；程序自己会按工作区摆窗口（`[max]` 那条日志显示最终落在 (-320,32)），脚本里 `SetWindowPos` 摆好的位置会被它改掉，屏幕坐标和客户区坐标对不上，点击就落到标题栏去。要点按钮还是人手动靠谱。
+
+## 二十五、v0.18.1：回收站交给系统 API，规则加路径护栏（2026-12-11）
+
+### 1. 逐条对上
+
+| 现场的问题 | 改法 |
+| --- | --- |
+| 勾了「回收站」却一点没清 | 规则写死成 `add_folder("C:\$Recycle.Bin")`，只认 C 盘；D、E 盘各有一份回收站，从来没进过范围 |
+| C 盘清了但空间没回来 | 它把回收站当普通文件夹递归删，按扩展名只删到 `$I`/`$R` 里名字碰巧以 `.tmp`/`.log`/`.cache` 结尾的部分。实测清完 `$I` 39,878 个、`$R` 只剩 36,445 个——3,433 条数据被抹、索引还挂着，点还原只会报错 |
+| 清了 C 盘的一部分 | 遍历所有固定盘（`GetDriveTypeW == 3`）逐盘清；清空本身走提权实例直删（见下），量体积走 `SHQueryRecycleBinW` |
+| 量体积要遍历几十万文件 | 改用 `SHQueryRecycleBinW` 直接问系统占用与条目数，一次调用返回 |
+| 浏览器老是掉登录态 | 「C 盘 *.log」从盘根递归，把 `User Data\...\IndexedDB\*.leveldb\000023.log`（LevelDB 写前日志，就是数据本体）和 `Sync Data\Logs` 一起删了。加路径护栏，见下 |
+
+### 2. 路径护栏（本条最要紧）
+
+`file_cleanup.rs` 新增 `PROTECTED_DIRS` 与 `is_protected_dir()`，判据是「归一化绝对路径包含某个片段」，整棵子树都进不去：
+
+`\ $Recycle.Bin \`、`\ User Data \`、`\ IndexedDB \`、`\ Local Storage \`、`\ Session Storage \`、`\ Sync Data \`、`\ Service Worker \`、`\ CacheStorage \`、`\ System Volume Information \`、`\ Windows \ WinSxS \`
+
+接入三处，保证「量的」和「删的」是同一个世界：
+
+1. `add_rule()`：规则根落在保护区就不挂，界面也不会量出一个假数字
+2. `scan_directory()`：进目录第一件事判断，不枚举、不下探
+3. `measure_within()` 的 `walk()`：统计阶段同样拦住
+
+配两条测试钉住：`protected_dirs_never_get_cleaned`（7 个必须拦 + 4 个不许误伤）、`protected_root_is_not_added_as_rule`。
+
+### 3. 实测（本机）
+
+- 现场回收站：C 15.44 GB / 76,442 件，D 45.29 GB / 353,026 件，E 19.37 GB / 45,751 件。
+- 三条路的吞吐对照（同一批 35 万件）：`SHEmptyRecycleBinW` 10 分钟只动 1.8 GB（逐文件走 shell 记账，估 5 小时）；`robocopy /MIR /MT:64` 更慢（先做完整枚举比对）；**`rd /s /q` 18 秒 / 198 秒**。
+- 真正卡住删除的不是速度，是句柄：宿主进程持有 29,757 个 `File (R--)` 只读句柄，管理员 `rd` 也全报「另一个程序正在使用此文件」。关掉句柄后 `rd` 4 秒 / 1 秒完成。
+- 最终 C、D、E 三盘合计释放 59 GB，残留 C 263 MB、D 519 MB 属 ACL 拒绝的非当前用户条目，`takeown /f /r` 后可清。
+
+### 4. 踩坑
+
+- 回收站的 `$R` 条目继承的是**原文件**的 ACL。原文件在 `C:\Windows`、`Program Files` 下的，普通用户能把它删进回收站（改父目录），却删不掉回收站里的本体（改文件本身）。所以「清空回收站」这件事天然需要管理员，或者交给系统 API。
+- 递归删回收站会产生「半坏」状态：数据没了、索引还在，用户看到空间没变但条目已经废了。这是比「什么都没删」更糟的结果。
+- 读目录的句柄会阻止删除，而枚举本身会留下句柄。盘点完再删，等于自己把自己锁住——先枚举、再关句柄、最后删，顺序不能反。
+- `rd /s /q` 对空目录树也会有部分失败：ACL 拒绝时它只报一行继续走，退出码仍然是 0，必须自己复检 `Test-Path`。
+- 测试 `flat_directory_deletes_files_on_multiple_workers` 在本机稳定少 2 个文件（2040 / 2048 字节）：Defender 实时保护锁住刚创建的临时文件，删除走 `skipped_locked` 不计入 `errors`。用 v0.18.0 原始代码对照跑同样是 2040，属既有环境问题，非本版引入。

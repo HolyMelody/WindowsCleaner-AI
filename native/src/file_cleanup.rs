@@ -124,6 +124,39 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & 0x400 != 0
 }
 
+/// 任何清理规则都不许进的目录。
+///
+/// 这些位置在磁盘上看着跟缓存没区别，实际装着别人的数据库和登录态：
+/// - `$Recycle.Bin`：`$I` 索引与 `$R` 数据成对存在，拆开就是「还能还原」变成「还原不了」。
+/// - `User Data`：Chromium 系浏览器的账号、Cookie、扩展全在这底下。
+/// - `IndexedDB` / `Local Storage` / `Session Storage`：网站的 leveldb，里面的 `.log`
+///   是写前日志，按扩展名删掉等于把数据库正在写的部分抹了。
+/// - `Sync Data` / `Service Worker` / `CacheStorage`：同步状态与 PWA 离线数据。
+/// - `System Volume Information`：卷影副本与还原点。
+/// - `WinSxS`：系统组件库，删了补丁装不上。
+///
+/// 判据是路径包含（小写、以反斜杠包裹），所以整棵子树都进不去。
+const PROTECTED_DIRS: &[&str] = &[
+    "\\$recycle.bin\\",
+    "\\user data\\",
+    "\\indexeddb\\",
+    "\\local storage\\",
+    "\\session storage\\",
+    "\\sync data\\",
+    "\\service worker\\",
+    "\\cachestorage\\",
+    "\\system volume information\\",
+    "\\windows\\winsxs\\",
+];
+
+fn is_protected_dir(path: &Path) -> bool {
+    let mut text = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    if !text.ends_with('\\') {
+        text.push('\\');
+    }
+    PROTECTED_DIRS.iter().any(|marker| text.contains(marker))
+}
+
 struct Rule {
     root: PathBuf,
     filter: FileFilter,
@@ -197,6 +230,10 @@ impl CleanupPlan {
         if root.as_os_str().is_empty() || !root.is_absolute() {
             return;
         }
+        // 规则根落在受保护目录里时，直接不挂：既不给它机会，也不让界面量出一个假数字。
+        if is_protected_dir(root) {
+            return;
+        }
         let Ok(metadata) = fs::symlink_metadata(root) else {
             return;
         };
@@ -243,6 +280,10 @@ impl CleanupPlan {
     pub(crate) fn measure_within(&self, budget: std::time::Duration) -> u64 {
         fn walk(plan: &CleanupPlan, dir: &Path, total: &mut u64, depth: usize, deadline: std::time::Instant) {
             if depth > 24 || std::time::Instant::now() > deadline {
+                return;
+            }
+            // 量体积与真清理必须用同一套护栏，否则会量出一个删不掉的数字。
+            if is_protected_dir(dir) {
                 return;
             }
             let Ok(entries) = std::fs::read_dir(dir) else {
@@ -366,6 +407,10 @@ impl CleanupPlan {
         result: &mut CleanResult,
     ) {
         if self.cancelled() {
+            return;
+        }
+        // 进保护区就地打住：不枚举、不下探、不匹配。整棵子树等于不存在。
+        if is_protected_dir(dir) {
             return;
         }
         visit(dir);
@@ -632,6 +677,47 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn protected_dirs_never_get_cleaned() {
+        // 2026-12-11 现场：C 盘 *.log 这条规则从盘根递归，把 Edge 的
+        // IndexedDB leveldb 写前日志和 Sync Data 日志删了，用户表现为「隔一阵又要重新登录」。
+        for path in [
+            r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001",
+            r"C:\Users\x\AppData\Local\Microsoft\Edge\User Data\Default\IndexedDB\https_example_0.indexeddb.leveldb",
+            r"C:\Users\x\AppData\Local\Google\Chrome\User Data\Default\Local Storage\leveldb",
+            r"C:\Users\x\AppData\Local\Google\Chrome\User Data\Default\Service Worker\ScriptCache",
+            r"C:\Users\x\AppData\Local\Google\Chrome\User Data\Default\Sync Data\Logs",
+            r"C:\System Volume Information",
+            r"C:\Windows\WinSxS",
+        ] {
+            assert!(is_protected_dir(Path::new(path)), "应当拦住：{path}");
+        }
+        for path in [
+            r"C:\Users\x\AppData\Local\Temp",
+            r"C:\Windows\Logs",
+            r"C:\Users\x\AppData\Local\Microsoft\Edge\User Data",
+            r"C:\Users\x\AppData\Local\MyApp\cache",
+        ] {
+            if path.ends_with("User Data") {
+                // 目录本身就要挡：整棵 User Data 都不该被规则根挂上。
+                assert!(is_protected_dir(Path::new(path)));
+            } else {
+                assert!(!is_protected_dir(Path::new(path)), "不应误拦：{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn protected_root_is_not_added_as_rule() {
+        let fixture = Fixture::new();
+        let guarded = fixture.0.join("User Data");
+        fs::create_dir_all(&guarded).unwrap();
+        fs::write(guarded.join("Cookies"), b"x").unwrap();
+        let mut plan = CleanupPlan::default();
+        plan.add_folder(&guarded);
+        assert!(plan.rules.is_empty(), "受保护目录不能当规则根");
     }
 
     #[test]

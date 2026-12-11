@@ -1267,6 +1267,55 @@ pub(crate) fn request_page(page: i32) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // 自检入口：--rb-test <日志> 只清回收站，验证「量」与「清」是同一个数。
+    // 放在单实例检查之前，否则主实例开着时这条命令拿不到锁、什么都不做。
+    if std::env::args().any(|a| a == "--rb-test") {
+        let args: Vec<String> = std::env::args().collect();
+        let log = args
+            .iter()
+            .position(|a| a == "--rb-test")
+            .and_then(|p| args.get(p + 1).cloned())
+            .unwrap_or_else(|| "rb-test.log".to_string());
+        let before = clean::recycle_bin_size();
+        let r = clean::run(&[CleanOption::RecycleBin]);
+        let after = clean::recycle_bin_size();
+        let out = format!(
+            "before={} freed={} after={} errors={:?} locked={} denied={}\n",
+            before, r.bytes_freed, after, r.errors, r.skipped_locked, r.skipped_denied
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+        {
+            use std::io::Write;
+            let _ = f.write_all(out.as_bytes());
+        }
+        return Ok(());
+    }
+
+    // 提权实例的入口：--clean-recycle <日志> 只做「删干净所有盘的回收站」，
+    // 把释放量写进日志给主进程读。放在单实例检查之前，否则主实例开着时它拿不到锁。
+    if std::env::args().any(|a| a == "--clean-recycle") {
+        let args: Vec<String> = std::env::args().collect();
+        let log = args
+            .iter()
+            .position(|a| a == "--clean-recycle")
+            .and_then(|p| args.get(p + 1).cloned())
+            .unwrap_or_else(|| "dustless-recycle.log".to_string());
+        let freed = clean::purge_all_recycle_bins();
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log)
+        {
+            use std::io::Write;
+            let _ = f.write_all(format!("freed={freed}\n").as_bytes());
+        }
+        return Ok(());
+    }
+
     // 第二个实例不做任何事：把已有窗口顶到前台后退出
     if !tray::acquire_single_instance() {
         return Ok(());

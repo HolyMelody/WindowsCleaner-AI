@@ -334,7 +334,8 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
         CleanOption::AiModels => crate::ai_models::append_rules(plan),
         CleanOption::SystemLeftovers => crate::system_leftover::append_rules(plan),
         CleanOption::TencentCache => crate::tencent::append_rules(plan),
-        CleanOption::RecycleBin => plan.add_folder(Path::new("C:\\$Recycle.Bin")),
+        // 回收站不挂文件夹规则：它不是普通目录，见 clean_recycle_bins 的说明。
+        CleanOption::RecycleBin => {}
         CleanOption::RestorePoints | CleanOption::Hibernation | CleanOption::Winapp2 => {}
     }
 }
@@ -394,15 +395,27 @@ pub(crate) fn run_clean_options_with(
     crate::winapp2::clean_registry_keys(&registry_keys);
     // 清单是带缓冲写的，跑完必须落一次盘，撤销才读得到
     crate::manifest::flush();
+    // 这几项释放的不一定是 C 盘：回收站在各盘各有一份，休眠文件/还原点也不一定在 C 盘。
+    // 所以先单独记，最后加回 C 盘差值的口径上，否则清 D 盘回收站会显示 0。
+    let mut off_c_freed = 0u64;
     for option in seen {
         match option {
             CleanOption::RestorePoints => result.merge(clean_restore_points()),
             CleanOption::Hibernation => result.merge(disable_hibernation()),
+            CleanOption::RecycleBin => {
+                let r = clean_recycle_bins();
+                off_c_freed = off_c_freed.saturating_add(r.bytes_freed);
+                result.merge(r);
+            }
             _ => {}
         }
     }
     if let (Some(before), Ok(after)) = (before, measure_c_free()) {
-        result.bytes_freed = after.saturating_sub(before);
+        result.bytes_freed = after
+            .saturating_sub(before)
+            .saturating_add(off_c_freed);
+    } else {
+        result.bytes_freed = result.bytes_freed.saturating_add(off_c_freed);
     }
     result
 }
@@ -468,6 +481,9 @@ pub fn measure(option: CleanOption) -> u64 {
 
 /// 带时间预算的量体积：界面逐项填行，一项最多占这么久。
 pub fn measure_within(option: CleanOption, budget: std::time::Duration) -> u64 {
+    if option == CleanOption::RecycleBin {
+        return recycle_bin_size();
+    }
     let mut plan = CleanupPlan::default();
     append_rules_for(&mut plan, option);
     plan.measure_within(budget)
@@ -503,8 +519,316 @@ pub fn run_with_cancel(
 pub fn measure_options(options: &[CleanOption], budget: std::time::Duration) -> u64 {
     let mut plan = CleanupPlan::default();
     let mut sink = CleanResult::new();
+    let mut recycle = false;
     for option in options {
+        if *option == CleanOption::RecycleBin {
+            recycle = true;
+            continue;
+        }
         add_option_rules(&mut plan, *option, &mut sink);
     }
-    plan.measure_within(budget)
+    let total = plan.measure_within(budget);
+    if recycle {
+        total.saturating_add(recycle_bin_size())
+    } else {
+        total
+    }
+}
+
+// ── 回收站 ─────────────────────────────────────────────
+// 回收站不是文件夹。每个条目是 `$I`（索引，记原始路径与删除时间）与 `$R`（数据本体）
+// 成对存在，中间还隔着 ACL：`$R` 继承的是原文件的权限，`C:\Windows` 下删过来的东西
+// 普通权限连碰都碰不到。
+//
+// 用递归删有两个后果，都真发生过：
+// 1. 按扩展名匹配时，只删掉名字碰巧以 `.tmp`/`.log`/`.cache` 结尾的那一部分，
+//    索引还在、数据没了 —— 界面上「怎么没清干净」，用户点还原还会报错。
+// 2. 拆散配对之后，剩下的条目在资源管理器里显示异常。
+//
+// 系统给了专门入口：一次一个盘，普通权限即可，不需要遍历文件名。
+
+#[repr(C)]
+struct ShQueryRbInfo {
+    cb_size: u32,
+    size: i64,
+    items: i64,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHEmptyRecycleBinW(hwnd: *mut std::ffi::c_void, root: *const u16, flags: u32) -> i32;
+    fn SHQueryRecycleBinW(root: *const u16, info: *mut ShQueryRbInfo) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDriveTypeW(root: *const u16) -> u32;
+}
+
+const SHERB_NOCONFIRMATION: u32 = 0x1;
+const SHERB_NOPROGRESSUI: u32 = 0x2;
+const SHERB_NOSOUND: u32 = 0x4;
+const DRIVE_FIXED: u32 = 3;
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 所有固定盘。回收站按盘各存一份，只清 C 盘等于只做了三分之一。
+pub(crate) fn fixed_drives() -> Vec<String> {
+    let mut drives = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        let path = wide(&root);
+        let kind = unsafe { GetDriveTypeW(path.as_ptr()) };
+        if kind == DRIVE_FIXED {
+            drives.push(root);
+        }
+    }
+    drives
+}
+
+fn query_recycle_bin(root: &str) -> Option<(u64, u64)> {
+    let path = wide(root);
+    let mut info = ShQueryRbInfo {
+        cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+        size: 0,
+        items: 0,
+    };
+    let hr = unsafe { SHQueryRecycleBinW(path.as_ptr(), &mut info) };
+    if hr != 0 {
+        return None;
+    }
+    Some((info.size.max(0) as u64, info.items.max(0) as u64))
+}
+
+/// 所有盘回收站加起来占多少字节。给「量体积」用，一次系统查询，不遍历文件。
+pub(crate) fn recycle_bin_size() -> u64 {
+    fixed_drives()
+        .iter()
+        .filter_map(|root| query_recycle_bin(root).map(|(size, _)| size))
+        .fold(0u64, |sum, size| sum.saturating_add(size))
+}
+
+/// 清空所有固定盘的回收站。
+///
+/// 走过的三条路都不通，记在这里免得下次再踩：
+/// 1. `SHEmptyRecycleBinW` 返回 S_OK 却一件都不删（实测 D 盘 3.9 GB / 7092 件、
+///    E 盘 78 MB / 780 件，各跑 61 秒 / 8 秒后大小与件数一模一样）。
+/// 2. 给它先 `CoInitializeEx(STA)`：gui 进程这个线程没有消息泵，直接把进程挂死
+///    （实测 526 秒不动，CPU 只吃了 50 秒）。
+/// 3. 非管理员直接删：`Access is denied`。回收站里的 `$R` 继承的是原文件的 ACL，
+///    原文件在 Program Files / Windows 下的，普通令牌删不动。
+///
+/// 所以：提权了自己删；没提权就拉一个提权实例来删（UAC 弹一次，用户点了才动）。
+fn clean_recycle_bins() -> CleanResult {
+    let mut result = CleanResult::new();
+    let mut pending: Vec<(String, u64)> = Vec::new();
+    for root in fixed_drives() {
+        if let Some((size, items)) = query_recycle_bin(&root) {
+            if items > 0 || size > 0 {
+                pending.push((root, size));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return result;
+    }
+
+    if !is_elevated() {
+        return match elevate_purge_recycle() {
+            Ok(freed) => {
+                result.bytes_freed = freed;
+                result
+            }
+            Err(why) => {
+                result.add_error(why);
+                result
+            }
+        };
+    }
+
+    for (root, size_before) in pending {
+        let _ = purge_recycle_dir(&root);
+        let (size_final, items_final) = query_recycle_bin(&root).unwrap_or((0, 0));
+        result.bytes_freed = result
+            .bytes_freed
+            .saturating_add(size_before.saturating_sub(size_final));
+        if items_final > 0 || size_final > 0 {
+            result.add_error(format!(
+                "{} 回收站还剩 {} 件 / {:.1} MB 删不掉，多半是被占用",
+                root,
+                items_final,
+                size_final as f64 / (1024.0 * 1024.0)
+            ));
+        }
+    }
+    result
+}
+
+/// 提权实例要干的活：把所有固定盘的回收站删干净，返回释放的字节数。
+/// 由 `--clean-recycle <日志路径>` 调用。
+pub(crate) fn purge_all_recycle_bins() -> u64 {
+    let mut freed = 0u64;
+    for root in fixed_drives() {
+        freed = freed.saturating_add(purge_recycle_dir(&root));
+    }
+    freed
+}
+
+/// 以管理员身份重新拉起自己，只做「清回收站」这一件事。
+fn elevate_purge_recycle() -> Result<u64, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("拿不到自身路径：{e}"))?;
+    let log = std::env::temp_dir().join("dustless-recycle.log");
+    let _ = std::fs::remove_file(&log);
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut std::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut std::ffi::c_void,
+        lp_id_list: *mut std::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut std::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon: *mut std::ffi::c_void,
+        h_process: *mut std::ffi::c_void,
+    }
+
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+        fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
+        fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SW_HIDE: i32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let params: Vec<u16> = format!("--clean-recycle \"{}\"", log.display())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: std::ptr::null(),
+        n_show: SW_HIDE,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(if code == 1223 {
+            "回收站要清空得用管理员权限，刚才那下取消掉了".to_string()
+        } else {
+            format!("提权失败（错误码 {code}），回收站没动")
+        });
+    }
+    if !info.h_process.is_null() {
+        unsafe {
+            WaitForSingleObject(info.h_process, INFINITE);
+            CloseHandle(info.h_process);
+        }
+    }
+    // 提权实例把释放量写进日志，主进程读回来记账
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let freed = text
+        .trim()
+        .strip_prefix("freed=")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let _ = std::fs::remove_file(&log);
+    if freed == 0 {
+        return Err("回收站没能清空：提权实例一件也没删掉".to_string());
+    }
+    Ok(freed)
+}
+
+/// 当前进程是不是提权管理员。
+fn is_elevated() -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn IsUserAnAdmin() -> i32;
+    }
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// 直接删 `X:\$Recycle.Bin\<SID>\` 下的全部条目，返回真正释放的字节数。
+/// 只在管理员身份下走这条路：普通权限删 `$R` 会被 ACL 挡住。
+pub(crate) fn purge_recycle_dir(root: &str) -> u64 {
+    let base = format!("{}$Recycle.Bin", root);
+    let Ok(sids) = std::fs::read_dir(&base) else {
+        return 0;
+    };
+    let mut freed = 0u64;
+    for sid in sids.flatten() {
+        let Ok(entries) = std::fs::read_dir(sid.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let bytes = if meta.is_dir() {
+                dir_size(&p)
+            } else {
+                meta.len()
+            };
+            let ok = if meta.is_dir() {
+                std::fs::remove_dir_all(&p).is_ok()
+            } else {
+                std::fs::remove_file(&p).is_ok()
+            };
+            if ok {
+                freed = freed.saturating_add(bytes);
+            }
+        }
+    }
+    freed
+}
+
+/// 目录里所有文件加起来多大（用于删除前记账）。
+fn dir_size(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        total = total.saturating_add(if meta.is_dir() {
+            dir_size(&entry.path())
+        } else {
+            meta.len()
+        });
+    }
+    total
 }

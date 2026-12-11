@@ -31,3 +31,6 @@ dist-ssr
 
 # 字体子集的原料（几十 MB，不入库，用 scripts/make-font-subset.py 现切）
 fonts-src/
+
+# 发行产物不入库，走 GitHub / Gitee release 附件
+release/*.exe
