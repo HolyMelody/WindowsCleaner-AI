@@ -18,6 +18,7 @@ mod move_engine;
 mod paths;
 mod progress;
 mod recycle;
+mod scan;
 mod system_leftover;
 mod tencent;
 mod tray;
@@ -1220,10 +1221,32 @@ fn start_sweep_motion(
     });
 }
 
+// 呼吸：太极盘在 0.96–1.00 之间微颤，六秒一轮。只在首页跑，别的页不白烧 CPU。
+fn start_breath(weak: slint::Weak<Shell>) {
+    let timer = Rc::new(slint::Timer::default());
+    let tick = Rc::new(Cell::new(0.0f32));
+    let timer_in = timer.clone();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
+        let _alive = &timer_in;
+        tick.set(tick.get() + 1.0);
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_page() != 0 {
+                return;
+            }
+            let phase = (tick.get() * 0.12 / 6.0) % 1.0;
+            let s = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            ui.set_home_breath(0.96 + 0.04 * s);
+        }
+    });
+}
+
 // 托盘在别的线程上，拿不到窗口句柄；把弱引用挂在 UI 线程的 thread-local 里，
 // 由托盘发一条「切到第几页」的请求，闭包回到 UI 线程再取。
 thread_local! {
     static UI_HANDLE: std::cell::RefCell<Option<slint::Weak<Shell>>> =
+        std::cell::RefCell::new(None);
+    // 正在跑的那次拂拭的取消旗；点了「停止」就置 true，工作线程自己退场
+    static CANCEL_FLAG: std::cell::RefCell<Option<Arc<AtomicBool>>> =
         std::cell::RefCell::new(None);
 }
 
@@ -1356,9 +1379,14 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_home_busy(true);
             ui.set_home_hint("正在拂拭…".into());
             ui.set_home_progress_on(true);
+            ui.set_home_clean_state(1);
+            ui.set_home_stopping(false);
             ui.set_home_progress(0.0);
             ui.set_home_progress_text("正在数…".into());
             ui.set_home_progress_item("".into());
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel.clone()));
 
             // 总量：黄庭扫过就直接用，没扫过就快速量一遍（每项 200 ms，封顶 2 s）
             let total = match sweep_cleanable() {
@@ -1385,9 +1413,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 // 剩多少按兆给：秒数这东西在小文件堆里外推不准，越给越离谱
                 let denom_b = snap.total_bytes.max(snap.done_bytes);
                 let left_b = denom_b.saturating_sub(snap.done_bytes);
+                // human(0) 给空串，前面就只剩「已清 · 约剩」，补一个 0 MB
+                let done_txt = if snap.done_bytes == 0 {
+                    "0 MB".to_string()
+                } else {
+                    human(snap.done_bytes)
+                };
                 ui.set_home_progress_text(format!(
                     "已清 {} · 约剩 {}",
-                    human(snap.done_bytes),
+                    done_txt,
                     human(left_b.max(1024 * 1024))
                 )
                 .into());
@@ -1402,19 +1436,61 @@ fn main() -> Result<(), slint::PlatformError> {
             start_sweep_motion(ui.as_weak(), p.clone(), done.clone());
 
             let weak2 = ui.as_weak();
+            let cancel_run = cancel.clone();
             std::thread::spawn(move || {
                 manifest::set_source("涤除");
-                let r = clean::run_with(&opts, p);
+                let done_b = p.snapshot().done_bytes;
+                let r = clean::run_with_cancel(&opts, p, cancel_run.clone());
+                let stopped = cancel_run.load(Ordering::SeqCst);
                 done.store(true, Ordering::SeqCst);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
+                        dbg_log(&format!("[clean] stopped={stopped} done_bytes={done_b}"));
                         ui.set_home_busy(false);
                         ui.set_home_progress_on(false);
+                        // 收尾那一滴：条走满，墨滴落下去，停 4.5 秒再回到闲态
+                        ui.set_home_progress(1.0);
+                        ui.set_home_progress_text(
+                            if stopped {
+                                "已停".to_string()
+                            } else {
+                                format!("已清 {} · 全部完成", human(done_b))
+                            }
+                            .into(),
+                        );
+                        ui.set_home_progress_item("".into());
+                        ui.set_home_clean_state(2);
+                        ui.set_home_stopping(false);
+                        CANCEL_FLAG.with(|c| *c.borrow_mut() = None);
                         ui.set_home_water(0.0);
                         let empty: Vec<Flow> = Vec::new();
                         ui.set_home_flows(ModelRc::new(VecModel::from(empty)));
                         apply_gauge(&ui, ui.get_home_frac(), 0.0);
-                        ui.set_home_hint(summary(&r).into());
+                        ui.set_home_hint(if stopped {
+                            "已停 · 清掉的部分不回滚".to_string()
+                        } else {
+                            summary(&r)
+                        }
+                        .into());
+
+                        let weak_after = ui.as_weak();
+                        let msg = if stopped {
+                            "已停 · 清掉的部分不回滚".to_string()
+                        } else {
+                            ui.get_home_hint().to_string()
+                        };
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(4500));
+                            let msg = msg;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(u) = weak_after.upgrade() {
+                                    if !u.get_home_busy() {
+                                        u.set_home_clean_state(0);
+                                        u.set_home_hint(msg.clone().into());
+                                    }
+                                }
+                            });
+                        });
                         fill_home(&ui);
                         refresh_disks_bg(ui.as_weak());
                         // 清过的项体积归零，别再拿旧数字骗人
@@ -1436,6 +1512,39 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 });
             });
+        });
+    }
+
+    // ── 概览：停止 / 收进托盘 / 关窗 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_home_stop(move || {
+            if let Some(ui) = weak.upgrade() {
+                dbg_log("[stop] flag set");
+                CANCEL_FLAG.with(|c| {
+                    if let Some(f) = c.borrow().as_ref() {
+                        f.store(true, Ordering::SeqCst);
+                    }
+                });
+                ui.set_home_stopping(true);
+                ui.set_home_hint("正在停…".into());
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_home_tray(move || {
+            if weak.upgrade().is_some() {
+                window_cmd("tray");
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_home_dismiss(move || {
+            if weak.upgrade().is_some() {
+                window_cmd("close");
+            }
         });
     }
 
@@ -1488,6 +1597,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_move(&ui);
     wire_guizang(&ui);
     wire_settings(&ui);
+    start_breath(ui.as_weak());
 
     // ── 玄同：两个仓库地址 ──
     ui.on_about_open_url(|kind| {
@@ -1543,6 +1653,40 @@ fn main() -> Result<(), slint::PlatformError> {
             "clean-test freed={} errors={:?} locked={} denied={}",
             r.bytes_freed, r.errors, r.skipped_locked, r.skipped_denied
         );
+        return Ok(());
+    }
+    // 自检入口：--clean-test-cancel <日志> 跑一遍拂拭，400ms 后按「停」，把结果写文件
+    // （GUI 子系统没有控制台，println 收不到，只能落盘）
+    if std::env::args().any(|a| a == "--clean-test-cancel") {
+        let args: Vec<String> = std::env::args().collect();
+        let log = args
+            .iter()
+            .position(|a| a == "--clean-test-cancel")
+            .and_then(|p| args.get(p + 1).cloned())
+            .unwrap_or_else(|| "clean-cancel.log".to_string());
+        let opts = sweep_options();
+        let p = progress::Progress::new();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            c2.store(true, Ordering::SeqCst);
+        });
+        let r = clean::run_with_cancel(&opts, p.clone(), cancel.clone());
+        let stopped = cancel.load(Ordering::SeqCst);
+        let mut out = format!(
+            "stopped={stopped} freed={} errors={:?} locked={} denied={}\n",
+            r.bytes_freed, r.errors, r.skipped_locked, r.skipped_denied
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+        {
+            use std::io::Write;
+            let _ = f.write_all(out.as_bytes());
+        }
+        out.clear();
         return Ok(());
     }
     // 自检入口：--undo-scope 涤除|自度 只复生某一来源
@@ -1660,6 +1804,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // 自检入口：--demo-progress / --demo-gz 用假数据看排版，不碰磁盘
     if std::env::args().any(|a| a == "--demo-progress") {
+        ui.set_home_clean_state(1);
         ui.set_home_progress_on(true);
         ui.set_home_progress(0.62);
         ui.set_home_progress_text("已清 6.1 GB · 约剩 3.7 GB".into());
@@ -1692,6 +1837,14 @@ fn main() -> Result<(), slint::PlatformError> {
             });
             std::mem::forget(timer);
         }
+    }
+    if std::env::args().any(|a| a == "--demo-done") {
+        ui.set_home_clean_state(2);
+        ui.set_home_progress_on(true);
+        ui.set_home_progress(1.0);
+        ui.set_home_progress_text("已清 9.4 GB · 约剩 0 MB".into());
+        ui.set_home_progress_item("".into());
+        ui.set_home_cleanable("9.8 G".into());
     }
     if std::env::args().any(|a| a == "--demo-gz") {
         use slint::Model;
@@ -2222,6 +2375,71 @@ fn wire_settings(ui: &Shell) {
             ui.set_set_hint(if ok { "已移除，马上生效".into() } else { "写入配置失败".into() });
         });
     }
+
+    // ── 清除缓存：只碰能再生的东西 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_set_clear_cache(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Ok(mut c) = scan_cache().lock() {
+                c.clear();
+            }
+            set_cfg_int("home_mode", 0);
+            set_cfg_bool("rail_collapsed", false);
+            ui.set_home_mode(0);
+            ui.set_rail_open(true);
+            ui.set_page(0);
+            ui.set_set_hint("已清 · 扫描记忆、窗口与折叠状态、导入历史都归零".into());
+        });
+    }
+
+    // ── 重置全部数据：连账本一起清，第二次才真动手 ──
+    {
+        let weak = ui.as_weak();
+        ui.on_set_reset_all(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_set_confirm_reset() {
+                ui.set_set_confirm_reset(true);
+                ui.set_set_hint("再点一次才真清 · 搬迁记录会一起没".into());
+                std::thread::spawn({
+                    let weak = ui.as_weak();
+                    move || {
+                        std::thread::sleep(Duration::from_millis(4000));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = weak.upgrade() {
+                                if u.get_set_confirm_reset() {
+                                    u.set_set_confirm_reset(false);
+                                    u.set_set_hint("".into());
+                                }
+                            }
+                        });
+                    }
+                });
+                return;
+            }
+            let Some(cfg) = config_path() else { return };
+            let dir = cfg.parent().map(|d| d.to_path_buf());
+            let _ = std::fs::remove_file(&cfg);
+            if let Some(d) = &dir {
+                let _ = std::fs::remove_file(d.join("last-clean.tsv"));
+                let _ = std::fs::remove_file(d.join("config.json.bak"));
+                // 搬迁账本：指针还在，账本没了就搬不回来
+                if let Ok(rd) = std::fs::read_dir(d) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_lowercase();
+                        if n.contains("journal") || n.ends_with(".moved") {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                }
+            }
+            if let Ok(mut c) = scan_cache().lock() {
+                c.clear();
+            }
+            ui.set_set_confirm_reset(false);
+            ui.set_set_hint("已重置 · 搬迁记录已清，剩下的只能手搬".into());
+        });
+    }
 }
 
 // ── 徙页 ─────────────────────────────────────────────
@@ -2581,7 +2799,19 @@ static MAXED: AtomicBool = AtomicBool::new(false);
 
 /// 临时诊断：把窗口动作写到 OMNI_DEBUG_LOG 指定的文件里（不设环境变量就什么都不做）。
 fn dbg_log(msg: &str) {
-    if let Some(path) = std::env::var_os("OMNI_DEBUG_LOG") {
+    static DBG_PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let path = DBG_PATH.get_or_init(|| {
+        // 环境变量优先；其次是命令行 --dbg-log <路径>（GUI 进程拿不到控制台，只能落文件）
+        if let Some(p) = std::env::var_os("OMNI_DEBUG_LOG") {
+            return Some(std::path::PathBuf::from(p));
+        }
+        let args: Vec<String> = std::env::args().collect();
+        args.iter()
+            .position(|a| a == "--dbg-log")
+            .and_then(|i| args.get(i + 1).cloned())
+            .map(std::path::PathBuf::from)
+    });
+    if let Some(path) = path {
         use std::io::Write;
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{msg}");

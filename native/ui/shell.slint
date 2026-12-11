@@ -66,6 +66,7 @@ component NavRow inherits Rectangle {
 component WinBtn inherits Rectangle {
     in property <string> glyph: "";
     in property <bool> danger: false;
+    in property <string> tip: "";
     callback act();
 
     width: 44px;
@@ -81,6 +82,26 @@ component WinBtn inherits Rectangle {
         text: root.glyph;
         color: hit.has-hover && root.danger ? T.paper : T.ink-3;
         font-size: 13px;
+    }
+    // 悬停文案：右对齐按钮右边缘，浮在内容区之上
+    if hit.has-hover && root.tip != "" : Rectangle {
+        z: 30;
+        x: root.width - 158px;
+        y: parent.height + 6px;
+        width: 158px;
+        height: 22px;
+        border-radius: 3px;
+        background: #1C1A17F0;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: root.tip;
+            color: #F7F5F2;
+            font-size: 10.5px;
+            letter-spacing: 0.3px;
+        }
     }
 }
 
@@ -123,6 +144,9 @@ export component Shell inherits Window {
     in-out property <float> home-progress: 0;
     in-out property <string> home-progress-text: "";
     in-out property <string> home-progress-item: "";
+    in-out property <int> home-clean-state: 0;
+    in-out property <bool> home-stopping: false;
+    in-out property <float> home-breath: 1;
     in-out property <float> home-phase: 0;
     in-out property <length> home-item-w: 0px;
 
@@ -188,6 +212,7 @@ export component Shell inherits Window {
     in-out property <[string]> set-exclusions: [];
     in-out property <string> set-version: "";
     in-out property <string> set-hint: "";
+    in-out property <bool> set-confirm-reset: false;
 
     // ── 玄同 ──
     in-out property <string> about-version: "";
@@ -196,6 +221,9 @@ export component Shell inherits Window {
     callback rail-toggle();
     callback goto(int);
     callback home-clean();
+    callback home-stop();
+    callback home-tray();
+    callback home-dismiss();
     callback home-pick(int);
     callback home-observe();
     callback home-drive(string);
@@ -226,6 +254,8 @@ export component Shell inherits Window {
     callback set-fast-cache-toggle();
     callback set-manifest-toggle();
     callback set-tray-toggle();
+    callback set-clear-cache();
+    callback set-reset-all();
     callback set-open-path(string);
     callback set-add-exclusion();
     callback set-remove-exclusion(int);
@@ -239,6 +269,8 @@ export component Shell inherits Window {
         Rectangle {
             height: 44px;
             background: transparent;
+            // 提到内容区之上，× 的悬停文案才不会被页面盖住
+            z: 10;
 
             Rectangle {
                 x: 0;
@@ -348,6 +380,7 @@ export component Shell inherits Window {
                 x: parent.width - 44px;
                 glyph: "×";
                 danger: true;
+                tip: "关闭（下次启动继续收尾）";
                 act => { root.win-cmd("close"); }
             }
             Rectangle {
@@ -470,10 +503,16 @@ export component Shell inherits Window {
                     progress: root.home-progress;
                     progress-text: root.home-progress-text;
                     progress-item: root.home-progress-item;
+                    clean-state: root.home-clean-state;
+                    stopping: root.home-stopping;
+                    breath: root.home-breath;
                     phase: root.home-phase;
                     item-w: root.home-item-w;
                     pick(m) => { root.home-pick(m); }
                     sweep => { root.home-clean(); }
+                    stop => { root.home-stop(); }
+                    to-tray => { root.home-tray(); }
+                    dismiss => { root.home-dismiss(); }
                     observe => { root.home-observe(); }
                     open-drive(l) => { root.home-drive(l); }
                 }
@@ -577,6 +616,9 @@ export component Shell inherits Window {
                     exclusions: root.set-exclusions;
                     version: root.set-version;
                     hint: root.set-hint;
+                    confirm-reset: root.set-confirm-reset;
+                    clear-cache => { root.set-clear-cache(); }
+                    reset-all => { root.set-reset-all(); }
                     toggle-recycle => { root.set-recycle-toggle(); }
                     toggle-fast-cache => { root.set-fast-cache-toggle(); }
                     toggle-manifest => { root.set-manifest-toggle(); }

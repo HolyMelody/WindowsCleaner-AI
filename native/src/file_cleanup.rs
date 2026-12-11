@@ -3,7 +3,8 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::clean::CleanResult;
 
@@ -16,7 +17,56 @@ pub(crate) enum FileFilter {
     WpsBackups,
 }
 
+/// 扩展名切片，`.gitignore` 这种点开头的名字没有扩展名，与原实现一致。
+fn extension_of(name: &[u16]) -> &[u16] {
+    match name.iter().rposition(|&unit| unit == b'.' as u16) {
+        Some(at) if at > 0 && at + 1 < name.len() => &name[at + 1..],
+        _ => &[],
+    }
+}
+
+fn lower_unit(unit: u16) -> u16 {
+    if (b'A' as u16..=b'Z' as u16).contains(&unit) {
+        unit + (b'a' - b'A') as u16
+    } else {
+        unit
+    }
+}
+
+fn eq_ascii_ci(wide: &[u16], ascii: &str) -> bool {
+    let ascii = ascii.as_bytes();
+    wide.len() == ascii.len()
+        && wide
+            .iter()
+            .zip(ascii)
+            .all(|(&w, &a)| w < 128 && lower_unit(w) == lower_unit(a as u16))
+}
+
 impl FileFilter {
+    /// 只凭文件名判定，不构造相对路径。
+    ///
+    /// 调用方传进来的目录已经过预筛（`root == dir` 或 `recursive` 覆盖该 dir），
+    /// 所以「相对层数」这一条恒为真，这里不再重复判断。
+    /// `dir_has_backup` 是「本目录相对规则根是否落在一个 backup 层下」，由调用方预算。
+    fn matches_name(&self, name: &[u16], dir_has_backup: bool) -> bool {
+        match self {
+            Self::Pattern(pattern) => {
+                if pattern == "*" {
+                    return true;
+                }
+                crate::winapp2::wildmatch(&String::from_utf16_lossy(name), pattern)
+            }
+            Self::Extensions(extensions) => {
+                let ext = extension_of(name);
+                !ext.is_empty() && extensions.iter().any(|wanted| eq_ascii_ci(ext, wanted))
+            }
+            Self::WpsBackups => {
+                let ext = extension_of(name);
+                dir_has_backup || eq_ascii_ci(ext, "bak") || eq_ascii_ci(ext, "wbk")
+            }
+        }
+    }
+
     fn matches(&self, relative: &Path) -> bool {
         let name = relative
             .file_name()
@@ -115,11 +165,22 @@ pub(crate) struct CleanupPlan {
     /// 缓存类规则直接删，不进回收站。回收站对几千个小文件是笔重税：
     /// 实测同一批 4000 个文件，进回收站 84 个/秒，直接删 3100 个/秒。
     direct: bool,
+    /// 用户点了「停止」就把这一位置起来。worker 不退出、只是不再下探不再删，
+    /// 队列自然消费完，不会留下半截的等待状态。
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl CleanupPlan {
     pub(crate) fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
+    }
+    pub(crate) fn set_cancel(&mut self, flag: Arc<AtomicBool>) {
+        self.cancel = Some(flag);
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
     pub(crate) fn add_folder(&mut self, root: &Path) {
         self.add_rule(root, FileFilter::Pattern("*".into()), true, true, false);
@@ -261,10 +322,15 @@ impl CleanupPlan {
                                 }
                             }
                             Job::Files(list) => {
-                                for (path, _) in &list {
-                                    deleting(path);
+                                if std::env::var_os("OMNI_TRACE").is_some() {
+                                    eprintln!("[delete] n={}", list.len());
                                 }
-                                delete_batch(&list, &mut partial, self.direct);
+                                if !self.cancelled() {
+                                    for (path, _) in &list {
+                                        deleting(path);
+                                    }
+                                    delete_batch(&list, &mut partial, self.direct);
+                                }
                             }
                         }
                     }
@@ -299,60 +365,90 @@ impl CleanupPlan {
         visit: &(impl Fn(&Path) + Sync),
         result: &mut CleanResult,
     ) {
+        if self.cancelled() {
+            return;
+        }
         visit(dir);
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                result.add_error(format!("Cannot read {}: {}", dir.display(), error));
-                return;
-            }
-        };
-        let mut batch = Vec::with_capacity(128);
-        let mut files: Vec<(PathBuf, u64)> = Vec::with_capacity(128);
         let dir_key = path_key(dir);
-        let active_rules: Vec<_> = self
+        let trace = std::env::var_os("OMNI_TRACE").is_some();
+        if trace {
+            eprintln!("[enter] {}", dir.display());
+        }
+
+        // 本目录能命中的规则，附带「本目录相对该规则根，路径上有没有一个 backup 层」。
+        // 预筛条件已经保证：要么 root 就是本目录（本层文件必中，层数恒为 1），
+        // 要么该规则是递归的且覆盖本目录（层数必然 ≥ 1）。所以匹配时不用再算相对路径。
+        let active: Vec<(&Rule, bool)> = self
             .rules
             .iter()
-            .filter(|rule| {
-                rule.root == dir_key || (rule.recursive && dir_key.starts_with(&rule.root))
+            .filter(|rule| rule.root == dir_key || (rule.recursive && dir_key.starts_with(&rule.root)))
+            .map(|rule| {
+                let has_backup = dir_key
+                    .strip_prefix(&rule.root)
+                    .map(|relative| {
+                        relative.components().any(|component| {
+                            component
+                                .as_os_str()
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case("backup")
+                        })
+                    })
+                    .unwrap_or(false);
+                (rule, has_backup)
             })
             .collect();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    result.add_error(format!("Cannot read entry in {}: {}", dir.display(), error));
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    result.add_error(format!("Cannot inspect {}: {}", path.display(), error));
-                    continue;
-                }
-            };
-            if is_reparse_point(&metadata) {
-                continue;
+
+        let mut batch = Vec::with_capacity(16);
+        let mut files: Vec<(PathBuf, u64)> = Vec::with_capacity(128);
+
+        let scanned = crate::scan::for_each_entry(dir, |name, attrs, size| {
+            if self.cancelled() {
+                return;
             }
-            let key = path_key(&path);
-            if metadata.is_dir() {
+            // NtQueryDirectoryFile 会把 "." 和 ".." 当普通目录项返回（read_dir 是替我们滤掉的）。
+            // 不滤掉的话 ".." 会被 needs_directory 判成「规则根的祖先」而一路向上爬，无限循环。
+            if name.len() == 1 && name[0] == b'.' as u16 {
+                return;
+            }
+            if name.len() == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16 {
+                return;
+            }
+            if attrs & crate::scan::ATTR_REPARSE_POINT != 0 {
+                return;
+            }
+            let mut path = dir.to_path_buf();
+            path.push(std::ffi::OsString::from_wide(name));
+
+            if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                // 只有目录才需要归一化 key：判断是否还有更深的规则要下探。
+                // 文件不再付这笔开销。
+                let key = path_key(&path);
                 if self.rules.iter().any(|rule| rule.needs_directory(&key)) {
                     batch.push(Job::Directory(path));
                 }
             } else {
                 visit(&path);
-                if active_rules.iter().any(|rule| rule.matches(&key)) {
-                    files.push((path, metadata.len()));
+                if active
+                    .iter()
+                    .any(|(rule, has_backup)| rule.filter.matches_name(name, *has_backup))
+                {
+                    files.push((path, size));
                 }
             }
+
             if files.len() >= 128 {
                 batch.push(Job::Files(std::mem::take(&mut files)));
             }
             if batch.len() >= 16 {
                 queue.push(&mut batch);
             }
+        });
+
+        if let Err(error) = scanned {
+            result.add_error(format!("Cannot read {}: {}", dir.display(), error));
+        }
+        if trace {
+            eprintln!("[enum done] {} files={}", dir.display(), files.len());
         }
         if !files.is_empty() {
             batch.push(Job::Files(files));

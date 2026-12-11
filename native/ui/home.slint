@@ -28,6 +28,12 @@ export component HomePane inherits Rectangle {
     in property <float> progress: 0;
     in property <string> progress-text: "";
     in property <string> progress-item: "";
+    // 清理三态：0 闲 / 1 清 / 2 完。进度区在这一态里常驻，不弹窗。
+    in property <int> clean-state: 0;
+    // 已经按过「停止」，还在等手头这一批落地
+    in property <bool> stopping: false;
+    // 呼吸：0.96 ~ 1.00，由 Rust 侧统一推，不开第二个定时器
+    in property <float> breath: 1;
     // 跑马灯：phase 由 Rust 侧按 15fps 推，item-w 是那一行路径的大致宽度
     in property <float> phase: 0;
     in property <length> item-w: 0px;
@@ -36,6 +42,9 @@ export component HomePane inherits Rectangle {
     callback sweep();
     callback open-drive(string);
     callback observe();
+    callback stop();
+    callback to-tray();
+    callback dismiss();
 
     // 盘的大小跟着窗口高度走：常规窗口 300，铺满时最多 420
     property <length> ts: min(420px, root.height * 0.47);
@@ -70,6 +79,8 @@ export component HomePane inherits Rectangle {
                 width: root.ts;
                 height: root.ts;
                 background: transparent;
+                // 呼吸：整盘在 0.96–1.00 之间微颤，只在盘上，不扩到文字
+                opacity: root.breath;
 
                 Path {
                     commands: root.black;
@@ -207,20 +218,47 @@ export component HomePane inherits Rectangle {
 
         Rectangle { height: 12px; }
 
-        // ── 进度：一根墨线，下面两行小字 ──
-        if root.progress-on : VerticalLayout {
-            height: 46px;
+        // ── 进度：一条会渗的墨线，下面两行小字，再一行状态 ──
+        if root.clean-state != 0 : VerticalLayout {
+            height: 72px;
             padding-left: 60px;
             padding-right: 60px;
             spacing: 6px;
 
-            Rectangle {
-                height: 1px;
+            // 落墨计时：墨按进度往右浸，末端积出一滴墨脚；清完那一滴掉下去。
+            // 全是同一根条的形状变化，不新增图层、不做模糊。
+            ink := Rectangle {
+                height: 3px;
+                border-radius: 2px;
                 background: T.hair;
+
                 Rectangle {
-                    width: parent.width * root.progress;
+                    width: max(3px, parent.width * root.progress);
                     height: parent.height;
+                    border-radius: 2px;
                     background: T.accent;
+                }
+                // 墨脚
+                Rectangle {
+                    x: max(0px, parent.width * root.progress - 3px);
+                    y: -2px;
+                    width: 6px;
+                    height: 7px;
+                    border-radius: 3px;
+                    background: T.accent;
+                    opacity: root.clean-state == 1 ? 0.9 : 1;
+                }
+                // 一滴到底
+                Rectangle {
+                    x: max(0px, parent.width * root.progress - 2px);
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: T.accent;
+                    y: root.clean-state == 2 ? 18px : -6px;
+                    opacity: root.clean-state == 2 ? 0 : 1;
+                    animate y { duration: 420ms; easing: ease-in; }
+                    animate opacity { duration: 260ms; delay: 260ms; }
                 }
             }
             HorizontalLayout {
@@ -251,6 +289,63 @@ export component HomePane inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            // 状态行：清理中给「收进托盘 / 停止」，清完给「关闭」
+            HorizontalLayout {
+                height: 16px;
+                spacing: 12px;
+                Text {
+                    text: root.clean-state == 2
+                        ? "清理完成 · 现在可以关了"
+                        : (root.stopping
+                            ? "正在停 · 手头这批做完就停"
+                            : "后台清理中 · 可以先最小化 · 暂时别关");
+                    color: root.clean-state == 2 ? T.ink : T.ink-2;
+                    font-size: 10.5px;
+                    letter-spacing: 0.3px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if root.clean-state == 1 : Rectangle {
+                    width: 62px;
+                    height: 16px;
+                    background: transparent;
+                    Text {
+                        text: "收进托盘";
+                        color: T.ink-3;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea { clicked => { root.to-tray(); } }
+                }
+                if root.clean-state == 1 : Rectangle {
+                    width: 46px;
+                    height: 16px;
+                    background: transparent;
+                    Text {
+                        text: root.stopping ? "停止中" : "停止";
+                        color: root.stopping ? T.ink-3 : T.accent;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea { clicked => { if !root.stopping { root.stop(); } } }
+                }
+                if root.clean-state == 2 : Rectangle {
+                    width: 40px;
+                    height: 16px;
+                    background: transparent;
+                    Text {
+                        text: "关闭";
+                        color: T.accent;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea { clicked => { root.dismiss(); } }
+                }
+            }
         }
 
         Text {
@@ -261,16 +356,17 @@ export component HomePane inherits Rectangle {
             font-size: 10px;
             letter-spacing: 0.5px;
             overflow: elide;
-            visible: !root.progress-on;
+            visible: root.clean-state == 0;
         }
 
         Rectangle { vertical-stretch: 1; }
 
-        // ── 他盘：底下一行莲台 ──
+        // ── 他盘：底下一行莲台（清理中收起来，把位置让给进度） ──
         Rectangle {
-            height: 78px;
+            height: root.clean-state == 0 ? 78px : 0px;
             width: parent.width;
             background: transparent;
+            clip: true;
 
             HorizontalLayout {
                 alignment: center;

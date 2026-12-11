@@ -12,6 +12,7 @@ export component SettingsPane inherits Rectangle {
     in-out property <[string]> exclusions: [];
     in-out property <string> version: "";
     in-out property <string> hint: "";
+    in-out property <bool> confirm-reset: false;
 
     callback toggle-recycle();
     callback toggle-fast-cache();
@@ -20,6 +21,8 @@ export component SettingsPane inherits Rectangle {
     callback open-path(string);
     callback add-exclusion();
     callback remove-exclusion(int);
+    callback clear-cache();
+    callback reset-all();
 
     VerticalLayout {
         width: parent.width;
@@ -243,6 +246,95 @@ export component SettingsPane inherits Rectangle {
             color: T.ink-2;
             font-size: 12.5px;
             TouchArea { clicked => { root.open-path("config"); } }
+        }
+
+        Rectangle { height: 8px; }
+        Rectangle { height: 1px; background: T.hair; }
+
+        // ── 清除缓存：只碰能再生的东西，没有后果 ──
+        HorizontalLayout {
+            height: 46px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "清除缓存";
+                    color: T.ink-2;
+                    font-size: 13px;
+                }
+                Text {
+                    text: "扫描记忆、窗口与折叠状态、上次停留页、导入历史。清完没有后果";
+                    color: T.ink-3;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                width: 68px;
+                height: 26px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: T.hair;
+                background: cac-hit.has-hover ? #00000008 : transparent;
+                VerticalLayout {
+                    Text {
+                        text: "清除";
+                        color: T.ink-2;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
+                cac-hit := TouchArea { clicked => { root.clear-cache(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: T.hair; }
+
+        // ── 重置全部数据：连账本一起清，第二次才真动手 ──
+        HorizontalLayout {
+            height: 46px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "重置全部数据";
+                    color: root.confirm-reset ? #A6402C : T.ink-2;
+                    font-size: 13px;
+                }
+                Text {
+                    text: root.confirm-reset
+                        ? "已搬的目录仍在目标盘、指针仍在，清掉记录后将无法一键搬回"
+                        : "连搬迁记录一起清。搬迁记录是账本，不是缓存";
+                    color: root.confirm-reset ? #A6402C : T.ink-3;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                width: root.confirm-reset ? 92px : 68px;
+                height: 26px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.confirm-reset ? #A6402C : T.hair;
+                background: root.confirm-reset ? #A6402C : (rst-hit.has-hover ? #00000008 : transparent);
+                Text {
+                    text: root.confirm-reset ? "再点一次" : "重置";
+                    color: root.confirm-reset ? T.paper : T.ink-3;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                }
+                rst-hit := TouchArea { clicked => { root.reset-all(); } }
+            }
         }
 
         Rectangle { vertical-stretch: 1; }

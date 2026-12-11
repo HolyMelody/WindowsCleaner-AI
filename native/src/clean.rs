@@ -346,14 +346,17 @@ pub(crate) fn append_rules_for(plan: &mut CleanupPlan, option: CleanOption) {
 }
 
 pub(crate) fn run_clean_options(options: &[CleanOption]) -> CleanResult {
-    run_clean_options_with(options, None)
+    run_clean_options_with(options, None, None)
 }
 
 /// 同上，但把「删到哪一件了」写进进度总线。worker 线程只动原子量，
 /// 不回主线程——几万个文件逐条刷界面会把窗口刷成「未响应」。
+/// `cancel` 由界面上的「停止」按钮置位：置位后 worker 不再下探、不再删，
+/// 队列自然消费完，已删的部分照常记进清单。
 pub(crate) fn run_clean_options_with(
     options: &[CleanOption],
     progress: Option<std::sync::Arc<crate::progress::Progress>>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> CleanResult {
     let _run = CLEAN_RUN.lock().unwrap_or_else(|error| error.into_inner());
     let before = measure_c_free().ok();
@@ -361,6 +364,9 @@ pub(crate) fn run_clean_options_with(
     let mut plan = CleanupPlan::default();
     // 缓存/临时文件走直接删；回收站留给用户在「自度」里自己指定的路径
     plan.set_direct(crate::config::fast_cache());
+    if let Some(flag) = cancel {
+        plan.set_cancel(flag);
+    }
     let mut seen: Vec<CleanOption> = Vec::new();
     let mut registry_keys = Vec::new();
     // Collect all rules before changing files, including Winapp2 detection.
@@ -481,7 +487,16 @@ pub fn run_with(
     options: &[CleanOption],
     progress: std::sync::Arc<crate::progress::Progress>,
 ) -> CleanResult {
-    run_clean_options_with(options, Some(progress))
+    run_clean_options_with(options, Some(progress), None)
+}
+
+/// 同上，但允许中途停：返回时已删的部分已入清单，未删的原样留下。
+pub fn run_with_cancel(
+    options: &[CleanOption],
+    progress: std::sync::Arc<crate::progress::Progress>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> CleanResult {
+    run_clean_options_with(options, Some(progress), Some(cancel))
 }
 
 /// 这一组选项大概能清多少：给首页那行「可清」小字用，带预算，量不完就少报。
