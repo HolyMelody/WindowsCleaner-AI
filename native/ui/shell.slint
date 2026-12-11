@@ -6,7 +6,7 @@ import { DriveRow, CleanRow, AppRow, RecRow, Tri, Flow, LotusRow, ZPath, GzRow }
 import { HomePane } from "home.slint";
 import { DiskPane } from "disk.slint";
 import { ZiduPane } from "zidu.slint";
-import { MovePane } from "move.slint";
+import { MovePane, Move2Pane, Move2Txn, KnownFolderRow } from "move.slint";
 import { GuizangPane } from "guizang.slint";
 import { SettingsPane } from "settings.slint";
 import { AboutPane } from "about.slint";
@@ -225,6 +225,29 @@ export component Shell inherits Window {
     in-out property <float> health-progress: 0;
     in-out property <string> health-scanned-at: "";
     in-out property <int> health-risk-filter: -1;
+
+    // 搬迁（事务化引擎 2）：目录级、单项、可回迁
+    in-out property <[Move2Txn]> move2-txns: [];
+    in-out property <[string]> move2-roots: [];
+    in-out property <[KnownFolderRow]> move2-folders: [];
+    in-out property <string> move2-default-root: "";
+    in-out property <string> move2-picked-root: "";
+    in-out property <string> move2-sel-name: "";
+    in-out property <string> move2-sel-path: "";
+    in-out property <string> move2-sel-size: "";
+    in-out property <string> move2-hint: "";
+    in-out property <[string]> move2-busy-procs: [];
+    in-out property <bool> move2-busy: false;
+
+    callback move2-pick-root(string);
+    callback move2-choose-root();
+    callback move2-check-source();
+    callback move2-start();
+    callback move2-resume(string);
+    callback move2-rollback(string);
+    callback move2-back(string);
+    callback move2-rescan();
+    callback move2-move-known(string);
 
     callback win-cmd(string);
     callback rail-toggle();
@@ -451,6 +474,7 @@ export component Shell inherits Window {
                     Rectangle { height: 6px; }
 
                     NavRow { label: "应用搬家"; short: "移"; wide: root.rail-open; active: root.page == 3; picked => { root.goto(3); } }
+                NavRow { label: "事务搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8; picked => { root.goto(8); } }
                     NavRow { label: "体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
                     NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
 
@@ -604,6 +628,31 @@ export component Shell inherits Window {
                     start => { root.move-start(); }
                     undo(k) => { root.move-undo(k); }
                     rescan => { root.move-rescan(); }
+                }
+
+                if root.page == 8 : Move2Pane {
+                    width: content.width;
+                    height: content.height;
+                    txns: root.move2-txns;
+                    roots: root.move2-roots;
+                    folders: root.move2-folders;
+                    default-root: root.move2-default-root;
+                    picked-root: root.move2-picked-root;
+                    sel-name: root.move2-sel-name;
+                    sel-path: root.move2-sel-path;
+                    sel-size: root.move2-sel-size;
+                    hint: root.move2-hint;
+                    busy-procs: root.move2-busy-procs;
+                    busy: root.move2-busy;
+                    pick-root(r) => { root.move2-pick-root(r); }
+                    choose-root => { root.move2-choose-root(); }
+                    check-source => { root.move2-check-source(); }
+                    start-move => { root.move2-start(); }
+                    resume(k) => { root.move2-resume(k); }
+                    rollback(k) => { root.move2-rollback(k); }
+                    back(k) => { root.move2-back(k); }
+                    rescan => { root.move2-rescan(); }
+                    move-known(k) => { root.move2-move-known(k); }
                 }
 
                 if root.page == 4 : GuizangPane {

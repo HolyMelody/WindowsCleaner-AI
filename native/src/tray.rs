@@ -371,6 +371,10 @@ unsafe extern "system" fn main_proc(hwnd: isize, msg: u32, w: usize, l: isize) -
 /// 单实例：第二个进程把已有窗口顶到前台后自己退出。
 /// 返回 true 表示这是第一个实例。
 pub fn acquire_single_instance() -> bool {
+    // 自检用：同时留一个实例跑界面截图，不影响正在用的那个。
+    if std::env::var("OMNI_NO_SINGLE").is_ok() {
+        return true;
+    }
     unsafe {
         let name = wide("Local\\OmniSweep.SingleInstance.v1");
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());

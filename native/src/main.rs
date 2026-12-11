@@ -61,6 +61,7 @@ const PAGE_GUIZANG: i32 = 4;
 const PAGE_SETTINGS: i32 = 5;
 const PAGE_ABOUT: i32 = 6;
 const PAGE_HEALTH: i32 = 7;
+const PAGE_MOVE2: i32 = 8;
 
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -1892,6 +1893,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // 注意不能叫 --health / --health-xxx：那两个前缀会被
             // health_cli 当成命令行体检入口先截走。
             "--checkup" => PAGE_HEALTH,
+            "--move-page" => PAGE_MOVE2,
             _ => continue,
         };
         let weak = ui.as_weak();
@@ -2110,6 +2112,186 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ── 事务搬迁（引擎 2）：目标根、单项搬家、单项回迁、默认目录 ──
+    {
+        fill_move2(&ui);
+
+        let weak = ui.as_weak();
+        ui.on_move2_rescan(move || {
+            if let Some(ui) = weak.upgrade() {
+                fill_move2(&ui);
+                ui.set_move2_hint("".into());
+                ui.set_move2_busy_procs(ModelRc::new(VecModel::from(
+                    Vec::<slint::SharedString>::new(),
+                )));
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_pick_root(move |root| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_move2_picked_root(root);
+            }
+        });
+
+        // 选目标根：选完就记住（每盘记忆由 target::remember 在搬迁时写）
+        let weak = ui.as_weak();
+        ui.on_move2_choose_root(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(dir) = pick_folder("选一个搬迁目标根（本地 NTFS 盘）", false) else {
+                return;
+            };
+            match move_engine2::ui::set_default(&dir) {
+                Ok(()) => {
+                    fill_move2(&ui);
+                    ui.set_move2_picked_root(dir.clone().into());
+                    ui.set_move2_hint(slint::format!("目标根已记住：{dir}").into());
+                }
+                Err(e) => ui.set_move2_hint(slint::format!("这个目录不能用：{e}").into()),
+            }
+        });
+
+        // 检查：没选源就顺手挑一个；结果回填三格 + 占用列表
+        let weak = ui.as_weak();
+        ui.on_move2_check_source(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut path = ui.get_move2_sel_path().to_string();
+            if path.is_empty() {
+                let Some(dir) = pick_folder("选要搬的目录（一次一个）", false) else {
+                    return;
+                };
+                path = dir;
+            }
+            let picked = ui.get_move2_picked_root().to_string();
+            let root = if picked.is_empty() {
+                ui.get_move2_default_root().to_string()
+            } else {
+                picked
+            };
+            ui.set_move2_hint("在查占用与体积…".into());
+            let weak2 = ui.as_weak();
+            std::thread::spawn(move || {
+                let got = std::panic::catch_unwind(|| move_engine2::ui::check(&path, &root));
+                let Ok(chk) = got else { return };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        ui.set_move2_sel_name(chk.name.clone().into());
+                        ui.set_move2_sel_path(chk.path.clone().into());
+                        ui.set_move2_sel_size(chk.size.clone().into());
+                        let busy: Vec<slint::SharedString> =
+                            chk.busy.iter().map(|s| s.as_str().into()).collect();
+                        ui.set_move2_busy_procs(ModelRc::new(VecModel::from(busy)));
+                        ui.set_move2_hint(chk.hint.clone().into());
+                    }
+                });
+            });
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_start(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let source = ui.get_move2_sel_path().to_string();
+            if source.is_empty() {
+                ui.set_move2_hint("先点「检查」挑一个目录".into());
+                return;
+            }
+            let picked = ui.get_move2_picked_root().to_string();
+            let root = if picked.is_empty() {
+                ui.get_move2_default_root().to_string()
+            } else {
+                picked
+            };
+            move2_async(&ui, "正在搬：先复制、再校验、最后建指针…", move || {
+                move_engine2::ui::run_move(&source, &root)
+            });
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_resume(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let id = id.to_string();
+                move2_async(&ui, "从上一个成功阶段接着搬…", move || {
+                    move_engine2::ui::run_resume(&id)
+                });
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_rollback(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let id = id.to_string();
+                move2_async(&ui, "把半截暂存退干净…", move || {
+                    move_engine2::ui::run_rollback(&id)
+                });
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_back(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let id = id.to_string();
+                move2_async(&ui, "把这一条搬回原位…", move || move_engine2::ui::run_back(&id));
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_move2_move_known(move |folder| {
+            let Some(ui) = weak.upgrade() else { return };
+            let picked = ui.get_move2_picked_root().to_string();
+            let root = if picked.is_empty() {
+                ui.get_move2_default_root().to_string()
+            } else {
+                picked
+            };
+            if root.is_empty() {
+                ui.set_move2_hint("先选目标根（右上「选目标根」或下面任一按钮）".into());
+                return;
+            }
+            let folder = folder.to_string();
+            move2_async(&ui, "复制 → 校验 → 改指向 → 通知系统 → 删旧目录…", move || {
+                move_engine2::ui::run_known(&folder, &root)
+            });
+        });
+    }
+
+    // 自检：--move-page 之外再给 --move-src <目录>，进页后自动跑一次「检查」，
+// 用来看体积/占用/提示这一串在真数据上的排版。
+    if std::env::args().any(|a| a == "--move-page") {
+        let argv: Vec<String> = std::env::args().collect();
+        if let Some(i) = argv.iter().position(|a| a == "--move-src") {
+            if let Some(src) = argv.get(i + 1).cloned() {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(1600), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_move2_sel_path(src.clone().into());
+                        ui.invoke_move2_check_source();
+                    }
+                });
+                // --move-act：检查完直接真搬这一条，用来看事务列表的变化
+                if argv.iter().any(|a| a == "--move-act") {
+                    let weak = ui.as_weak();
+                    slint::Timer::single_shot(Duration::from_millis(4200), move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_move2_start();
+                        }
+                    });
+                }
+            }
+        }
+        // --move-back：把最新一条事务搬回去，验证单项回迁这条链路
+        if argv.iter().any(|a| a == "--move-back") {
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(2600), move || {
+                if let Some(ui) = weak.upgrade() {
+                    use slint::Model;
+                    if let Some(row) = ui.get_move2_txns().row_data(0) {
+                        ui.invoke_move2_back(row.id);
+                    }
+                }
+            });
+        }
+    }
+
     // 主窗口出现后接管 WM_CLOSE：关窗 = 收进托盘
     // 自检：--checkup-scan 进体检页并自动跑一轮，用来看大量行的排版。
     // 放在回调注册之后才有意义——invoke_health_rescan 走的就是注册进去的那个闭包。
@@ -2128,6 +2310,76 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
+}
+
+/// 搬迁页的数据：事务、目标根快捷、六个默认目录。全是本地小文件，读起来很快。
+fn fill_move2(ui: &Shell) {
+    let rows: Vec<Move2Txn> = move_engine2::ui::txns()
+        .into_iter()
+        .map(|t| Move2Txn {
+            id: t.id.into(),
+            name: t.name.into(),
+            stage: t.stage.into(),
+            detail: t.detail.into(),
+            can_resume: t.can_resume,
+            can_rollback: t.can_rollback,
+            can_back: t.can_back,
+        })
+        .collect();
+    ui.set_move2_txns(ModelRc::new(VecModel::from(rows)));
+
+    let roots: Vec<slint::SharedString> = move_engine2::ui::roots()
+        .into_iter()
+        .map(|r| r.as_str().into())
+        .collect();
+    ui.set_move2_roots(ModelRc::new(VecModel::from(roots)));
+
+    let folders: Vec<KnownFolderRow> = move_engine2::ui::known_rows()
+        .into_iter()
+        .map(|(id, name, current)| KnownFolderRow {
+            id: id.into(),
+            name: name.into(),
+            current: current.into(),
+        })
+        .collect();
+    ui.set_move2_folders(ModelRc::new(VecModel::from(folders)));
+
+    ui.set_move2_default_root(move_engine2::ui::default_root().into());
+    let note = move_engine2::ui::onedrive_note();
+    if !note.is_empty() {
+        ui.set_move2_hint(note.into());
+    }
+}
+
+/// 搬一次可能是几十秒，扔后台线程；回来先刷事务列表，再报结果。
+fn move2_async<F>(ui: &Shell, label: &'static str, work: F)
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    if ui.get_move2_busy() {
+        return;
+    }
+    ui.set_move2_busy(true);
+    ui.set_move2_hint(label.into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        let msg = match got {
+            Ok(Ok(m)) => m,
+            Ok(Err(e)) => e,
+            Err(_) => "操作异常中止，事务记录还在，可以接着搬".to_string(),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_move2_busy(false);
+                ui.set_move2_busy_procs(ModelRc::new(VecModel::from(
+                    Vec::<slint::SharedString>::new(),
+                )));
+                fill_move2(&ui);
+                ui.set_move2_hint(msg.into());
+            }
+        });
+    });
 }
 
 /// 体检结果 → 界面行。策略取当前生效值（可能被上限夹过）。
@@ -2257,6 +2509,13 @@ fn goto(ui: &Shell, page: i32) {
             // 同样不自动扫：47 秒的事不能挂在切页上。
             if ui.get_health_rows().row_count() == 0 && !ui.get_health_busy() {
                 ui.set_health_hint("点「重新扫描」跑一轮（首轮约 45 秒，之后 10 分钟内复用缓存）".into());
+            }
+        }
+        PAGE_MOVE2 => {
+            ui.set_page_name("事务搬迁".into());
+            fill_move2(ui);
+            if ui.get_move2_hint().is_empty() && ui.get_move2_sel_path().is_empty() {
+                ui.set_move2_hint("点「检查」挑一个目录看占用与体积；事务列表里可以单项搬回".into());
             }
         }
         _ => return,

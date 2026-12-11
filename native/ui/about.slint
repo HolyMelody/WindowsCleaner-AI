@@ -68,10 +68,18 @@ export component AboutPane inherits Rectangle {
         Rectangle { height: 34px; }
 
         Text {
-            text: "Windows 磁盘清理工具。Rust + Slint 自绘界面，本地运行，不联网、不上传任何数据。";
+            text: "Windows 磁盘清理工具。Rust + Slint 自绘界面，本地运行。";
             color: T.ink-2;
             font-size: 13px;
-            wrap: word-wrap;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Text {
+            text: "不联网、不上传任何数据。";
+            color: T.ink-2;
+            font-size: 13px;
+            wrap: no-wrap;
+            overflow: elide;
         }
 
         Rectangle { height: 32px; }

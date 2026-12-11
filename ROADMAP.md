@@ -857,3 +857,53 @@ ICU4X data error: No segmentation model for complex script: Chinese/Japanese
 - 体检页的「永不动」筛选下来有 39 项，点进去只看得到，没有批量处理入口——按设计就是这个行为，但列表长，滚动性能没测过极限
 - 搬迁引擎 2 的界面（`Move2Pane`）仍只有 CLI，没接进「应用搬家」页；现有 `MovePane` 走旧引擎，两者并存
 - 那 39 项里有一部分其实可以给「人工处理建议」的文案，现在只有一个状态
+
+---
+
+## 二十八、v0.20.0：搬迁接上界面
+
+引擎 2（journal / target / known / busy / copy / link）是 v0.19.0 并进来的，但当时只有一个 `Move2Pane` 孤儿组件：`shell.slint` 没 import，`main.rs` 没属性也没回调，等于死代码。这版把它接上，并补一层界面前门。
+
+### 1. 新增 `move_engine2/ui.rs`
+
+CLI 那套是 `println!` 打完就 `return`，界面要的是「返回一句话」。所以只加一层薄门面，不复制搬运逻辑：
+
+| 门面 | 底下真正干活的 |
+| --- | --- |
+| `txns()` | `journal::list_ids` + `snapshot` + 最后阶段 |
+| `roots()` / `default_root()` / `set_default()` | `target::load` / `set_default` |
+| `known_rows()` / `onedrive_note()` | `known::FOLDERS` / `current_path` / `desktop_onedrive` |
+| `check()` | `guard::inspect` + `busy::detect` + `prepare` |
+| `run_move()` | `prepare` + `execute` + `target::remember` |
+| `run_resume()` / `run_rollback()` / `run_back()` | `run_steps` / `rollback` / `move_back` |
+| `run_known()` | `known_move`（本轮从 `cmd_known` 里提取成返回 Result 的函数，CLI 仍照旧打印） |
+
+顺带把 `cmd_known` 拆成 `known_move(folder_id, to) -> Result<String, String>`：成功一句、失败原因，界面和 CLI 共用同一份判断（含 OneDrive 拒绝、公共桌面提醒、目标已存在、容量不足）。
+
+### 2. 界面接线
+
+- `shell.slint`：import `Move2Pane` / `Move2Txn` / `KnownFolderRow`；加十二个属性（事务、根列表、默认目录、选中项、占用、busy）与九个回调；侧栏「工具」组「应用搬家」下面加「事务搬迁」（`page == 8`）；content 区加 `if root.page == 8 : Move2Pane`。
+- `main.rs`：`PAGE_MOVE2 = 8`，`goto` 里加分支（进页只读本地小文件，不扫盘）；`fill_move2()` 把三份数据灌进模型；`move2_async()` 把几十秒的搬家扔后台线程，回来先刷事务列表再报结果。
+- 三个按钮按状态收敛：没走完的才有「接着搬」「退干净」，走完且不是默认目录的才有「搬回」，两边都不占的显示「已归档」。`ui.rs` 里用最后一条 `done` 的 `direction` 判断是否已经搬回过，避免重复点。
+
+### 3. 又踩到中文 word-wrap
+
+`move.slint` 里旧 `MovePane` 的路径与提示、`about.slint` 的简介都写着 `wrap: word-wrap`。中文断行要 ICU 分词，本机 slint 没带 —— 一进搬迁页就刷满 `ICU4X data error: No segmentation model for complex script`，界面直接不响应（截图存档 `move2-page3.png`）。全部改 `no-wrap + elide`，about 那句拆成两行。
+
+### 4. 实测（debug 构建，真机）
+
+| 项 | 结果 |
+| --- | --- |
+| 页面渲染 | 207 行不涉及；事务三条、六个默认目录、目标根按钮全部正常 |
+| `--move-src D:\Wu\_ref\tmpsrc` 自动检查 | 320 KB / 40 个文件，路径与体积回填正确 |
+| `--move-act` 真搬 | 用时 1250 ms；`D:\Wu\_ref\tmpsrc` 变成 Junction，`E:\DustlessTarget\tmpsrc` 存在，40 个文件可读 |
+| `--move-back` 单项回迁 | Junction 拆掉、目标目录消失、40 个文件回到原位，行状态变「已搬回」 |
+| 桌面真实指向 | 读注册表核对：`User Shell Folders\Desktop = E:\Users\xyh\Desktop`，与界面一致 |
+
+自检口子：`--move-page`（切页）、`--move-src <目录>`（自动检查）、`--move-act`（真搬）、`--move-back`（搬最新一条）。
+
+### 5. 还没有的
+
+- 默认目录「搬回」没做：改 Known Folder 容易，回迁要连注册表值和指针一起还原，现在的 `move_back` 只处理 junction，所以这类行不给「搬回」。
+- 「应用搬家」（旧 `MovePane`，走 move_engine，带软件扫描列表）仍然并存，两者没合并成一个页。
+- 列表滚动只验了 3 行，没压到几百条。

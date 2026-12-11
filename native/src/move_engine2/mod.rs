@@ -20,6 +20,7 @@ pub mod journal;
 pub mod known;
 pub mod link;
 pub mod target;
+pub mod ui;
 
 use std::path::{Path, PathBuf};
 
@@ -764,50 +765,44 @@ fn cmd_check(path: &str) {
 }
 
 fn cmd_known(folder_id: &str, to: &str) {
+    match known_move(folder_id, to) {
+        Ok(msg) => println!("{msg}"),
+        Err(e) => println!("{e}"),
+    }
+}
+
+/// 默认目录搬运动作，界面和 CLI 共用：成功给一句话，失败给原因。
+pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     let Some(folder) = known::find(folder_id) else {
-        println!("未知的默认目录：{folder_id}（可用：desktop/downloads/music/pictures/videos/documents）");
-        return;
+        return Err(format!(
+            "未知的默认目录：{folder_id}（可用：desktop/downloads/music/pictures/videos/documents）"
+        ));
     };
     let root = PathBuf::from(to);
-    if let Err(e) = target::validate(&root) {
-        println!("目标根不可用：{e}");
-        return;
-    }
+    target::validate(&root)?;
     let Some(current) = known::current_path(folder) else {
-        println!("取不到 {} 的当前路径", folder.name);
-        return;
+        return Err(format!("取不到 {} 的当前路径", folder.name));
     };
+    let mut note = String::new();
     if folder.id == "desktop" {
         let verdict = known::desktop_onedrive();
         if verdict.redirected {
-            println!("拒绝：{}", verdict.detail);
-            println!("这个目录正被 OneDrive 备份，请先在 OneDrive 设置 → 备份 → 管理备份里关掉『桌面』，再回来搬");
-            return;
+            return Err(format!(
+                "拒绝：{}。这个目录正被 OneDrive 备份，先去 OneDrive 设置 → 备份 → 管理备份里关掉『桌面』",
+                verdict.detail
+            ));
         }
         let public = known::public_desktop_items();
         if public > 0 {
-            println!("提醒：公共桌面 C:\\Users\\Public\\Desktop 还有 {public} 项，它们不会跟着搬（所有账户共享）");
+            note = format!("；公共桌面还有 {public} 项不会跟着搬（所有账户共享）");
         }
     }
     let dest = root.join(folder.name);
     if util::exists(&dest) {
-        println!("目标已存在：{}，拒绝覆盖", dest.display());
-        return;
+        return Err(format!("目标已存在：{}，拒绝覆盖", dest.display()));
     }
     let (bytes, files, truncated) = target::footprint(&current, 20_000);
-    println!(
-        "{} 当前 {} → 目标 {}（{} / {} 个文件{}）",
-        folder.name,
-        current.display(),
-        dest.display(),
-        util::human(bytes),
-        files,
-        if truncated { "，体积统计被截断" } else { "" }
-    );
-    if let Err(e) = target::has_room(&root, bytes) {
-        println!("拒绝：{e}");
-        return;
-    }
+    target::has_room(&root, bytes)?;
 
     let id = journal::make_id(&current);
     let plan = MovePlan {
@@ -828,13 +823,7 @@ fn cmd_known(folder_id: &str, to: &str) {
         note: format!("SHSetKnownFolderPath：{}", folder.name),
     };
     let snap = snapshot_of(&plan, "known_folder");
-    let journal = match Journal::create(&id, &snap) {
-        Ok(j) => j,
-        Err(e) => {
-            println!("建 journal 失败：{e}");
-            return;
-        }
-    };
+    let journal = Journal::create(&id, &snap).map_err(|e| format!("建 journal 失败：{e}"))?;
     let _ = journal.append("reserved", serde_json::json!({"known_folder": folder.id}));
 
     // 复制 → 校验 → 指过去 → 通知 → 删旧
@@ -842,8 +831,7 @@ fn cmd_known(folder_id: &str, to: &str) {
     let dest_staging = PathBuf::from(&plan.dest_staging);
     if let Err(e) = copy::copy_tree(&current, &dest_staging, &mut stats) {
         let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": e}));
-        println!("复制失败：{e}（原目录未动）");
-        return;
+        return Err(format!("复制失败：{e}（原目录未动）"));
     }
     let _ = journal.append(
         "copy_done",
@@ -852,8 +840,7 @@ fn cmd_known(folder_id: &str, to: &str) {
     if let Err(e) = copy::verify_tree(&current, &dest_staging) {
         let _ = journal.append("failed", serde_json::json!({"stage": "verify", "error": e}));
         let _ = remove_tree(&dest_staging);
-        println!("校验失败：{e}（原目录未动）");
-        return;
+        return Err(format!("校验失败：{e}（原目录未动）"));
     }
     let _ = journal.append("verify_done", serde_json::json!({"files": stats.files}));
     if util::exists(&dest) {
@@ -861,8 +848,7 @@ fn cmd_known(folder_id: &str, to: &str) {
     }
     if let Err(e) = rename_long(&dest_staging, &dest) {
         let _ = journal.append("failed", serde_json::json!({"stage": "rename", "error": e}));
-        println!("改名失败：{e}");
-        return;
+        return Err(format!("改名失败：{e}"));
     }
     let _ = journal.append("rename_done", serde_json::json!({"dest": plan.dest}));
     match known::point_to(folder, &dest) {
@@ -873,17 +859,26 @@ fn cmd_known(folder_id: &str, to: &str) {
             let _ = journal.append("failed", serde_json::json!({"stage": "point", "error": e}));
             // 路径没改成功，把副本挪回去：不能让用户看到「两份」
             let _ = rename_long(&dest, &dest_staging);
-            println!("设置路径失败，已撤回副本：{e}");
-            return;
+            return Err(format!("设置路径失败，已撤回副本：{e}"));
         }
     }
     match remove_tree(&current) {
         Ok(()) => {
             let _ = journal.append("backup_removed", serde_json::json!({"removed": plan.source}));
             let _ = journal.append("done", serde_json::json!({"known_folder": folder.id}));
-            println!("完成：{} 已指到 {}，旧目录已删", folder.name, dest.display());
+            Ok(format!(
+                "完成：{} 已指到 {}（{} / {} 个文件{}），旧目录已删",
+                folder.name,
+                dest.display(),
+                util::human(bytes),
+                files,
+                note
+            ))
         }
-        Err(e) => println!("路径已改，但旧目录没删干净：{e}（手动删 {} 即可）", current.display()),
+        Err(e) => Ok(format!(
+            "路径已改，但旧目录没删干净：{e}（手动删 {} 即可）",
+            current.display()
+        )),
     }
 }
 
