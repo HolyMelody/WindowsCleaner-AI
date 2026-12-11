@@ -1,0 +1,680 @@
+// 单条修复。规则：
+//  - 一次只修一条，修前把 impact 原样打出来
+//  - Never 一律拒绝（只能提示人工）
+//  - 先备份到 %LOCALAPPDATA%\Dustless\backup\，备份目录写进 journal
+//  - 失败按备份回滚；回滚失败也如实报，不假装成功
+//  - 大目录超过备份上限就不备份，但必须当场说明「不可逆」
+
+use super::model::{Fix, Item, Policy, Risk};
+use super::policy::Store;
+use super::util;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use winreg::enums::*;
+use winreg::RegKey;
+
+const BACKUP_CAP: u64 = 64 * 1024 * 1024;
+
+pub struct Report {
+    pub applied: bool,
+    pub message: String,
+    pub backup: Option<PathBuf>,
+    pub journal: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BackupOp {
+    kind: String,
+    /// file / dir：原路径；reg：HIVE|KEY|VALUE
+    path: String,
+    /// 备份文件相对路径（在 backup/files/ 下）
+    #[serde(default)]
+    copy: String,
+    #[serde(default)]
+    hive: String,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    vtype: u32,
+    #[serde(default)]
+    data_hex: String,
+    #[serde(default)]
+    tree: Option<serde_json::Value>,
+    #[serde(default)]
+    absent: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BackupFile {
+    item: String,
+    fix_kind: String,
+    target: String,
+    created: String,
+    ops: Vec<BackupOp>,
+}
+
+fn base_dir() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
+        .join("Dustless")
+}
+
+fn stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    util::format_epoch(secs).replace([':', '-', ' ', 'Z'], "").replace('T', "")
+}
+
+struct Journal {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl Journal {
+    fn open(tag: &str) -> Journal {
+        let dir = base_dir().join("journal");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("fix-{}-{}.jsonl", stamp(), util::fnv8(tag)));
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
+        Journal { path, file }
+    }
+
+    fn note(&mut self, stage: &str, extra: serde_json::Value) {
+        use std::io::Write;
+        let Some(file) = self.file.as_mut() else { return };
+        let line = serde_json::json!({
+            "ts": util::format_epoch(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+            "stage": stage,
+            "data": extra,
+        });
+        let _ = writeln!(file, "{line}");
+        let _ = file.sync_data();
+    }
+}
+
+pub fn preview(item: &Item) -> String {
+    match &item.fix {
+        Some(fix) => format!(
+            "{}｜{}｜{}｜{}",
+            item.name,
+            if fix.reversible { "可回滚" } else { "不可逆" },
+            if fix.needs_admin { "需管理员" } else { "无需提权" },
+            fix.impact
+        ),
+        None => format!("{}｜没有可执行修复（只能人工处理）", item.name),
+    }
+}
+
+/// 判断这一条现在能不能动手。返回 Ok(()) 或拒绝理由。
+pub fn gate(item: &Item, store: &Store, assume_yes: bool) -> Result<(), String> {
+    if item.risk == Risk::Never {
+        return Err("Never 项不可自动修复：只能由人决定，程序不代做".into());
+    }
+    let policy = store.get(&item.id, item.risk);
+    if policy == Policy::Off {
+        return Err("这一项在设置里是「关闭」，先改回「询问」才能修".into());
+    }
+    if item.fix.is_none() {
+        return Err("这一条没有可执行修复（需要人工处理）".into());
+    }
+    if policy == Policy::Ask && !assume_yes {
+        return Err(format!(
+            "这一条是「询问」策略，需要确认。原样展示影响：{}",
+            preview(item)
+        ));
+    }
+    Ok(())
+}
+
+pub fn apply(item: &Item, assume_yes: bool, store: &mut Store) -> Report {
+    let deny = |msg: String| Report {
+        applied: false,
+        message: msg,
+        backup: None,
+        journal: None,
+    };
+    if let Err(reason) = gate(item, store, assume_yes) {
+        return deny(reason);
+    }
+    let Some(fix) = item.fix.clone() else {
+        return deny("没有可执行修复".into());
+    };
+    let mut journal = Journal::open(&item.id);
+    journal.note("plan", serde_json::json!({
+        "item": item.id,
+        "risk": item.risk.as_str(),
+        "policy": store.get(&item.id, item.risk).as_str(),
+        "fix": fix.kind,
+        "target": fix.target,
+        "impact": fix.impact,
+        "reversible": fix.reversible,
+    }));
+
+    if fix.kind == "manual" {
+        journal.note("manual_only", serde_json::json!({"command": fix.target}));
+        return Report {
+            applied: false,
+            message: format!(
+                "这一条不由程序执行，原样给你命令：{}\n影响：{}\n{}",
+                fix.target,
+                fix.impact,
+                if fix.needs_admin { "需要管理员权限。" } else { "" }
+            ),
+            backup: None,
+            journal: Some(journal.path),
+        };
+    }
+
+    let backup_dir = base_dir()
+        .join("backup")
+        .join(format!("{}-{}", stamp(), util::fnv8(&item.id)));
+    if let Err(e) = std::fs::create_dir_all(backup_dir.join("files")) {
+        return deny(format!("无法建立备份目录，未做任何改动：{e}"));
+    }
+    let mut record = BackupFile {
+        item: item.id.clone(),
+        fix_kind: fix.kind.clone(),
+        target: fix.target.clone(),
+        created: util::format_epoch(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        ),
+        ops: Vec::new(),
+    };
+    journal.note("backup_begin", serde_json::json!({"dir": backup_dir.to_string_lossy()}));
+
+    let outcome = match fix.kind.as_str() {
+        "delete_file" => delete_file(&fix, &mut record, &backup_dir),
+        "delete_dir" => delete_dir(&fix, &mut record, &backup_dir),
+        "temp_cleanup" => temp_cleanup(&fix),
+        "empty_recycle" => empty_recycle(&fix),
+        "reg_delete_value" => reg_delete_value(&fix, &mut record),
+        "reg_delete_key" => reg_delete_key(&fix, &mut record),
+        "path_entry_remove" => path_entry_remove(&fix, &mut record),
+        other => Err(format!("未知修复类型 {other}")),
+    };
+
+    let _ = std::fs::write(
+        backup_dir.join("restore.json"),
+        serde_json::to_vec_pretty(&record).unwrap_or_default(),
+    );
+
+    match outcome {
+        Ok(message) => {
+            journal.note("done", serde_json::json!({"message": message}));
+            Report {
+                applied: true,
+                message,
+                backup: Some(backup_dir),
+                journal: Some(journal.path),
+            }
+        }
+        Err(error) => {
+            journal.note("failed", serde_json::json!({"error": error}));
+            let rollback = rollback(&record, &backup_dir);
+            journal.note("rolled_back", serde_json::json!({"ok": rollback.is_ok(), "detail": format!("{rollback:?}")}));
+            Report {
+                applied: false,
+                message: format!(
+                    "修复失败：{error}\n回滚：{}",
+                    match rollback {
+                        Ok(()) => "已按备份还原".to_string(),
+                        Err(e) => format!("未能完全还原（{e}）。备份仍在 {backup_dir}", backup_dir = backup_dir.display()),
+                    }
+                ),
+                backup: Some(backup_dir),
+                journal: Some(journal.path),
+            }
+        }
+    }
+}
+
+fn delete_file(fix: &Fix, record: &mut BackupFile, dir: &Path) -> Result<String, String> {
+    let path = PathBuf::from(&fix.target);
+    if !path.is_file() {
+        return Err(format!("目标已不存在：{}", path.display()));
+    }
+    let size = std::fs::metadata(util::long_path(&path)).map(|m| m.len()).unwrap_or(0);
+    let mut copy = String::new();
+    if size <= BACKUP_CAP {
+        copy = format!("files/{}.bin", record.ops.len());
+        let dst = dir.join(&copy);
+        std::fs::copy(util::long_path(&path), util::long_path(&dst))
+            .map_err(|e| format!("备份失败，未删除：{e}"))?;
+    }
+    record.ops.push(BackupOp {
+        kind: "file".into(),
+        path: util::short(&path),
+        copy,
+        hive: String::new(),
+        key: String::new(),
+        name: String::new(),
+        vtype: 0,
+        data_hex: String::new(),
+        tree: None,
+        absent: false,
+    });
+    std::fs::remove_file(util::long_path(&path)).map_err(|e| format!("删除失败：{e}"))?;
+    Ok(format!("已删除 {}（{}）", path.display(), util::human(size)))
+}
+
+fn delete_dir(fix: &Fix, record: &mut BackupFile, dir: &Path) -> Result<String, String> {
+    let path = PathBuf::from(&fix.target);
+    if !path.is_dir() {
+        return Err(format!("目标不是目录：{}", path.display()));
+    }
+    let mut budget = util::Budget::new(30_000);
+    let size = util::tree_size(&path, &mut budget);
+    let mut copy = String::new();
+    let mut note = String::from("未备份（超过 64 MB 上限）");
+    if size.bytes <= BACKUP_CAP {
+        copy = format!("files/tree{}", record.ops.len());
+        copy_tree(&path, &dir.join(&copy))?;
+        note = "已备份整树".to_string();
+    }
+    record.ops.push(BackupOp {
+        kind: "dir".into(),
+        path: util::short(&path),
+        copy,
+        hive: String::new(),
+        key: String::new(),
+        name: String::new(),
+        vtype: 0,
+        data_hex: String::new(),
+        tree: None,
+        absent: false,
+    });
+    std::fs::remove_dir_all(util::long_path(&path)).map_err(|e| format!("删除失败：{e}"))?;
+    Ok(format!(
+        "已删除目录 {}（{}，{} 个文件，{}）",
+        path.display(),
+        util::human(size.bytes),
+        size.files,
+        note
+    ))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(util::long_path(dst)).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(util::long_path(src)).map_err(|e| e.to_string())?.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if meta.is_file() {
+            std::fs::copy(util::long_path(&from), util::long_path(&to)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn temp_cleanup(fix: &Fix) -> Result<String, String> {
+    let root = PathBuf::from(&fix.target);
+    if !root.is_dir() {
+        return Err(format!("临时目录不存在：{}", root.display()));
+    }
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86_400);
+    let mut removed = 0u64;
+    let mut bytes = 0u64;
+    let mut skipped = 0u64;
+    let mut stack = vec![root.clone()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(util::long_path(&cur)) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if util::is_reparse(&path) {
+                skipped += 1;
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let old = meta.modified().map(|t| t < cutoff).unwrap_or(false);
+            if !old {
+                continue;
+            }
+            match std::fs::remove_file(util::long_path(&path)) {
+                Ok(()) => {
+                    removed += 1;
+                    bytes += meta.len();
+                }
+                Err(_) => skipped += 1, // 正在被用，跳过，不强删
+            }
+        }
+    }
+    Ok(format!("删除 {removed} 个 7 天以上的临时文件，共 {}；{skipped} 个跳过（被占用或重解析点）", util::human(bytes)))
+}
+
+fn empty_recycle(fix: &Fix) -> Result<String, String> {
+    // 只清本账户能访问的：$Recycle.Bin\<SID>。别的账户的桶不动（也没权限）。
+    let _ = fix;
+    let sid = current_sid()?;
+    let mut removed = 0u64;
+    let mut bytes = 0u64;
+    let mut skipped = 0u64;
+    for letter in util::logical_drives() {
+        let root = PathBuf::from(format!("{letter}\\"));
+        if !util::is_fixed_volume(&root) {
+            continue;
+        }
+        let bin = PathBuf::from(format!("{letter}\\$Recycle.Bin\\{sid}"));
+        if !bin.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(util::long_path(&bin)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            let size = if meta.is_dir() {
+                let mut b = util::Budget::new(10_000);
+                util::tree_size(&path, &mut b).bytes
+            } else {
+                meta.len()
+            };
+            let result = if meta.is_dir() {
+                std::fs::remove_dir_all(util::long_path(&path))
+            } else {
+                std::fs::remove_file(util::long_path(&path))
+            };
+            match result {
+                Ok(()) => {
+                    removed += 1;
+                    bytes += size;
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        let _ = std::fs::remove_file(util::long_path(&bin.join("desktop.ini")));
+    }
+    Ok(format!("清空回收站 {removed} 项，{}；{skipped} 项跳过（权限或占用）", util::human(bytes)))
+}
+
+fn current_sid() -> Result<String, String> {
+    // whoami /user 的最后一段就是 SID；不走 WMI，也不猜。
+    let Some((code, text)) = util::run("whoami", &["/user", "/fo", "csv", "/nh"]) else {
+        return Err("取不到当前用户 SID（whoami 不可用）".into());
+    };
+    if code != 0 {
+        return Err("取不到当前用户 SID（whoami 非零退出）".into());
+    };
+    text.split(',')
+        .map(|s| s.trim().trim_matches('"'))
+        .find(|s| s.starts_with("S-1-5-"))
+        .map(|s| s.to_string())
+        .ok_or_else(|| "whoami 输出里没有 SID".to_string())
+}
+
+fn hive_of(tag: &str) -> Option<winreg::HKEY> {
+    match tag {
+        "HKCU" => Some(HKEY_CURRENT_USER),
+        "HKLM" => Some(HKEY_LOCAL_MACHINE),
+        _ => None,
+    }
+}
+
+fn reg_delete_value(fix: &Fix, record: &mut BackupFile) -> Result<String, String> {
+    let parts: Vec<&str> = fix.target.split('|').collect();
+    if parts.len() != 3 {
+        return Err("reg_delete_value 的 target 必须是 TAG|KEY|VALUE".into());
+    }
+    let hive = hive_of(parts[0]).ok_or("未知 hive")?;
+    let key = RegKey::predef(hive)
+        .open_subkey_with_flags(parts[1], KEY_READ | KEY_WRITE)
+        .map_err(|e| format!("注册表键打不开（可能需提权）：{e}"))?;
+    let raw = key.get_raw_value(parts[2]).map_err(|e| format!("值不存在：{e}"))?;
+    record.ops.push(BackupOp {
+        kind: "reg".into(),
+        path: format!("{}|{}|{}", parts[0], parts[1], parts[2]),
+        copy: String::new(),
+        hive: parts[0].into(),
+        key: parts[1].into(),
+        name: parts[2].into(),
+        vtype: raw.vtype as u32,
+        data_hex: hex_of(&raw.bytes),
+        tree: None,
+        absent: false,
+    });
+    key.delete_value(parts[2]).map_err(|e| format!("删除失败：{e}"))?;
+    Ok(format!("已删除注册表值 {}|{}|{}（原值已备份）", parts[0], parts[1], parts[2]))
+}
+
+fn reg_delete_key(fix: &Fix, record: &mut BackupFile) -> Result<String, String> {
+    let parts: Vec<&str> = fix.target.splitn(2, '|').collect();
+    if parts.len() != 2 {
+        return Err("reg_delete_key 的 target 必须是 TAG|KEY".into());
+    }
+    let hive = hive_of(parts[0]).ok_or("未知 hive")?;
+    let parent_path = match parts[1].rfind('\\') {
+        Some(i) => &parts[1][..i],
+        None => return Err("键路径没有父级".into()),
+    };
+    let leaf = &parts[1][parent_path.len() + 1..];
+    let root = RegKey::predef(hive);
+    let parent = root
+        .open_subkey_with_flags(parent_path, KEY_READ | KEY_WRITE)
+        .map_err(|e| format!("父键打不开（可能需提权）：{e}"))?;
+    let key = parent.open_subkey_with_flags(leaf, KEY_READ).map_err(|e| format!("子键打不开：{e}"))?;
+    let tree = dump_key(&key, 0);
+    record.ops.push(BackupOp {
+        kind: "regkey".into(),
+        path: format!("{}|{}", parts[0], parts[1]),
+        copy: String::new(),
+        hive: parts[0].into(),
+        key: parts[1].into(),
+        name: String::new(),
+        vtype: 0,
+        data_hex: String::new(),
+        tree: Some(tree),
+        absent: false,
+    });
+    parent.delete_subkey(leaf).map_err(|e| format!("删除失败：{e}"))?;
+    Ok(format!("已删除注册表键 {}|{}（已整键导出到备份）", parts[0], parts[1]))
+}
+
+fn path_entry_remove(fix: &Fix, record: &mut BackupFile) -> Result<String, String> {
+    let parts: Vec<&str> = fix.target.splitn(2, '|').collect();
+    if parts.len() != 2 {
+        return Err("path_entry_remove 的 target 必须是 TAG|ENTRY".into());
+    }
+    let (tag, entry) = (parts[0], parts[1]);
+    let (hive, sub) = match tag {
+        "HKCU" => (HKEY_CURRENT_USER, r"Environment".to_string()),
+        "HKLM" => (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment".to_string()),
+        _ => return Err("未知 hive".into()),
+    };
+    let key = RegKey::predef(hive)
+        .open_subkey_with_flags(&sub, KEY_READ | KEY_WRITE)
+        .map_err(|e| format!("Path 键打不开（HKLM 需提权）：{e}"))?;
+    let raw = key.get_raw_value("Path").map_err(|e| format!("Path 读不到：{e}"))?;
+    let vtype_code = raw.vtype as u32;
+    let old = util::reg_text(&key, "Path").unwrap_or_default();
+    let kept: Vec<String> = old
+        .split(';')
+        .filter(|s| !s.trim().is_empty())
+        .filter(|s| s.trim() != entry.trim())
+        .map(|s| s.trim().to_string())
+        .collect();
+    if kept.len() == old.split(';').filter(|s| !s.trim().is_empty()).count() {
+        return Err("Path 里已经没有这一段（可能刚被别处改过）".into());
+    }
+    record.ops.push(BackupOp {
+        kind: "reg".into(),
+        path: format!("{tag}|{sub}|Path"),
+        copy: String::new(),
+        hive: tag.into(),
+        key: sub.clone(),
+        name: "Path".into(),
+        vtype: vtype_code,
+        data_hex: hex_of(&raw.bytes),
+        tree: None,
+        absent: false,
+    });
+    let joined = kept.join(";");
+    set_reg_string(&key, "Path", &joined, reg_type_of(vtype_code))?;
+    Ok(format!("已从 {tag} 的 Path 移除「{entry}」；剩余 {} 段（原值已备份）", kept.len()))
+}
+
+fn set_reg_string(key: &RegKey, name: &str, value: &str, vtype: winreg::enums::RegType) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    for unit in value.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    if vtype == REG_MULTI_SZ {
+        bytes.extend_from_slice(&[0, 0]);
+    }
+    let raw = winreg::RegValue { vtype, bytes };
+    key.set_raw_value(name, &raw).map_err(|e| e.to_string())
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|c| u8::from_str_radix(&String::from_utf8_lossy(c), 16).unwrap_or(0))
+        .collect()
+}
+
+fn dump_key(key: &RegKey, depth: u32) -> serde_json::Value {
+    let mut values = Vec::new();
+    if depth < 8 {
+        for (name, value) in key.enum_values().flatten() {
+            values.push(serde_json::json!({
+                "name": name,
+                "vtype": value.vtype as u32,
+                "data_hex": hex_of(&value.bytes),
+            }));
+        }
+    }
+    let mut subs = serde_json::Map::new();
+    if depth < 8 {
+        for name in key.enum_keys().flatten() {
+            if let Ok(child) = key.open_subkey_with_flags(&name, KEY_READ) {
+                subs.insert(name, dump_key(&child, depth + 1));
+            }
+        }
+    }
+    serde_json::json!({ "values": values, "subs": subs })
+}
+
+fn restore_key(parent: &RegKey, leaf: &str, tree: &serde_json::Value) -> Result<(), String> {
+    let key = parent.create_subkey(leaf).map_err(|e| e.to_string())?.0;
+    if let Some(values) = tree.get("values").and_then(|v| v.as_array()) {
+        for value in values {
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let vtype = value.get("vtype").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let data = unhex(value.get("data_hex").and_then(|v| v.as_str()).unwrap_or(""));
+            let regtype = reg_type_of(vtype);
+            let raw = winreg::RegValue { vtype: regtype, bytes: data };
+            let _ = key.set_raw_value(name, &raw);
+        }
+    }
+    if let Some(subs) = tree.get("subs").and_then(|v| v.as_object()) {
+        for (name, child) in subs {
+            restore_key(&key, name, child)?;
+        }
+    }
+    Ok(())
+}
+
+fn reg_type_of(v: u32) -> winreg::enums::RegType {
+    use winreg::enums::*;
+    match v {
+        0 => REG_NONE,
+        1 => REG_SZ,
+        2 => REG_EXPAND_SZ,
+        3 => REG_BINARY,
+        4 => REG_DWORD,
+        7 => REG_MULTI_SZ,
+        11 => REG_QWORD,
+        _ => REG_SZ,
+    }
+}
+
+/// 按备份回滚。失败会返回具体错误，绝不吞。
+fn rollback(record: &BackupFile, dir: &Path) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for op in record.ops.iter().rev() {
+        match op.kind.as_str() {
+            "file" => {
+                if op.copy.is_empty() {
+                    errors.push(format!("{} 没有备份文件，无法还原", op.path));
+                    continue;
+                }
+                let src = dir.join(&op.copy);
+                if let Err(e) = std::fs::copy(util::long_path(&src), util::long_path(Path::new(&op.path))) {
+                    errors.push(format!("还原 {} 失败：{e}", op.path));
+                }
+            }
+            "dir" => {
+                if op.copy.is_empty() {
+                    errors.push(format!("{} 没备份（超上限），无法还原", op.path));
+                    continue;
+                }
+                if let Err(e) = copy_tree(&dir.join(&op.copy), Path::new(&op.path)) {
+                    errors.push(format!("还原目录 {} 失败：{e}", op.path));
+                }
+            }
+            "reg" => {
+                let Some(hive) = hive_of(&op.hive) else {
+                    errors.push(format!("未知 hive {}", op.hive));
+                    continue;
+                };
+                let key = match RegKey::predef(hive).open_subkey_with_flags(&op.key, KEY_WRITE) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        errors.push(format!("回滚时打不开 {}：{e}", op.key));
+                        continue;
+                    }
+                };
+                let raw = winreg::RegValue { vtype: reg_type_of(op.vtype), bytes: unhex(&op.data_hex) };
+                if let Err(e) = key.set_raw_value(&op.name, &raw) {
+                    errors.push(format!("写回 {}|{}|{} 失败：{e}", op.hive, op.key, op.name));
+                }
+            }
+            "regkey" => {
+                let Some(hive) = hive_of(&op.hive) else {
+                    errors.push(format!("未知 hive {}", op.hive));
+                    continue;
+                };
+                let Some(i) = op.key.rfind('\\') else {
+                    errors.push("键路径没有父级".into());
+                    continue;
+                };
+                let (parent_path, leaf) = (&op.key[..i], &op.key[i + 1..]);
+                let parent = match RegKey::predef(hive).open_subkey_with_flags(parent_path, KEY_WRITE) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        errors.push(format!("回滚时打不开父键 {parent_path}：{e}"));
+                        continue;
+                    }
+                };
+                if let Some(tree) = &op.tree {
+                    if let Err(e) = restore_key(&parent, leaf, tree) {
+                        errors.push(format!("还原键 {} 失败：{e}", op.key));
+                    }
+                }
+            }
+            other => errors.push(format!("未知备份操作 {other}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}

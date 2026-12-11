@@ -1,0 +1,47 @@
+=== 测试 8 空间不足 ===
+夹具：文件报告 30 GB，C 盘实际只占用 0 MB（未落盘）
+E 盘剩余 22.89 GB < 30 GB，应当提前拒绝
+输出：move2 拒绝：目标盘 E 只剩 22.89 GB，这次要 30.00 GB，留余量后需要 31.56 GB。先腾地方或换一个目标根。
+事务目录新增：
+源目录还在=True 暂存=False 目标有残留=False 目标临时=False
+源目录树 2 项未动
+=== 测试 9 进程占用 ===
+远程进程活着=True pid=11388
+move2 拒绝：这些程序正在用这个目录，先自己关掉再来：
+  [process] ping.exe：主模块在目录里：C:\Users\xyh\dustless-test\ping-app\ping.exe
+（本工具不会替你杀进程：强杀会让浏览器的 WAL、Office 的未保存文档、数据库的半写页丢数据）
+拒绝后：源还在=True 暂存=False 目标=False
+进程还在跑=True（说明没被杀）
+=== 测试 10 浏览器 User Data ===
+User Data 夹具 11 项 / 2500108 字节
+check 整目录：
+guard allow=false browser=Some("Chromium 系")
+  Chromium 系 的用户数据根不能整目录搬。整目录搬会同时破坏 Local State 里的 os_crypt 密钥和 SQLite 的 -wal 增量：密钥换掉后旧 Cookie 永久解不开，WAL 丢掉后最新登录写入消失，SingletonLock 跨盘失效还会让 profile 被判损坏、扩展设置回滚。只允许搬缓存子目录（Cache / Code Cache / GPUCache / ShaderCache / GrShaderCache / DawnCache / Service Worker\CacheStorage / 旧版本号目录）。
+占用：没有程序在用这个目录
+体积 2.4 MB / 11 个文件
+move 整目录：move2 拒绝：Chromium 系 的用户数据根不能整目录搬。整目录搬会同时破坏 Local State 里的 os_crypt 密钥和 SQLite 的 -wal 增量：密钥换掉后旧 Cookie 永久解不开，WAL 丢掉后最新登录写入消失，SingletonLock 跨盘失效还会让 profile 被判损坏、扩展设置回滚。只允许搬缓存子目录（Cache / Code Cache / GPUCache / ShaderCache / GrShaderCache / DawnCache / Service Worker\CacheStorage / 旧版本号目录）。
+check 单个缓存子目录：
+guard allow=true browser=Some("Chromium 系")
+  在 C:\Users\xyh\dustless-test\fake-chrome\User Data 用户数据里的缓存子目录，允许搬（不碰登录态）
+占用：没有程序在用这个目录
+体积 586 KB / 2 个文件
+browser-cache 白名单：
+可搬缓存子目录 7 个：
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\DawnCache :: 0 B / 0 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\GrShaderCache :: 0 B / 0 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\Cache :: 1.1 MB / 3 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\Code Cache :: 586 KB / 2 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\GPUCache :: 488 KB / 1 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\ShaderCache :: 195 KB / 1 个文件
+  \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\Service Worker\CacheStorage :: 0 B / 0 个文件
+搬 Code Cache：plan id=2026-12-11130756Z-1bb94e3a-Code-Cache
+  源      \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\Code Cache
+  暂存    \\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\.Code Cache.dustless-moving
+  目标    \\?\E:\DustlessTarget\Code Cache
+  目标根  \\?\E:\DustlessTarget
+  体积    586 KB / 2 个文件 · 浏览器缓存白名单
+  说明    浏览器缓存目录：只搬缓存，不碰 Local State / Cookies / Login Data
+done 2026-12-11130756Z-1bb94e3a-Code-Cache ms=526 源已变成 junction，指向 \\?\E:\DustlessTarget\Code Cache
+搬后：Code Cache 是链接=True；Local State 还在=True Login Data=True Cookies=True SingletonLock=True Extensions=True
+搬回：搬回完成：\\?\C:\Users\xyh\dustless-test\fake-chrome\User Data\Default\Code Cache ← \\?\E:\DustlessTarget\Code Cache，指针已拆
+搬回后 Code Cache 文件 2 项

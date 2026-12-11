@@ -1,0 +1,24 @@
+=== 测试 6/7（2026-12-11 21:04:55）；基线：2684369411 字节 / 42 项 ===
+夹具已建：2684369411 字节 / 44 项
+--- 6a 搬进 copy 阶段后强杀 ---
+事务=2026-12-11130527Z-04c3a505-kill-app 被杀前进程活着=True 观测到 copy_start=True 等了 5.9 s
+被杀瞬间最后一条={"ts":"2026-12-11 13:05:27Z","stage":"copy_start","data":{"bytes":2684369411,"dest":"\\\\?\\E:\\DustlessTarget\\.kill-app.dustless-tmp","files":42}}
+残留：staged=True tmp=True dest=False；源目录现存  字节
+--- 6b resume ---
+resume id=2026-12-11130527Z-04c3a505-kill-app 最后阶段=copy_start 上次失败=否 resume 完成：\\?\C:\Users\xyh\dustless-test\kill-app → \\?\E:\DustlessTarget\kill-app
+2026-12-11 13:05:42Z done           {"dest":"\\\\?\\E:\\DustlessTarget\\kill-app","source":"\\\\?\\C:\\Users\\xyh\\dustless-test\\kill-app"}
+resume 后：junction=True 可见 2684369411 字节 / 42 项
+resume 后运行 run.exe：'LAPTOP-UC93AMMR'
+--- 6c 搬回（复原到 C 盘）---
+搬回完成：\\?\C:\Users\xyh\dustless-test\kill-app ← \\?\E:\DustlessTarget\kill-app，指针已拆
+搬回后：junction=False 2684369411 字节 / 42 项（基线 2684369411 / 42）
+--- 7a 再搬一次，copy 阶段强杀 ---
+事务=2026-12-11130527Z-04c3a505-kill-app 被杀前进程活着=True 观测到 copy_start=True 等了 0.8 s
+被杀瞬间最后一条={"ts":"2026-12-11 13:06:00Z","stage":"done","data":{"direction":"back"}}
+残留：staged=False tmp=False dest=False；源目录现存 2684369411 字节
+--- 7b rollback ---
+rolled_back 源目录已复原：\\?\C:\Users\xyh\dustless-test\kill-app
+2026-12-11 13:06:03Z rolled_back    {"ok":true}
+rollback 后：junction=False 源 2684369411 字节 / 42 项（基线 2684369411 / 42）
+rollback 后 staged=False tmp=False dest=False
+rollback 后运行 run.exe：'LAPTOP-UC93AMMR'

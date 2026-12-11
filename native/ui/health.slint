@@ -1,0 +1,386 @@
+// 通用体检（health）：一行一个检查项，两个控件（策略 + 修复）。
+//
+// 为什么把「风险」画成三色而不是一个分数：
+// 风险是开发时定死的属性（Safe / Confirm / Never），用户改不了；
+// 能改的只有策略（Auto / Ask / Off），而且只能往更严的方向改。
+// 界面必须让人一眼看出「这一项是不是我能让它自动跑的」。
+//
+// Never 行的三个策略里，「自动」永远不可点——不是这里挡住就算完，
+// 后端 policy::clamp 同样会把 Never 的上限夹在 Ask。两处都挡，
+// 免得以后有人只改一边就把它放开了。
+//
+// 新增结构体不能进 types.slint（那文件不归本功能改），所以写在这里。
+
+import { T } from "theme.slint";
+import "../fonts/ui-serif.ttf";
+
+export struct HealthRow {
+    id: string,
+    title: string,
+    detail: string,
+    evidence: int,
+    // 0 Safe / 1 Confirm / 2 Never
+    risk: int,
+    // 0 Ok / 1 Warn / 2 Bad / 3 Unknown
+    status: int,
+    // 0 Auto / 1 Ask / 2 Off
+    policy: int,
+    fixable: bool,
+    fix-label: string,
+}
+
+export component HealthPane inherits Rectangle {
+    background: transparent;
+
+    in property <[HealthRow]> rows: [];
+    in property <string> hint: "";
+    in property <bool> busy: false;
+    in property <float> progress: 0;
+    in property <string> scanned-at: "";
+    // -1 全部 / 0 Safe / 1 Confirm / 2 Never
+    in property <int> risk-filter: -1;
+
+    callback set-policy(int, int);
+    callback fix(int);
+    callback rescan();
+    callback export-report();
+    callback filter-risk(int);
+
+    function status-text(s: int) -> string {
+        if (s == 0) { return "正常"; }
+        if (s == 1) { return "注意"; }
+        if (s == 2) { return "问题"; }
+        return "无法判断";
+    }
+
+    function status-color(s: int) -> color {
+        if (s == 0) { return T.accent-2; }
+        if (s == 1) { return T.ink-2; }
+        if (s == 2) { return T.zhu; }
+        return T.ink-4;
+    }
+
+    function risk-text(r: int) -> string {
+        if (r == 0) { return "安全"; }
+        if (r == 1) { return "需确认"; }
+        return "永不动";
+    }
+
+    function policy-text(p: int) -> string {
+        if (p == 0) { return "自动"; }
+        if (p == 1) { return "询问"; }
+        return "关闭";
+    }
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-top: 20px;
+        padding-bottom: 18px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            Text {
+                text: "通用体检";
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 2px; }
+            Text {
+                text: root.scanned-at == "" ? "按需执行，不常驻、不建全盘索引" : "上次扫描 " + root.scanned-at;
+                color: T.ink-3;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: 86px;
+                height: 26px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: #DCD8D1;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "导出报告";
+                    color: T.ink-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.export-report(); } }
+            }
+            Rectangle {
+                width: 74px;
+                height: 26px;
+                border-radius: 4px;
+                background: root.busy ? T.worn : T.accent;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.busy ? "扫描中…" : "重新扫描";
+                    color: #FFFFFF;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { if (!root.busy) { root.rescan(); } } }
+            }
+        }
+
+        Rectangle { height: 8px; }
+
+        // 风险筛选：三档名单本身就是给用户看的分类
+        HorizontalLayout {
+            height: 28px;
+            spacing: 8px;
+            Rectangle {
+                height: 26px;
+                width: 62px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.risk-filter == -1 ? T.accent : T.hair;
+                background: root.risk-filter == -1 ? T.accent : T.card;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "全部";
+                    color: root.risk-filter == -1 ? #FFFFFF : T.ink-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.filter-risk(-1); } }
+            }
+            Rectangle {
+                height: 26px;
+                width: 62px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.risk-filter == 0 ? T.accent : T.hair;
+                background: root.risk-filter == 0 ? T.accent : T.card;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "安全";
+                    color: root.risk-filter == 0 ? #FFFFFF : T.ink-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.filter-risk(0); } }
+            }
+            Rectangle {
+                height: 26px;
+                width: 62px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.risk-filter == 1 ? T.accent : T.hair;
+                background: root.risk-filter == 1 ? T.accent : T.card;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "需确认";
+                    color: root.risk-filter == 1 ? #FFFFFF : T.ink-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.filter-risk(1); } }
+            }
+            Rectangle {
+                height: 26px;
+                width: 62px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.risk-filter == 2 ? T.accent : T.hair;
+                background: root.risk-filter == 2 ? T.accent : T.card;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "永不动";
+                    color: root.risk-filter == 2 ? #FFFFFF : T.ink-2;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.filter-risk(2); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "共 " + root.rows.length + " 项（筛选后仍按风险顺序排列）";
+                color: T.ink-3;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 10px; }
+
+        Text {
+            text: root.hint;
+            color: T.ink-2;
+            font-size: 12px;
+            wrap: word-wrap;
+            visible: root.hint != "";
+        }
+
+        Rectangle { height: 8px; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: T.card;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: T.hair;
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 0px;
+
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 10px;
+                    Text { text: "状态"; color: T.ink-3; font-size: 11px; min-width: 44px; vertical-alignment: center; }
+                    Text { text: "检查项与出处"; color: T.ink-3; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "风险"; color: T.ink-3; font-size: 11px; min-width: 56px; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "策略（只能更严）"; color: T.ink-3; font-size: 11px; min-width: 152px; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "修复"; color: T.ink-3; font-size: 11px; min-width: 92px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle { height: 1px; background: T.hair; }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    flick-h := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        interactive: true;
+                        viewport-height: max(46px * root.rows.length, self.height);
+                        // 用 VerticalLayout 而不是裸 Rectangle：for 生成的行要按顺序堆叠，
+                        // 被筛选掉的行（visible=false）会从布局里自动去掉，不留空档。
+                        VerticalLayout {
+                            width: flick-h.viewport-width;
+                            height: max(46px * root.rows.length, flick-h.height);
+
+                            for row[i] in root.rows : Rectangle {
+                                height: 46px;
+                                visible: root.risk-filter == -1 || root.risk-filter == row.risk;
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: parent.width;
+                                    height: 1px;
+                                    background: T.hair-2;
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: root.status-text(row.status);
+                                        color: root.status-color(row.status);
+                                        font-size: 11.5px;
+                                        min-width: 44px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        Text {
+                                            text: row.title;
+                                            color: T.ink;
+                                            font-size: 12.5px;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: row.detail + (row.evidence > 0 ? "　· " + row.evidence + " 条证据" : "");
+                                            color: T.ink-3;
+                                            font-size: 10.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.risk-text(row.risk);
+                                        color: row.risk == 2 ? T.zhu : (row.risk == 1 ? T.ink-2 : T.accent-2);
+                                        font-size: 11.5px;
+                                        min-width: 56px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // 三档策略：Never 的「自动」恒灰，点了也没反应
+                                    HorizontalLayout {
+                                        width: 152px;
+                                        spacing: 4px;
+                                        for p[k] in [0, 1, 2] : Rectangle {
+                                            width: 48px;
+                                            height: 24px;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: row.policy == p ? T.accent : T.hair;
+                                            background: row.policy == p ? T.accent : T.card;
+                                            Text {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: root.policy-text(p);
+                                                color: row.policy == p ? #FFFFFF : ((row.risk == 2 && p == 0) ? T.ink-4 : T.ink-2);
+                                                font-size: 10.5px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            TouchArea {
+                                                clicked => {
+                                                    // 锁定：Never 项不可能被设成自动
+                                                    if (!(row.risk == 2 && p == 0) && row.policy != p) {
+                                                        root.set-policy(i, p);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 92px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: row.fixable ? #DCD8D1 : T.hair-2;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: row.fixable ? row.fix-label : "只能人工";
+                                            color: row.fixable ? T.ink-2 : T.ink-4;
+                                            font-size: 10.5px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea { clicked => { if (row.fixable) { root.fix(i); } } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 8px; }
+        Text {
+            text: "每一条都带具体路径 / 注册表键 / 字节数；没有出处的结论不写。修复只做单条，动手前把影响原样摊开，改过的键值和文件先备份进 %LOCALAPPDATA%\\Dustless\\backup\\。";
+            color: T.ink-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}

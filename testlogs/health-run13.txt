@@ -1,0 +1,303 @@
+health items=180 ok=35 warn=110 bad=31 unknown=4 truncated=true ms=47950 source=scan
+phases disk=20005ms apps=11772ms browser=970ms comm=3177ms dev=12023ms
+[注意] safe    自动       scan.budget | 3 个模块触到时间上限，相关体积/条目数只是下限：disk / apps / dev | 修复=-
+        · [phase] disk :: 20005 ms
+        · [phase] apps :: 11772 ms
+        · [phase] browser :: 970 ms
+        · [phase] comm :: 3177 ms
+[注意] safe    自动       disk.volume.c | 剩 11.7%（23.70 GB 可用 / 203.19 GB 共） | 修复=-
+        · [volume] C:\ :: fs=NTFS label=Windows-SSD serial=04ef87c2 free=25451098112 total=218175107072
+[未知] safe    自动       disk.volume_health.c | 无法读取卷脏标记（需要管理员或卷为只读） | 修复=-
+        · [volume] C:\ :: dirty=读取失败
+        · [volume] C:\ :: fs=NTFS total=218175107072
+[注意] safe    自动       disk.volume.d | 剩 11.1%（9.80 GB 可用 / 88.60 GB 共） | 修复=-
+        · [volume] D:\ :: fs=NTFS label=Data serial=3a3300bd free=10522439680 total=95129956352
+[未知] safe    自动       disk.volume_health.d | 无法读取卷脏标记（需要管理员或卷为只读） | 修复=-
+        · [volume] D:\ :: dirty=读取失败
+        · [volume] D:\ :: fs=NTFS total=95129956352
+[注意] safe    自动       disk.volume.e | 剩 12.4%（22.73 GB 可用 / 183.44 GB 共） | 修复=-
+        · [volume] E:\ :: fs=NTFS label=西涌客栈E serial=66b85dbb free=24410714112 total=196962414592
+[未知] safe    自动       disk.volume_health.e | 无法读取卷脏标记（需要管理员或卷为只读） | 修复=-
+        · [volume] E:\ :: dirty=读取失败
+        · [volume] E:\ :: fs=NTFS total=196962414592
+[未知] confirm 询问       disk.system_restore | 占用读不到：本次未以管理员运行，vssadmin 跳过；不是异常 | 修复=-
+        · [registry] HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore :: DisableSR=None RPSessionInterval=Some(1)
+[注意] confirm 询问       disk.path.83cde650 | %JAVA_HOME%\bin → C:\Program Files\Java\jdk-1.8\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%JAVA_HOME%\bin expanded=C:\Program Files\Java\jdk-1.8\bin exists=0
+[注意] confirm 询问       disk.path.c35801fd | C:\Program Files (x86)\Common Files\Oracle\Java\java8path → C:\Program Files (x86)\Common Files\Oracle\Java\java8path 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Program Files (x86)\Common Files\Oracle\Java\java8path expanded=C:\Program Files (x86)\Common Files\Oracle\Java\java8path exists=0
+[注意] confirm 询问       disk.path.bc1dc9d9 | C:\Program Files (x86)\Common Files\Oracle\Java\javapath → C:\Program Files (x86)\Common Files\Oracle\Java\javapath 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Program Files (x86)\Common Files\Oracle\Java\javapath expanded=C:\Program Files (x86)\Common Files\Oracle\Java\javapath exists=0
+[注意] confirm 询问       disk.path.a307d6fa | E:\app\VMware\bin\ → E:\app\VMware\bin\ 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\VMware\bin\ expanded=E:\app\VMware\bin\ exists=0
+[注意] confirm 询问       disk.path.392641e0 | E:\app\admin\admin\product\11.2.0\client_1\bin → E:\app\admin\admin\product\11.2.0\client_1\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\admin\admin\product\11.2.0\client_1\bin expanded=E:\app\admin\admin\product\11.2.0\client_1\bin exists=0
+[注意] confirm 询问       disk.path.a1ea73c5 | E:\app\Oracle\xyh\product\11.2.0\client_1\bin → E:\app\Oracle\xyh\product\11.2.0\client_1\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\Oracle\xyh\product\11.2.0\client_1\bin expanded=E:\app\Oracle\xyh\product\11.2.0\client_1\bin exists=0
+[注意] confirm 询问       disk.path.bac1f422 | F:\browser\WINDOWS.X64_193000_db_home\bin → F:\browser\WINDOWS.X64_193000_db_home\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=F:\browser\WINDOWS.X64_193000_db_home\bin expanded=F:\browser\WINDOWS.X64_193000_db_home\bin exists=0
+[注意] confirm 询问       disk.path.2e78f361 | C:\ProgramData\Oracle\Java\javapath → C:\ProgramData\Oracle\Java\javapath 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\ProgramData\Oracle\Java\javapath expanded=C:\ProgramData\Oracle\Java\javapath exists=0
+[注意] confirm 询问       disk.path.752c6e02 | E:\app\MySQL\bin → E:\app\MySQL\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\MySQL\bin expanded=E:\app\MySQL\bin exists=0
+[注意] confirm 询问       disk.path.b3fdab0c | C:\ProgramData\chocolatey\bin → C:\ProgramData\chocolatey\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\ProgramData\chocolatey\bin expanded=C:\ProgramData\chocolatey\bin exists=0
+[注意] confirm 询问       disk.path.d58ea409 | E:\app\Git\cmd → E:\app\Git\cmd 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\Git\cmd expanded=E:\app\Git\cmd exists=0
+[注意] confirm 询问       disk.path.ae3d814e | C:\Users\xyh\AppData\Roaming\Python\Python311\Scripts\stcgal.exe → C:\Users\xyh\AppData\Roaming\Python\Python311\Scripts\stcgal.exe 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Users\xyh\AppData\Roaming\Python\Python311\Scripts\stcgal.exe expanded=C:\Users\xyh\AppData\Roaming\Python\Python311\Scripts\stcgal.exe exists=0
+[注意] confirm 询问       disk.path.0de71b3e | E:\app\MATLAB2022b\runtime\win64 → E:\app\MATLAB2022b\runtime\win64 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\MATLAB2022b\runtime\win64 expanded=E:\app\MATLAB2022b\runtime\win64 exists=0
+[注意] confirm 询问       disk.path.1c8301f7 | E:\app\MATLAB2022b\bin → E:\app\MATLAB2022b\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\MATLAB2022b\bin expanded=E:\app\MATLAB2022b\bin exists=0
+[注意] confirm 询问       disk.path.39dfd825 | E:\app\sql 14\instantclient_19_20\oci.dll → E:\app\sql 14\instantclient_19_20\oci.dll 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\sql 14\instantclient_19_20\oci.dll expanded=E:\app\sql 14\instantclient_19_20\oci.dll exists=0
+[注意] confirm 询问       disk.path.784f2ba1 | " → " 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=" expanded=" exists=0
+[注意] confirm 询问       disk.path.f2990489 | C:\Windows\SysWOW64" → C:\Windows\SysWOW64" 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Windows\SysWOW64" expanded=C:\Windows\SysWOW64" exists=0
+[注意] confirm 询问       disk.path.3c29884f | D:\My_WorkPlace\Go_Code\bin → D:\My_WorkPlace\Go_Code\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\My_WorkPlace\Go_Code\bin expanded=D:\My_WorkPlace\Go_Code\bin exists=0
+[注意] confirm 询问       disk.path.6e5d389e | E:\app\PrinceXml\engine\bin → E:\app\PrinceXml\engine\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=E:\app\PrinceXml\engine\bin expanded=E:\app\PrinceXml\engine\bin exists=0
+[注意] confirm 询问       disk.path.971eab07 | %CATALINA_HOME%\lib → D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\lib 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%CATALINA_HOME%\lib expanded=D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\lib exists=0
+[注意] confirm 询问       disk.path.b3d50ce1 | %CATALINA_HOME%\bin → D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%CATALINA_HOME%\bin expanded=D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin exists=0
+[注意] confirm 询问       disk.path.0fbc1fac | %CATALINA_HOME%\lib\servlet-api.jar → D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\lib\servlet-api.jar 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%CATALINA_HOME%\lib\servlet-api.jar expanded=D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\lib\servlet-api.jar exists=0
+[注意] confirm 询问       disk.path.64a796af | %MAVEN_HOME%\bin → D:\Develop_Tool\apache-maven-3.9.6-bin\apache-maven-3.9.6\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%MAVEN_HOME%\bin expanded=D:\Develop_Tool\apache-maven-3.9.6-bin\apache-maven-3.9.6\bin exists=0
+[注意] confirm 询问       disk.path.db355c87 | C:\Program Files\Java\jdk-1.8\bin → C:\Program Files\Java\jdk-1.8\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Program Files\Java\jdk-1.8\bin expanded=C:\Program Files\Java\jdk-1.8\bin exists=0
+[注意] confirm 询问       disk.path.7d9aefe1 | %NODE_PATH% →  不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=%NODE_PATH% expanded= exists=0
+[注意] confirm 询问       disk.path.20d49b8e | D:\apache-maven-3.9.9-bin\apache-maven-3.9.9\bin → D:\apache-maven-3.9.9-bin\apache-maven-3.9.9\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\apache-maven-3.9.9-bin\apache-maven-3.9.9\bin expanded=D:\apache-maven-3.9.9-bin\apache-maven-3.9.9\bin exists=0
+[注意] confirm 询问       disk.path.5ee6db07 | D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin → D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin expanded=D:\apache-tomcat-9.0.98-windows-x64\apache-tomcat-9.0.98\bin exists=0
+[注意] confirm 询问       disk.path.2797046e | D:\ffmpeg-7.0.2-essentials_build\bin → D:\ffmpeg-7.0.2-essentials_build\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\ffmpeg-7.0.2-essentials_build\bin expanded=D:\ffmpeg-7.0.2-essentials_build\bin exists=0
+[注意] confirm 询问       disk.path.dc9baea0 | D:\OpenCV\opencv\build\x64\vc16\bin → D:\OpenCV\opencv\build\x64\vc16\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\OpenCV\opencv\build\x64\vc16\bin expanded=D:\OpenCV\opencv\build\x64\vc16\bin exists=0
+[注意] confirm 询问       disk.path.228f191a | D:\OpenCV\opencv\build\x64\vc16\lib → D:\OpenCV\opencv\build\x64\vc16\lib 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=D:\OpenCV\opencv\build\x64\vc16\lib expanded=D:\OpenCV\opencv\build\x64\vc16\lib exists=0
+[注意] confirm 询问       disk.path.acfb147d | C:\Program Files\MySQL\MySQL Server 8.0\bin → C:\Program Files\MySQL\MySQL Server 8.0\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Program Files\MySQL\MySQL Server 8.0\bin expanded=C:\Program Files\MySQL\MySQL Server 8.0\bin exists=0
+[注意] confirm 询问       disk.path.3455f81c | C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin → C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path :: entry=C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin expanded=C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin exists=0
+[注意] confirm 询问       disk.path.85797b70 | E:\app\python3.10.8\Scripts\ → E:\app\python3.10.8\Scripts\ 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\python3.10.8\Scripts\ expanded=E:\app\python3.10.8\Scripts\ exists=0
+[注意] confirm 询问       disk.path.c99fc7ac | E:\app\python3.10.8\ → E:\app\python3.10.8\ 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\python3.10.8\ expanded=E:\app\python3.10.8\ exists=0
+[注意] confirm 询问       disk.path.1e1eef80 | C:\Users\吴佳红\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Python 3.10 → C:\Users\吴佳红\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Python 3.10 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=C:\Users\吴佳红\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Python 3.10 expanded=C:\Users\吴佳红\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Python 3.10 exists=0
+[注意] confirm 询问       disk.path.2b2d971d | E:\visual studio code\mingw64\bin\ → E:\visual studio code\mingw64\bin\ 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\visual studio code\mingw64\bin\ expanded=E:\visual studio code\mingw64\bin\ exists=0
+[注意] confirm 询问       disk.path.dcbc8d9d | E:\app\GW\MinGW\bin → E:\app\GW\MinGW\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\GW\MinGW\bin expanded=E:\app\GW\MinGW\bin exists=0
+[注意] confirm 询问       disk.path.cb981fea | E:\app\Quartus\modelsim_ase\win32aloem → E:\app\Quartus\modelsim_ase\win32aloem 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\Quartus\modelsim_ase\win32aloem expanded=E:\app\Quartus\modelsim_ase\win32aloem exists=0
+[注意] confirm 询问       disk.path.21c20eed | E:\app\Anaconda → E:\app\Anaconda 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\Anaconda expanded=E:\app\Anaconda exists=0
+[注意] confirm 询问       disk.path.fe792aff | E:\app\Anaconda\condabin → E:\app\Anaconda\condabin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\Anaconda\condabin expanded=E:\app\Anaconda\condabin exists=0
+[注意] confirm 询问       disk.path.6721c355 | E:\app\Anaconda\Scripts → E:\app\Anaconda\Scripts 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\Anaconda\Scripts expanded=E:\app\Anaconda\Scripts exists=0
+[注意] confirm 询问       disk.path.9d53cf07 | E:\app\python2023\PyCharm Community Edition 2023.1\bin → E:\app\python2023\PyCharm Community Edition 2023.1\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\python2023\PyCharm Community Edition 2023.1\bin expanded=E:\app\python2023\PyCharm Community Edition 2023.1\bin exists=0
+[注意] confirm 询问       disk.path.c83287b2 | C:\Users\xyh\Desktop\mysql-8.1.0-winx64\bin → C:\Users\xyh\Desktop\mysql-8.1.0-winx64\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=C:\Users\xyh\Desktop\mysql-8.1.0-winx64\bin expanded=C:\Users\xyh\Desktop\mysql-8.1.0-winx64\bin exists=0
+[注意] confirm 询问       disk.path.e727353d | E:\app\JetBrains\PyCharm 2023.2.1\bin → E:\app\JetBrains\PyCharm 2023.2.1\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=E:\app\JetBrains\PyCharm 2023.2.1\bin expanded=E:\app\JetBrains\PyCharm 2023.2.1\bin exists=0
+[注意] confirm 询问       disk.path.0b3238a8 | C:\Program Files\JetBrains\PyCharm Community Edition 2025.1\bin → C:\Program Files\JetBrains\PyCharm Community Edition 2025.1\bin 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=C:\Program Files\JetBrains\PyCharm Community Edition 2025.1\bin expanded=C:\Program Files\JetBrains\PyCharm Community Edition 2025.1\bin exists=0
+[注意] confirm 询问       disk.path.30322074 | C:\Users\xyh\.local/share/ego\active_version_dir → C:\Users\xyh\.local/share/ego\active_version_dir 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=C:\Users\xyh\.local/share/ego\active_version_dir expanded=C:\Users\xyh\.local/share/ego\active_version_dir exists=0
+[注意] confirm 询问       disk.path.7e315a6d | D:\no-such-path-dustless → D:\no-such-path-dustless 不存在 | 修复=path_entry_remove
+        · [registry] HKEY_HKCU\Environment\Path :: entry=D:\no-such-path-dustless expanded=D:\no-such-path-dustless exists=0
+[注意] safe    自动       disk.shortcut.bd8b7ef1 | Steam.lnk 指向的目标不存在：E:\app\Steam\Steam.exe | 修复=delete_file
+        · [file] \\?\C:\Users\Public\Desktop\Steam.lnk :: target=E:\app\Steam\Steam.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.6f15dd8b | Docker Desktop.lnk 指向的目标不存在：C:\Program Files\Docker\Docker\Docker Desktop.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\Docker Desktop.lnk :: target=C:\Program Files\Docker\Docker\Docker Desktop.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.5ad029c5 | FlClash 版本 0.8.92+2026020201.lnk 指向的目标不存在：E:\app\FlClash\FlClash.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\FlClash 版本 0.8.92+2026020201.lnk :: target=E:\app\FlClash\FlClash.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.501ee3be | KiroAccountManager.lnk 指向的目标不存在：C:\Users\xyh\AppData\Local\Apps\KiroAccountManager\kiro-account-manager.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\KiroAccountManager.lnk :: target=C:\Users\xyh\AppData\Local\Apps\KiroAccountManager\kiro-account-manager.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.8246447f | PremiumSoft Navicat Premium 15.0.lnk 指向的目标不存在：E:\app\Navicat Premium 15\navicat.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\PremiumSoft Navicat Premium 15.0.lnk :: target=E:\app\Navicat Premium 15\navicat.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.af1b055c | Some - 快捷方式.lnk 指向的目标不存在：E:\Some | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\Some - 快捷方式.lnk :: target=E:\Some 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.60982e8b | VMware Workstation Pro 17.lnk 指向的目标不存在：E:\app\VMware\vmware.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\VMware Workstation Pro 17.lnk :: target=E:\app\VMware\vmware.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.228175e8 | Voicebox.lnk 指向的目标不存在：E:\app\voicebox\voicebox-mcp.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\Voicebox.lnk :: target=E:\app\voicebox\voicebox-mcp.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.2c25a0ec | WorkBuddy AI.lnk 指向的目标不存在：E:\app\WorkBuddyAI\WorkBuddyAI.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\WorkBuddy AI.lnk :: target=E:\app\WorkBuddyAI\WorkBuddyAI.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.773ca32e | WPS Office (12.1.0.20305).lnk 指向的目标不存在：E:\app\WPS Office\ksolaunch.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\WPS Office (12.1.0.20305).lnk :: target=E:\app\WPS Office\ksolaunch.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.7023a61f | WPS Office.lnk 指向的目标不存在：E:\app\WPS Office\ksolaunch.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\WPS Office.lnk :: target=E:\app\WPS Office\ksolaunch.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.f6db881a | 坚果云.lnk 指向的目标不存在：C:\Program Files\Nutstore\Nutstore.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\坚果云.lnk :: target=C:\Program Files\Nutstore\Nutstore.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.071c15ae | 微信.lnk 指向的目标不存在：C:\Program Files (x86)\Tencent\WeChat\WeChat.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\微信.lnk :: target=C:\Program Files (x86)\Tencent\WeChat\WeChat.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.334abd1b | 腾讯会议.lnk 指向的目标不存在：E:\app\WeMeet\wemeetapp.exe | 修复=delete_file
+        · [file] \\?\C:\Users\xyh\Desktop\腾讯会议.lnk :: target=E:\app\WeMeet\wemeetapp.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.9ea68a59 | Blend for Visual Studio 2019.lnk 指向的目标不存在：C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\Blend.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Blend for Visual Studio 2019.lnk :: target=C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\Blend.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.86db6041 | Visual Studio 2019.lnk 指向的目标不存在：C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\devenv.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Visual Studio 2019.lnk :: target=C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\Common7\IDE\devenv.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.f03d179b | 卸载金山毒霸.lnk 指向的目标不存在：C:\Program Files (x86)\Kingsoft\kingsoft antivirus\uni0nst.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\金山毒霸\卸载金山毒霸.lnk :: target=C:\Program Files (x86)\Kingsoft\kingsoft antivirus\uni0nst.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.d9ef6be1 | 在线升级.lnk 指向的目标不存在：C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kislive.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\金山毒霸\在线升级.lnk :: target=C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kislive.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.e69074e0 | 垃圾清理.lnk 指向的目标不存在：C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kcleaner.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\金山毒霸\垃圾清理.lnk :: target=C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kcleaner.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.e3ccfa4f | 强力卸载软件.lnk 指向的目标不存在：C:\Program Files (x86)\Kingsoft\kingsoft antivirus\ksoftmgr.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\金山毒霸\强力卸载软件.lnk :: target=C:\Program Files (x86)\Kingsoft\kingsoft antivirus\ksoftmgr.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.2705bf87 | 金山毒霸.lnk 指向的目标不存在：C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kismain.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\金山毒霸\金山毒霸.lnk :: target=C:\Program Files (x86)\Kingsoft\kingsoft antivirus\kismain.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.5e55edec | QQ.lnk 指向的目标不存在：E:\QQNT\QQ.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\腾讯软件\QQ\QQ.lnk :: target=E:\QQNT\QQ.exe 解析说明= exists=0
+[注意] safe    自动       disk.shortcut.c95c5d1d | 卸载微信.lnk 指向的目标不存在：C:\Program Files (x86)\Tencent\WeChat\Uninstall.exe | 修复=delete_file
+        · [file] \\?\C:\ProgramData\Microsoft\Windows\Start Menu\Programs\微信\卸载微信.lnk :: target=C:\Program Files (x86)\Tencent\WeChat\Uninstall.exe 解析说明= exists=0
+[异常] never   询问       apps.uninstall_zombie.b7ca6d46 | 「PotPlayer-64 bit」230905 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PotPlayer64 :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.5f2dc00d | 「Node.js」22.23.1 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1546AAC3-D1F3-4DEF-91C1-255A66C97A27} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.fcd4167d | 「Java(TM) SE Development Kit 9.0.4 (64-bit)」9.0.4.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1EF87463-0B0F-5B2A-B167-22B5CD371ACD} :: InstallLocation=C:\Program Files\Java\jdk-9.0.4\ DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.b04290a3 | 「Microsoft Update Health Tools」3.74.0.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1FC1A6C2-576E-489A-9B4A-92D21F542136} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.ba14a7dc | 「Microsoft System CLR Types for SQL Server 2014」12.0.2402.11 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{36AFFE18-F001-4170-AF7B-DFB3A9555623} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.d4d7624f | 「Windows Subsystem for Linux Update」5.10.16 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{36EF257E-21D5-44F7-8451-07923A8C465E} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.a6383daf | 「Java SE Development Kit 8 Update 431 (64-bit)」8.0.4310.10 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{64A3A4F4-B792-11D6-A78A-00B0D0180431} :: InstallLocation=C:\Program Files\Java\jdk-1.8\ DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.098f6e35 | 「Java 8 Update 431 (64-bit)」8.0.4310.10 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{71024AE4-039E-4CA4-87B4-2F64180431F0} :: InstallLocation=C:\Program Files\Java\jre-1.8\ DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.f2e731a3 | 「Microsoft SQL Server 2014 Transact-SQL ScriptDom」12.0.2000.8 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7F68B9F8-9A17-4DBC-9522-8E414F5E6C05} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.aa097058 | 「Microsoft SQL Server 2014 管理对象(x64)」12.0.2000.8 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{A341BB17-AA72-45F1-9AC4-AF54CA6C0EC0} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.437f5ff9 | 「Microsoft System CLR Types for SQL Server 2019 CTP2.2」15.0.1200.24 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B5D244EF-C3DE-42BE-8DCC-8263A0D3750F} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.2169f61c | 「Kiri」0.3.2 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B9368492-60D3-436C-A479-C2A571710572} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.e74f7fff | 「Google Chrome」158.0.8127.91 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{BB86B1BE-D447-3ADD-BD58-7BF0E0E83A7A} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.4cbbf804 | 「RustWTM」0.41.5 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{C29A3775-5E82-4C82-AB02-1E44F37AEFE8} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.54c8851a | 「Java(TM) SE Development Kit 18.0.2.1 (64-bit)」18.0.2.1 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F3A2A837-F83B-5732-97F2-309BE0F51E0C} :: InstallLocation=C:\Program Files\Java\jdk-18.0.2.1\ DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.8254df0c | 「RabbitMQ Server 3.10.5」3.10.5 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\RabbitMQ :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.4ca35eee | 「Steam」2.10.91.91 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Steam :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.64e9da5a | 「Windows SDK AddOn」10.1.0.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1E76DFA7-96F3-4281-8E41-8A226C3E42EE} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.aeaba433 | 「Microsoft Bing Service」2.0.0.7 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{27990F25-A90A-4CE5-868E-1A1BB70A58EE} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.77228d6c | 「Microsoft .NET Framework 4.6 Targeting Pack」4.6.00081 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2CC6A4A7-AAC2-46C9-9DBB-3727B5954F65} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.0c953c1f | 「J2SE Runtime Environment 5.0」1.5.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{3248F0A8-6813-11D6-A77B-00B0D0150000} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.3c8a5cb7 | 「J2SE Development Kit 5.0」1.5.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{32A3A4F4-B792-11D6-A78A-00B0D0150000} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.6eb369db | 「Microsoft System CLR Types for SQL Server 2014」12.0.2402.11 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{44FBA327-8528-4B29-B99C-A8F9BD232B11} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.a93bdf96 | 「Python Launcher」3.13.3150.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{564F1D64-0AA9-48DD-B610-19E57A6A014D} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.902b4498 | 「MySQL Installer」1.6.10.0 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{847CB560-8CFA-4668-9B57-FC3FE08AB2EA} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.3e515f87 | 「Microsoft .NET Framework 4.6 SDK (简体中文)」4.6.00081 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8EEA9B27-5C65-4C31-8136-5F5034C80D1C} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.39c3fc9d | 「Microsoft SQL Server 2014 T-SQL 语言服务」12.0.2000.8 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9BD51EE7-D308-4FBC-92F4-934882FA340F} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.c6592bc3 | 「Microsoft SQL Server 2014 管理对象」12.0.2000.8 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{A219D036-0D55-4844-8DD0-4E76B7ED3DF8} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.1cc18a35 | 「Microsoft .NET Framework 4.5.1 SDK（简体中文）」4.5.51641 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{C874DB8A-EAC3-412E-BBD1-A616A6ED82E2} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.5d6f6381 | 「Microsoft System CLR Types for SQL Server 2019 CTP2.2」15.0.1200.24 的 InstallLocation 不存在，图标与卸载命令也落不到文件 | 修复=-（只能人工）
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CBC20DB0-C2A7-4806-9401-27B387AE0768} :: InstallLocation=(空) DisplayIcon/UninstallString 均不可用
+[异常] never   询问       apps.uninstall_zombie.more | 共 46 条，只列了前 30 条 | 修复=-（只能人工）
+        · [registry] HKLM+HKCU\Software[WOW6432Node]\Microsoft\Windows\CurrentVersion\Uninstall :: rows=150 zombie=46 listed=30
+[注意] confirm 询问       apps.app_paths.5d90e91a | Blend.exe → E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Blend.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\Blend.exe :: default=E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Blend.exe
+[注意] confirm 询问       apps.app_paths.4f2c2ece | et.exe → E:\app\WPS Office\10.8.2.6613\office6\et.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\et.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\et.exe
+[注意] confirm 询问       apps.app_paths.39884d76 | PotPlayerMini64.exe → E:\PotPlayer\PotPlayerMini64.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini64.exe :: default=E:\PotPlayer\PotPlayerMini64.exe
+[注意] confirm 询问       apps.app_paths.ef2b71b2 | SQLyog.exe → E:\app\SQLyog\SQLyog.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\SQLyog.exe :: default=E:\app\SQLyog\SQLyog.exe
+[注意] confirm 询问       apps.app_paths.332217ab | vmplayer.exe → E:\app\VMware\vmplayer.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\vmplayer.exe :: default=E:\app\VMware\vmplayer.exe
+[注意] confirm 询问       apps.app_paths.a94ec953 | vmware.exe → E:\app\VMware\vmware.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\vmware.exe :: default=E:\app\VMware\vmware.exe
+[注意] confirm 询问       apps.app_paths.9d12d654 | wpp.exe → E:\app\WPS Office\10.8.2.6613\office6\wpp.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\wpp.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\wpp.exe
+[注意] confirm 询问       apps.app_paths.ed15f2a9 | wps.exe → E:\app\WPS Office\10.8.2.6613\office6\wps.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\wps.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\wps.exe
+[注意] confirm 询问       apps.app_paths.8c859562 | xunjiepdfConverter → C:\Users\吴佳红\AppData\Roaming\HuDun\XJPDFConverter\xunjiepdfConverter.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\xunjiepdfConverter :: default=C:\Users\吴佳红\AppData\Roaming\HuDun\XJPDFConverter\xunjiepdfConverter.exe
+[注意] confirm 询问       apps.app_paths.2c5f04ee | YinXiangBiji.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\Evernote.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\YinXiangBiji.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\Evernote.exe
+[注意] confirm 询问       apps.app_paths.5a9ccf7b | YinXiangBiJiClipper.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\EvernoteClipper.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\YinXiangBiJiClipper.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\EvernoteClipper.exe
+[注意] confirm 询问       apps.app_paths.42d36080 | YunGameBox.exe → D:\YunGameBox\YunGameBox.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\YunGameBox.exe :: default=D:\YunGameBox\YunGameBox.exe
+[注意] confirm 询问       apps.app_paths.f4df9795 | YXScript.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\ENScript.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\YXScript.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\ENScript.exe
+[注意] confirm 询问       apps.app_paths.0f717bee | Blend.exe → E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Blend.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\Blend.exe :: default=E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Blend.exe
+[注意] confirm 询问       apps.app_paths.d8d4ef6a | et.exe → E:\app\WPS Office\10.8.2.6613\office6\et.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\et.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\et.exe
+[注意] confirm 询问       apps.app_paths.4719a97a | PotPlayerMini64.exe → E:\PotPlayer\PotPlayerMini64.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini64.exe :: default=E:\PotPlayer\PotPlayerMini64.exe
+[注意] confirm 询问       apps.app_paths.d7970a16 | SQLyog.exe → E:\app\SQLyog\SQLyog.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\SQLyog.exe :: default=E:\app\SQLyog\SQLyog.exe
+[注意] confirm 询问       apps.app_paths.ec399457 | vmplayer.exe → E:\app\VMware\vmplayer.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\vmplayer.exe :: default=E:\app\VMware\vmplayer.exe
+[注意] confirm 询问       apps.app_paths.ccc6e91f | vmware.exe → E:\app\VMware\vmware.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\vmware.exe :: default=E:\app\VMware\vmware.exe
+[注意] confirm 询问       apps.app_paths.1ac4ca80 | wpp.exe → E:\app\WPS Office\10.8.2.6613\office6\wpp.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\wpp.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\wpp.exe
+[注意] confirm 询问       apps.app_paths.58cd1e35 | wps.exe → E:\app\WPS Office\10.8.2.6613\office6\wps.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\wps.exe :: default=E:\app\WPS Office\10.8.2.6613\office6\wps.exe
+[注意] confirm 询问       apps.app_paths.e4cfa8ae | xunjiepdfConverter → C:\Users\吴佳红\AppData\Roaming\HuDun\XJPDFConverter\xunjiepdfConverter.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\xunjiepdfConverter :: default=C:\Users\吴佳红\AppData\Roaming\HuDun\XJPDFConverter\xunjiepdfConverter.exe
+[注意] confirm 询问       apps.app_paths.58fc7592 | YinXiangBiji.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\Evernote.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\YinXiangBiji.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\Evernote.exe
+[注意] confirm 询问       apps.app_paths.ad465197 | YinXiangBiJiClipper.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\EvernoteClipper.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\YinXiangBiJiClipper.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\EvernoteClipper.exe
+[注意] confirm 询问       apps.app_paths.bc6dd42c | YunGameBox.exe → D:\YunGameBox\YunGameBox.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\YunGameBox.exe :: default=D:\YunGameBox\YunGameBox.exe
+[注意] confirm 询问       apps.app_paths.f3c729a9 | YXScript.exe → C:\Program Files (x86)\Yinxiang Biji\印象笔记\ENScript.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\YXScript.exe :: default=C:\Program Files (x86)\Yinxiang Biji\印象笔记\ENScript.exe
+[注意] confirm 询问       apps.app_paths.5725d51d | dustless-ghost.exe → D:\no-such-ghost.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\dustless-ghost.exe :: default=D:\no-such-ghost.exe
+[注意] confirm 询问       apps.app_paths.4a070603 | et.exe → E:\app\WPS Office\12.1.0.20305\office6\wps.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\et.exe :: default=E:\app\WPS Office\12.1.0.20305\office6\wps.exe
+[注意] confirm 询问       apps.app_paths.5e6b44f6 | FastTranslate.exe → C:\Users\吴佳红\AppData\Roaming\FastTranslate\FastTranslate.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\FastTranslate.exe :: default=C:\Users\吴佳红\AppData\Roaming\FastTranslate\FastTranslate.exe
+[注意] confirm 询问       apps.app_paths.d7cab187 | wpp.exe → E:\app\WPS Office\12.1.0.20305\office6\wps.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\wpp.exe :: default=E:\app\WPS Office\12.1.0.20305\office6\wps.exe
+[注意] confirm 询问       apps.app_paths.6819acce | wps.exe → E:\app\WPS Office\12.1.0.20305\office6\wps.exe 不存在 | 修复=reg_delete_key
+        · [registry] HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\wps.exe :: default=E:\app\WPS Office\12.1.0.20305\office6\wps.exe
+[注意] never   询问       browser.chrome.extensions | 2 个 profile；清单与磁盘有 2 个 profile 对不上（有目录无条目或有条目无目录）；禁用 0 个 | 修复=-（只能人工）
+        · [dir] C:\Users\xyh\AppData\Local\Google\Chrome\User Data\Default\Extensions :: profile=Default listed=0 on_disk=9 enabled=0 disabled=0 disable_reasons={} orphan=["bgnkhhnnamicmpeenaelnjfhikgbkllg", "bkdgflcldnnnapblkhphbgpggdiikppg", "bpoadfkcbjbfhfodiogcnhhhpibjhbnh"] dangling=[]
+        · [dir] C:\Users\xyh\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions :: profile=Profile 2 listed=0 on_disk=6 enabled=0 disabled=0 disable_reasons={} orphan=["bgnkhhnnamicmpeenaelnjfhikgbkllg", "eimadpbcbfnmbkopoojfekhnkhdbieeh", "lagbjgkmaafnlinaeonbhjchnjinjpeh"] dangling=[]
+[注意] never   询问       browser.chrome.cookies | 1 个 profile 的 Cookies 头不是 SQLite（可能被截断/加密/正在写） | 修复=-（只能人工）
+        · [db] C:\Users\xyh\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies :: profile=Default exists=true header_ok=false bytes=122880 wal=false wal_bytes=0 last_write=2026-12-11 13:27:12Z
+        · [db] C:\Users\xyh\AppData\Local\Google\Chrome\User Data\Profile 2\Network\Cookies :: profile=Profile 2 exists=true header_ok=true bytes=53248 wal=false wal_bytes=0 last_write=2026-12-11 05:05:27Z
+[注意] never   询问       browser.edge.extensions | 1 个 profile；清单与磁盘有 1 个 profile 对不上（有目录无条目或有条目无目录）；禁用 0 个 | 修复=-（只能人工）
+        · [dir] C:\Users\xyh\AppData\Local\Microsoft\Edge\User Data\Default\Extensions :: profile=Default listed=0 on_disk=19 enabled=0 disabled=0 disable_reasons={} orphan=["amkbmndfnliijdhojkpoglbnaaahippg", "dahenjhkoodjbpjheillcadbppiidmhp", "dlgfaleeejmphhnemjgiaekdbonkagkd"] dangling=[]
+[注意] never   询问       browser.edge.cookies | 1 个 profile 的 Cookies 头不是 SQLite（可能被截断/加密/正在写） | 修复=-（只能人工）
+        · [db] C:\Users\xyh\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies :: profile=Default exists=true header_ok=false bytes=327680 wal=false wal_bytes=0 last_write=2026-12-11 13:26:40Z
+[注意] safe    自动       dev.node_modules | 找到 5 个 node_modules，合计 78.3 MB（扫描被时间预算截断，实际更多） | 修复=delete_dir
+        · [dir] scan :: visited_entries=10438 found=5 truncated=true
+        · [dir] \\?\C:\Users\xyh\.workbuddy-ai\binaries\node\versions\22.22.2-6\node_modules :: bytes=71117156 files=354
+        · [dir] \\?\C:\Users\xyh\.pi\agent\npm\node_modules :: bytes=3966225 files=319
+        · [dir] \\?\C:\Users\xyh\dustless-test\health-fixtures\node_modules :: bytes=3145728 files=1

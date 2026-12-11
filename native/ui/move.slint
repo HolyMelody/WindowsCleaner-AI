@@ -380,3 +380,413 @@ export component MovePane inherits Rectangle {
         }
     }
 }
+
+// ── 事务化搬迁（move2）───────────────────────────────────────────────────────
+//
+// 和上面的 MovePane 是两套引擎：
+//   MovePane  走旧的 move_engine，进程占用只比 exe 路径
+//   Move2Pane 走 move_engine2，journal 事务 + 长路径/ACL/ADS 复制 + 不杀进程
+// 目前两个入口并列呈现，旧引擎保留给已搬过、需要撤回的目录。
+//
+// 结构体只能落在这两个允许改的文件里（types.slint 不动），所以写在本文件。
+
+export struct Move2Txn {
+    id: string,
+    name: string,
+    stage: string,
+    detail: string,
+}
+
+export struct KnownFolderRow {
+    id: string,
+    name: string,
+    current: string,
+}
+
+export component Move2Pane inherits Rectangle {
+    background: transparent;
+
+    in property <[Move2Txn]> txns: [];
+    in property <[string]> roots: [];
+    in property <[KnownFolderRow]> folders: [];
+    in property <string> default-root: "";
+    in property <string> picked-root: "";
+    in property <string> sel-name: "";
+    in property <string> sel-path: "";
+    in property <string> sel-size: "";
+    in property <string> hint: "";
+    in property <[string]> busy-procs: [];
+    in property <bool> busy: false;
+    in property <float> progress: 0;
+
+    callback pick-root(string);
+    callback choose-root();
+    callback check-source();
+    callback start-move();
+    callback resume(string);
+    callback rollback(string);
+    callback back(string);
+    callback rescan();
+    callback move-known(string);
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-top: 20px;
+        padding-bottom: 20px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            Text {
+                text: "事务化搬迁";
+                color: T.ink;
+                font-size: 30px;
+                font-family: "OmniSerif";
+                letter-spacing: 5px;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 2px; }
+            Text {
+                text: "中途断电也能接着搬；先复制到临时目录，校验过才改名；进程占用只列不杀";
+                color: T.ink-3;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.busy ? "处理中…" : "重新读取";
+                color: root.busy ? #C6C3BD : T.ink-2;
+                font-size: 12.5px;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+                TouchArea { clicked => { if (!root.busy) { root.rescan(); } } }
+            }
+        }
+
+        Rectangle { height: 6px; }
+        Text {
+            text: root.hint;
+            color: T.ink-2;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            visible: root.hint != "";
+        }
+
+        Rectangle { height: 14px; }
+
+        // 目标根：自选 + 记忆最近用过
+        Rectangle {
+            height: 46px;
+            background: T.card;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: T.hair;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 10px;
+                Text {
+                    text: "目标根";
+                    color: T.ink-3;
+                    font-size: 11.5px;
+                    letter-spacing: 2px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.picked-root == "" ? (root.default-root == "" ? "（还没选过）" : root.default-root) : root.picked-root;
+                    color: T.ink;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                for r[k] in root.roots : Rectangle {
+                    height: 24px;
+                    width: 64px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: T.hair;
+                    Text {
+                        text: r;
+                        color: T.ink-2;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    TouchArea { clicked => { root.pick-root(r); } }
+                }
+                Rectangle {
+                    width: 92px;
+                    height: 26px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #DCD8D1;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "选目标根";
+                        color: T.ink-2;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { root.choose-root(); } }
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        // 源目录 + 检查 / 搬迁
+        Rectangle {
+            height: 52px;
+            background: T.card;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: T.hair;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: root.sel-name == "" ? "还没选目录" : root.sel-name;
+                        color: root.sel-name == "" ? T.ink-3 : T.ink;
+                        font-size: 13.5px;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.sel-path == "" ? "点下方「检查」看占用与风险，再决定搬不搬" : root.sel-path;
+                        color: T.ink-3;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: root.sel-size;
+                    color: T.ink-2;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 64px;
+                    height: 28px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #DCD8D1;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "检查";
+                        color: root.busy ? #C6C3BD : T.ink-2;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { if (!root.busy && root.sel-path != "") { root.check-source(); } } }
+                }
+                Rectangle {
+                    width: 84px;
+                    height: 28px;
+                    border-radius: 4px;
+                    background: root.busy ? T.worn : T.accent;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "搬这一条";
+                        color: #FFFFFF;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { if (!root.busy && root.sel-path != "" && root.busy-procs.length == 0) { root.start-move(); } } }
+                }
+            }
+        }
+
+        // 占用提示：只列进程名，按钮在占用未解除时不可点
+        for p[i] in root.busy-procs : Text {
+            height: 20px;
+            text: "  占用：" + p + "（请自己关掉，工具不杀进程）";
+            color: T.zhu;
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+
+        Rectangle { height: 14px; }
+
+        // 事务列表
+        Rectangle {
+            vertical-stretch: 1;
+            background: T.card;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: T.hair;
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                padding-top: 12px;
+                padding-bottom: 10px;
+                spacing: 0px;
+                Text {
+                    text: "最近事务 · 断电或被杀之后从这里接着走";
+                    color: T.ink-3;
+                    font-size: 11.5px;
+                    letter-spacing: 2px;
+                }
+                Rectangle { height: 10px; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    flick2 := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        interactive: true;
+                        viewport-height: max(46px * root.txns.length, self.height);
+                        VerticalLayout {
+                            width: flick2.viewport-width;
+                            height: max(46px * root.txns.length, flick2.height);
+                            for t[k] in root.txns : Rectangle {
+                                height: 46px;
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: parent.width;
+                                    height: 1px;
+                                    background: T.hair-2;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 2px;
+                                    padding-right: 2px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        Text {
+                                            text: t.name + "　" + t.stage;
+                                            color: T.ink;
+                                            font-size: 12.5px;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: t.detail + "　id=" + t.id;
+                                            color: T.ink-3;
+                                            font-size: 10.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 52px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: #DCD8D1;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "接着搬";
+                                            color: root.busy ? #C6C3BD : T.ink-2;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea { clicked => { if (!root.busy) { root.resume(t.id); } } }
+                                    }
+                                    Rectangle {
+                                        width: 52px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: #DCD8D1;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "退干净";
+                                            color: root.busy ? #C6C3BD : T.zhu;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea { clicked => { if (!root.busy) { root.rollback(t.id); } } }
+                                    }
+                                    Rectangle {
+                                        width: 52px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: #DCD8D1;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "搬回";
+                                            color: root.busy ? #C6C3BD : T.ink-2;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea { clicked => { if (!root.busy) { root.back(t.id); } } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        // 已知文件夹（桌面/下载/…）走 SHSetKnownFolderPath，不是 junction
+        Text {
+            text: "已知文件夹 · 复制 → 校验 → 改指向 → 通知系统 → 再删旧目录（不是目录联接）";
+            color: T.ink-3;
+            font-size: 11.5px;
+            letter-spacing: 1px;
+        }
+        Rectangle { height: 6px; }
+        for f[j] in root.folders : Rectangle {
+            height: 30px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: f.name;
+                    color: T.ink;
+                    font-size: 12px;
+                    min-width: 72px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: f.current;
+                    color: T.ink-3;
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 64px;
+                    height: 24px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #DCD8D1;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "搬这个";
+                        color: root.busy ? #C6C3BD : T.ink-2;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { if (!root.busy) { root.move-known(f.id); } } }
+                }
+            }
+        }
+    }
+}

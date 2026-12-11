@@ -1,0 +1,17 @@
+=== 测试 11 复查：失效快捷方式 / 僵尸卸载项 / 计划任务（22:49:19）===
+基线：共 45 条，只列了前 30 条 | rows=149 zombie=45 listed=30 by_hive=HKLM:45 HKCU:0
+快捷方式先指向存在的 C:\Users\xyh\dustless-test\ghost-target.exe，文件长度=915
+然后删掉目标，目标存在=False
+SUCCESS: The scheduled task "DustlessHealthProbe" has successfully been created.
+[检出] 失效的快捷方式 → id=disk.shortcut.c66d8f02 risk=safe status=warn
+        detail=dustless-broken.lnk 指向的目标不存在：C:\Users\xyh\dustless-test\ghost-target.exe
+        evidence[0]=file :: \\?\C:\Users\xyh\Desktop\dustless-broken.lnk :: target=C:\Users\xyh\dustless-test\ghost-target.exe 解析说明= exists=0
+[检出] 卸载表僵尸项 → id=apps.uninstall_zombie.fa3cae56 risk=never status=bad
+        detail=「Dustless 测试残留」0.0.1 的 InstallLocation 不存在，图标与卸载命令也落不到文件
+        evidence[0]=registry :: HKEY_HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\dustless-test-zombie :: InstallLocation=D:\no-such-zombie-app DisplayIcon/UninstallString 均不可用
+[检出] 计划任务指向不存在程序 → id=apps.task.c2f79e90 risk=confirm status=warn
+        detail=任务「DustlessHealthProbe」执行 D:\no-such-task\missing.exe 不存在
+        evidence[0]=task :: C:\windows\System32\Tasks\DustlessHealthProbe :: Command="D:\no-such-task\missing.exe" Arguments= exe=D:\no-such-task\missing.exe
+注入后：共 46 条，只列了前 30 条 | rows=150 zombie=46 listed=30 by_hive=HKLM:45 HKCU:1
+SUCCESS: The scheduled task "DustlessHealthProbe" was successfully deleted.
+还原：快捷方式已删=True 卸载键已删=True

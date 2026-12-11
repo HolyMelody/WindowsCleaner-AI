@@ -1,0 +1,25 @@
+== move ==
+plan id=2026-12-11122122Z-9f1f32d2-attr-app
+  源      \\?\C:\Users\xyh\dustless-test\attr-app
+  暂存    \\?\C:\Users\xyh\dustless-test\.attr-app.dustless-moving
+  目标    \\?\E:\DustlessTarget\attr-app
+  目标根  \\?\E:\DustlessTarget
+  体积    17 B / 5 个文件
+  说明    目标根 E:\DustlessTarget（NTFS，已校验空间）
+done 2026-12-11122122Z-9f1f32d2-attr-app ms=612 源已变成 junction，指向 \\?\E:\DustlessTarget\attr-app
+== 搬后 streams（经 junction） ==
+
+Stream          Length
+------          ------
+:$DATA               3
+MyMeta              14
+Zone.Identifier      3
+
+
+== 搬后属性 ==
+sub :: Directory
+plain.txt :: Archive
+readonly.txt :: ReadOnly
+streams.txt :: Archive
+hidden.dat :: Hidden
+sys.dat :: System

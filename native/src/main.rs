@@ -12,9 +12,11 @@ mod dev;
 mod disk;
 mod file_cleanup;
 mod gauge;
+mod health;
 mod logger;
 mod manifest;
 mod move_engine;
+mod move_engine2;
 mod paths;
 mod progress;
 mod recycle;
@@ -1267,6 +1269,18 @@ pub(crate) fn request_page(page: i32) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // 体检 / 搬迁 2 的命令行入口。同样要放在单实例检查之前：
+    // 主程序开着时这两条命令拿不到锁，会静默什么都不做。
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if health::health_cli(&argv) {
+            return Ok(());
+        }
+        if health::move2_cli(&argv) {
+            return Ok(());
+        }
+    }
+
     // 自检入口：--rb-test <日志> 只清回收站，验证「量」与「清」是同一个数。
     // 放在单实例检查之前，否则主实例开着时这条命令拿不到锁、什么都不做。
     if std::env::args().any(|a| a == "--rb-test") {

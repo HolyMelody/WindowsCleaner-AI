@@ -1,0 +1,28 @@
+=== 测试 12/13/14（22:50:18）===
+--- 测试 12：策略上限
+never 项数量=39 示例=apps.uninstall_zombie.b7ca6d46, apps.uninstall_zombie.5f2dc00d, apps.uninstall_zombie.fcd4167d
+设置 apps.uninstall_zombie.b7ca6d46=auto → policy apps.uninstall_zombie.b7ca6d46 risk=never wanted=auto effective=ask（已按上限夹紧：Never/Confirm 不能到 auto）
+设置 apps.uninstall_zombie.b7ca6d46=ask  → policy apps.uninstall_zombie.b7ca6d46 risk=never wanted=ask effective=ask
+设置 apps.uninstall_zombie.5f2dc00d=auto → policy apps.uninstall_zombie.5f2dc00d risk=never wanted=auto effective=ask（已按上限夹紧：Never/Confirm 不能到 auto）
+设置 apps.uninstall_zombie.5f2dc00d=ask  → policy apps.uninstall_zombie.5f2dc00d risk=never wanted=ask effective=ask
+设置 apps.uninstall_zombie.fcd4167d=auto → policy apps.uninstall_zombie.fcd4167d risk=never wanted=auto effective=ask（已按上限夹紧：Never/Confirm 不能到 auto）
+设置 apps.uninstall_zombie.fcd4167d=ask  → policy apps.uninstall_zombie.fcd4167d risk=never wanted=ask effective=ask
+设置 Confirm 项 apps.task=auto → 没有这一项：apps.task（先用 --health-policy-list 看 id）
+设置 Confirm 项 apps.task=ask → 没有这一项：apps.task（先用 --health-policy-list 看 id）
+设置 Safe 项 disk.shortcut=auto → 没有这一项：disk.shortcut（先用 --health-policy-list 看 id）
+设置 Safe 项 disk.shortcut=off → 没有这一项：disk.shortcut（先用 --health-policy-list 看 id）
+--- 设置后 policy-list（截取 never 项）
+apps.uninstall_zombie.b7ca6d46               never    ask    requested=ask
+apps.uninstall_zombie.5f2dc00d               never    ask    requested=ask
+apps.uninstall_zombie.fcd4167d               never    ask    requested=ask
+apps.uninstall_zombie.b04290a3               never    ask    requested=ask
+--- 测试 13：导出结构
+JSON.parse=ok items=207 empty_evidence=0 missing_fields=0 bad_evidence=0
+meta=["build","elevated","generated_at_utc","items","machine","risk_legend"]
+tsv 行数=208（含表头）
+md 中 risk 分组标题：## 三级定义 | ## safe（69 项） | ## confirm（99 项） | ## never（39 项）
+--- 测试 14：非管理员
+IsInRole(Administrator)=False
+扫描 exit=0 耗时=27.8s
+unknown=4：disk.volume_health.c（无法读取卷脏标记（需要管理员或卷为只读）） / disk.volume_health.d（无法读取卷脏标记（需要管理员或卷为只读）） / disk.volume_health.e（无法读取卷脏标记（需要管理员或卷为只读）） / disk.system_restore（占用读不到：本次未以管理员运行，vssadmin 跳过；不是异常）
+bad=31 warn=131 ok=41
