@@ -228,7 +228,9 @@ export component HealthPane inherits Rectangle {
             text: root.hint;
             color: T.ink-2;
             font-size: 12px;
-            wrap: word-wrap;
+            // 同上：中文不用 word-wrap，省掉 ICU 分词
+            wrap: no-wrap;
+            overflow: elide;
             visible: root.hint != "";
         }
 
@@ -380,7 +382,10 @@ export component HealthPane inherits Rectangle {
             text: "每一条都带具体路径 / 注册表键 / 字节数；没有出处的结论不写。修复只做单条，动手前把影响原样摊开，改过的键值和文件先备份进 %LOCALAPPDATA%\\Dustless\\backup\\。";
             color: T.ink-3;
             font-size: 11px;
-            wrap: word-wrap;
+            // 不用 word-wrap：中文按词断行要 ICU 分词模型，本机 slint 没带，
+            // 会每行刷一遍 "No segmentation model for complex script"，把界面拖死。
+            wrap: no-wrap;
+            overflow: elide;
         }
     }
 }

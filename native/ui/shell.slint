@@ -10,6 +10,7 @@ import { MovePane } from "move.slint";
 import { GuizangPane } from "guizang.slint";
 import { SettingsPane } from "settings.slint";
 import { AboutPane } from "about.slint";
+import { HealthPane, HealthRow } from "health.slint";
 import "../fonts/ui-serif.ttf";
 import "../fonts/ui-latin-italic.ttf";
 
@@ -217,6 +218,14 @@ export component Shell inherits Window {
     // ── 玄同 ──
     in-out property <string> about-version: "";
 
+    // ── 体检 ──
+    in-out property <[HealthRow]> health-rows: [];
+    in-out property <string> health-hint: "还没扫过";
+    in-out property <bool> health-busy: false;
+    in-out property <float> health-progress: 0;
+    in-out property <string> health-scanned-at: "";
+    in-out property <int> health-risk-filter: -1;
+
     callback win-cmd(string);
     callback rail-toggle();
     callback goto(int);
@@ -260,6 +269,13 @@ export component Shell inherits Window {
     callback set-add-exclusion();
     callback set-remove-exclusion(int);
     callback about-open-url(string);
+
+    // 体检：策略只能往更严的方向改，由后端 policy::clamp 兜底
+    callback health-set-policy(int, int);
+    callback health-fix(int);
+    callback health-rescan();
+    callback health-export();
+    callback health-filter-risk(int);
 
     VerticalLayout {
         width: parent.width;
@@ -435,6 +451,7 @@ export component Shell inherits Window {
                     Rectangle { height: 6px; }
 
                     NavRow { label: "应用搬家"; short: "移"; wide: root.rail-open; active: root.page == 3; picked => { root.goto(3); } }
+                    NavRow { label: "体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
                     NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
 
                     Rectangle { vertical-stretch: 1; }
@@ -633,6 +650,22 @@ export component Shell inherits Window {
                     height: content.height;
                     version: root.about-version;
                     open-url(k) => { root.about-open-url(k); }
+                }
+
+                if root.page == 7 : HealthPane {
+                    width: content.width;
+                    height: content.height;
+                    rows: root.health-rows;
+                    hint: root.health-hint;
+                    busy: root.health-busy;
+                    progress: root.health-progress;
+                    scanned-at: root.health-scanned-at;
+                    risk-filter: root.health-risk-filter;
+                    set-policy(i, v) => { root.health-set-policy(i, v); }
+                    fix(i) => { root.health-fix(i); }
+                    rescan => { root.health-rescan(); }
+                    export-report => { root.health-export(); }
+                    filter-risk(r) => { root.health-filter-risk(r); }
                 }
             }
         }

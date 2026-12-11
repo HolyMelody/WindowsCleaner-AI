@@ -288,3 +288,33 @@ pub fn health_cli(args: &[String]) -> bool {
 pub fn move2_cli(args: &[String]) -> bool {
     crate::move_engine2::move2_cli(args)
 }
+
+// ── 界面侧的前门（main.rs 用）────────────────────────────────────
+
+/// 界面用：跑一轮体检，返回条目与是否被时间预算截断。
+/// `fresh=false` 时 10 分钟内复用缓存——首轮要 47 秒，第二轮 27 秒，
+/// 不能让人每切一次页就等一遍。
+pub fn ui_scan(fresh: bool) -> (Vec<Item>, bool) {
+    let (items, truncated, _millis, _cached, _phases) = run_scan(!fresh);
+    (items, truncated)
+}
+
+/// 界面用：当前生效策略。
+pub fn ui_policy(id: &str, risk: Risk) -> Policy {
+    policy::Store::load().get(id, risk)
+}
+
+/// 界面用：改一条策略并落盘，返回夹紧后的实际值。
+pub fn ui_set_policy(id: &str, risk: Risk, wanted: Policy) -> Policy {
+    let mut store = policy::Store::load();
+    let effective = store.set(id, risk, wanted);
+    let _ = store.save();
+    effective
+}
+
+/// 界面用：导出到默认目录（设置目录下的 health 子目录）。
+pub fn ui_export(items: &[Item], truncated: bool) -> Result<PathBuf, String> {
+    let dir = policy::dir().join("health");
+    let store = policy::Store::load();
+    export::write_all(&dir, items, truncated, &store, 0).map(|_| dir)
+}

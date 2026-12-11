@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[link(name = "kernel32")]
@@ -60,6 +60,7 @@ const PAGE_MOVE: i32 = 3;
 const PAGE_GUIZANG: i32 = 4;
 const PAGE_SETTINGS: i32 = 5;
 const PAGE_ABOUT: i32 = 6;
+const PAGE_HEALTH: i32 = 7;
 
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -1888,6 +1889,9 @@ fn main() -> Result<(), slint::PlatformError> {
             "--guizang" | "--undo" => PAGE_GUIZANG,
             "--settings" => PAGE_SETTINGS,
             "--about" => PAGE_ABOUT,
+            // 注意不能叫 --health / --health-xxx：那两个前缀会被
+            // health_cli 当成命令行体检入口先截走。
+            "--checkup" => PAGE_HEALTH,
             _ => continue,
         };
         let weak = ui.as_weak();
@@ -1961,12 +1965,249 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = ui.get_gz_rows().row_count();
     }
 
+    // ── 体检：扫描、改策略、单条修复、导出 ──
+    {
+        // 最近一轮的条目原文，按行号索引——slint 侧只传 index，
+        // 而 policy/fix 都要 id、risk、fix 定义这些东西。
+        let items_store: Arc<Mutex<Vec<health::model::Item>>> = Arc::new(Mutex::new(Vec::new()));
+        let truncated_store = Arc::new(Mutex::new(false));
+
+        let weak = ui.as_weak();
+        let items_store_rescan = Arc::clone(&items_store);
+        let truncated_store_rescan = Arc::clone(&truncated_store);
+        ui.on_health_rescan(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_health_busy() {
+                return;
+            }
+            ui.set_health_busy(true);
+            ui.set_health_progress(0.0);
+            ui.set_health_hint("正在扫（首轮约 45 秒，读盘慢的机器更久）…".into());
+            let weak2 = ui.as_weak();
+            let items_store = Arc::clone(&items_store_rescan);
+            let truncated_store = Arc::clone(&truncated_store_rescan);
+            std::thread::spawn(move || {
+                let fresh = true;
+                let got = std::panic::catch_unwind(|| health::ui_scan(fresh));
+                let (items, truncated) = got.unwrap_or_else(|_| (Vec::new(), false));
+                let rows = build_health_rows(&items);
+                *items_store.lock().unwrap() = items;
+                *truncated_store.lock().unwrap() = truncated;
+                let count = rows.len();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+                        ui.set_health_busy(false);
+                        ui.set_health_progress(1.0);
+                        ui.set_health_scanned_at(now_hhmm());
+                        ui.set_health_hint(slint::format!(
+                            "{} 项{}",
+                            count,
+                            if truncated { "（有两块到时间上限，数字只是下限）" } else { "" }
+                        ));
+                    }
+                });
+            });
+        });
+
+        let weak = ui.as_weak();
+        let items_store2 = Arc::clone(&items_store);
+        ui.on_health_set_policy(move |index, wanted| {
+            let Some(ui) = weak.upgrade() else { return };
+            let items = items_store2.lock().unwrap();
+            let Some(item) = items.get(index as usize) else { return };
+            let id = item.id.clone();
+            let risk = item.risk;
+            drop(items);
+            let wanted = match wanted {
+                0 => health::model::Policy::Auto,
+                1 => health::model::Policy::Ask,
+                _ => health::model::Policy::Off,
+            };
+            let effective = health::ui_set_policy(&id, risk, wanted);
+            let mut rows = ui.get_health_rows().iter().collect::<Vec<_>>();
+            if let Some(row) = rows.get_mut(index as usize) {
+                row.policy = match effective {
+                    health::model::Policy::Auto => 0,
+                    health::model::Policy::Ask => 1,
+                    health::model::Policy::Off => 2,
+                };
+            }
+            ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+            ui.set_health_hint(slint::format!(
+                "{} → {}",
+                id,
+                if effective == wanted {
+                    "已改"
+                } else {
+                    "已按上限夹回（禁止自动的项不能到「自动」）"
+                }
+            ).into());
+        });
+
+        let weak = ui.as_weak();
+        let items_store3 = Arc::clone(&items_store);
+        ui.on_health_fix(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut items = items_store3.lock().unwrap();
+            let Some(item) = items.get_mut(index as usize) else { return };
+            let mut store = health::policy::Store::load();
+            // 点了按钮就是明确要修这一条；Never 项按钮本身不出现，
+            // 后端 gate 还会再挡一次。
+            let report = health::fix::apply(item, true, &mut store);
+            let _ = store.save();
+            // 修完重扫这一项的状态：能就地改的先把行更新掉，
+            // 免得让人以为没生效。
+            let refreshed = report.applied.then(|| health::ui_scan(false));
+            if let Some((new_items, _)) = &refreshed {
+                *items = new_items.clone();
+            }
+            drop(items);
+            let mut rows = ui.get_health_rows().iter().collect::<Vec<_>>();
+            if let Some((new_items, _)) = &refreshed {
+                let fresh_rows = build_health_rows(new_items);
+                if fresh_rows.len() == rows.len() {
+                    rows = fresh_rows;
+                }
+            }
+            ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+            let message = report.message.clone();
+            ui.set_health_hint(message.into());
+            if let Some(backup) = report.backup {
+                ui.set_health_hint(slint::format!(
+                    "{}　（备份在 {}）",
+                    report.message,
+                    backup.display()
+                ).into());
+            }
+        });
+
+        let weak = ui.as_weak();
+        let items_store4 = Arc::clone(&items_store);
+        let truncated_store2 = Arc::clone(&truncated_store);
+        ui.on_health_export(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let items = items_store4.lock().unwrap().clone();
+            if items.is_empty() {
+                ui.set_health_hint("还没有可导出的结果，先扫一次".into());
+                return;
+            }
+            let truncated = *truncated_store2.lock().unwrap();
+            match health::ui_export(&items, truncated) {
+                Ok(dir) => ui.set_health_hint(
+                    slint::format!("导出完成：{}（health.json / health.tsv / health.md）", dir.display())
+                        .into(),
+                ),
+                Err(e) => ui.set_health_hint(slint::format!("导出失败：{e}").into()),
+            }
+        });
+
+        let weak = ui.as_weak();
+        ui.on_health_filter_risk(move |risk| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_health_risk_filter(risk);
+            }
+        });
+    }
+
     // 主窗口出现后接管 WM_CLOSE：关窗 = 收进托盘
+    // 自检：--checkup-scan 进体检页并自动跑一轮，用来看大量行的排版。
+    // 放在回调注册之后才有意义——invoke_health_rescan 走的就是注册进去的那个闭包。
+    if std::env::args().any(|a| a == "--checkup-scan") {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(1200), move || {
+            if let Some(ui) = weak.upgrade() {
+                goto(&ui, PAGE_HEALTH);
+                ui.invoke_health_rescan();
+            }
+        });
+    }
+
     slint::Timer::single_shot(Duration::from_millis(700), || {
         tray::hook_close_to_tray();
     });
 
     ui.run()
+}
+
+/// 体检结果 → 界面行。策略取当前生效值（可能被上限夹过）。
+fn build_health_rows(items: &[health::model::Item]) -> Vec<HealthRow> {
+    use health::model::{Policy, Risk, Status};
+    let store = health::policy::Store::load();
+    items
+        .iter()
+        .map(|item| {
+            let risk = match item.risk {
+                Risk::Safe => 0,
+                Risk::Confirm => 1,
+                Risk::Never => 2,
+            };
+            let fixable = match &item.fix {
+                Some(f) => f.kind != "manual",
+                None => false,
+            };
+            HealthRow {
+                id: item.id.clone().into(),
+                title: item.name.clone().into(),
+                detail: item.detail.clone().into(),
+                evidence: item.evidence.len() as i32,
+                risk,
+                status: match item.status {
+                    Status::Ok => 0,
+                    Status::Warn => 1,
+                    Status::Bad => 2,
+                    Status::Unknown => 3,
+                },
+                policy: match store.get(&item.id, item.risk) {
+                    Policy::Auto => 0,
+                    Policy::Ask => 1,
+                    Policy::Off => 2,
+                },
+                // 禁止自动的项一律不给修复按钮：不是界面藏一下就算完，
+                // fix::apply 的 gate 同样会拒。
+                fixable: fixable && risk != 2,
+                fix_label: match item.fix.as_ref().map(|f| f.kind.as_str()) {
+                    Some("delete_dir") | Some("delete_file") => "删除",
+                    Some("empty_recycle") => "清空",
+                    Some("reg_delete") | Some("reg_set") => "改注册表",
+                    Some("reset_path") => "整理 PATH",
+                    _ => "",
+                }
+                .into(),
+            }
+        })
+        .collect()
+}
+
+/// 扫完盖上「几点几分」。没有时间库，直接问系统。
+fn now_hhmm() -> slint::SharedString {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(st: *mut SystemTime);
+    }
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    slint::format!("{:02}:{:02}", st.hour, st.minute)
 }
 
 /// 切页。只换右侧内容，左栏和标题栏都不动。
@@ -2010,6 +2251,13 @@ fn goto(ui: &Shell, page: i32) {
         PAGE_ABOUT => {
             ui.set_page_name("关于".into());
             ui.set_about_version(VERSION.into());
+        }
+        PAGE_HEALTH => {
+            ui.set_page_name("体检".into());
+            // 同样不自动扫：47 秒的事不能挂在切页上。
+            if ui.get_health_rows().row_count() == 0 && !ui.get_health_busy() {
+                ui.set_health_hint("点「重新扫描」跑一轮（首轮约 45 秒，之后 10 分钟内复用缓存）".into());
+            }
         }
         _ => return,
     }
