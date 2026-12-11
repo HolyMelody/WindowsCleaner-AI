@@ -403,7 +403,7 @@ pub(crate) fn run_clean_options_with(
             CleanOption::RestorePoints => result.merge(clean_restore_points()),
             CleanOption::Hibernation => result.merge(disable_hibernation()),
             CleanOption::RecycleBin => {
-                let r = clean_recycle_bins();
+                let r = clean_recycle_bins(progress.as_ref());
                 off_c_freed = off_c_freed.saturating_add(r.bytes_freed);
                 result.merge(r);
             }
@@ -588,6 +588,7 @@ pub(crate) fn fixed_drives() -> Vec<String> {
     drives
 }
 
+#[allow(dead_code)]
 fn query_recycle_bin(root: &str) -> Option<(u64, u64)> {
     let path = wide(root);
     let mut info = ShQueryRbInfo {
@@ -602,12 +603,44 @@ fn query_recycle_bin(root: &str) -> Option<(u64, u64)> {
     Some((info.size.max(0) as u64, info.items.max(0) as u64))
 }
 
-/// 所有盘回收站加起来占多少字节。给「量体积」用，一次系统查询，不遍历文件。
+/// 单个盘回收站占多少。
+/// 所有盘回收站加起来占多少字节。
+///
+/// 不用 `SHQueryRecycleBinW`：在这台机器的 D 盘（1.7 万个条目、含 3 千多个
+/// `$R` 已丢、`$I` 还挂着的孤儿）上，它一次查询要几十秒到几分钟，能把界面卡死；
+/// 而且它只统计「有 `$I` 配对」的条目，C 盘明明有 464 个残留文件，它报 0 件 0 字节。
+/// 直接读一层目录再递归 `$R` 目录，一万多件不到一秒。
 pub(crate) fn recycle_bin_size() -> u64 {
-    fixed_drives()
-        .iter()
-        .filter_map(|root| query_recycle_bin(root).map(|(size, _)| size))
-        .fold(0u64, |sum, size| sum.saturating_add(size))
+    let mut total = 0u64;
+    for root in fixed_drives() {
+        total = total.saturating_add(recycle_bin_size_of(&root));
+    }
+    total
+}
+
+/// 单个盘的回收站占多少。
+fn recycle_bin_size_of(root: &str) -> u64 {
+    let base = format!("{}$Recycle.Bin", root);
+    let Ok(sids) = std::fs::read_dir(&base) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for sid in sids.flatten() {
+        let Ok(entries) = std::fs::read_dir(sid.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            total = total.saturating_add(if meta.is_dir() {
+                dir_size(&entry.path())
+            } else {
+                meta.len()
+            });
+        }
+    }
+    total
 }
 
 /// 清空所有固定盘的回收站。
@@ -621,45 +654,70 @@ pub(crate) fn recycle_bin_size() -> u64 {
 ///    原文件在 Program Files / Windows 下的，普通令牌删不动。
 ///
 /// 所以：提权了自己删；没提权就拉一个提权实例来删（UAC 弹一次，用户点了才动）。
-fn clean_recycle_bins() -> CleanResult {
+/// 用户没同意就明说没清、不硬来——实测普通权限逐条试删 350 秒只从 8.1 GB 里
+/// 抠出 66 MB，剩下全是 Access denied，那只是干耗。
+fn clean_recycle_bins(
+    progress: Option<&std::sync::Arc<crate::progress::Progress>>,
+) -> CleanResult {
     let mut result = CleanResult::new();
+    let hint = |text: &str| {
+        if let Some(p) = progress {
+            p.set_stage(text);
+        }
+    };
+
     let mut pending: Vec<(String, u64)> = Vec::new();
     for root in fixed_drives() {
-        if let Some((size, items)) = query_recycle_bin(&root) {
-            if items > 0 || size > 0 {
-                pending.push((root, size));
-            }
+        let size = recycle_bin_size_of(&root);
+        if size > 0 {
+            pending.push((root, size));
         }
     }
     if pending.is_empty() {
         return result;
     }
 
-    if !is_elevated() {
-        return match elevate_purge_recycle() {
-            Ok(freed) => {
-                result.bytes_freed = freed;
-                result
+    let skip_uac = std::env::var_os("OMNI_NO_UAC").is_some();
+    if is_elevated() {
+        for (root, size_before) in &pending {
+            let deleted = purge_recycle_dir(root);
+            let left = recycle_bin_size_of(root);
+            result.bytes_freed = result
+                .bytes_freed
+                .saturating_add(size_before.saturating_sub(left).max(deleted.min(*size_before)));
+            if left > 0 {
+                result.add_error(format!(
+                    "{} 回收站还剩 {:.1} MB 删不掉，多半是被占用",
+                    root,
+                    left as f64 / (1024.0 * 1024.0)
+                ));
             }
-            Err(why) => {
-                result.add_error(why);
-                result
-            }
-        };
+        }
+        return result;
     }
 
-    for (root, size_before) in pending {
-        let _ = purge_recycle_dir(&root);
-        let (size_final, items_final) = query_recycle_bin(&root).unwrap_or((0, 0));
-        result.bytes_freed = result
-            .bytes_freed
-            .saturating_add(size_before.saturating_sub(size_final));
-        if items_final > 0 || size_final > 0 {
+    let total: u64 = pending.iter().map(|(_, s)| *s).fold(0u64, u64::saturating_add);
+    if skip_uac {
+        // 自动测试用：不碰安全桌面，直接走「用户没同意」这条分支
+        let _ = hint;
+        result.add_error(format!(
+            "（测试模式跳过提权），回收站这次没清（{:.1} MB）",
+            total as f64 / (1024.0 * 1024.0)
+        ));
+        return result;
+    }
+
+    // 先打招呼再弹窗，不然用户看见一个凭空的「要允许此应用更改」会以为中毒
+    hint("回收站要清空得用管理员权限，马上会弹一次确认，请点「是」");
+    match elevate_purge_recycle() {
+        Ok(freed) => {
+            result.bytes_freed = freed;
+        }
+        Err(why) => {
             result.add_error(format!(
-                "{} 回收站还剩 {} 件 / {:.1} MB 删不掉，多半是被占用",
-                root,
-                items_final,
-                size_final as f64 / (1024.0 * 1024.0)
+                "{}，回收站这次没清（{:.1} MB）。想清就再点一次清理，弹窗里点「是」",
+                why,
+                total as f64 / (1024.0 * 1024.0)
             ));
         }
     }
@@ -668,8 +726,8 @@ fn clean_recycle_bins() -> CleanResult {
 
 /// 提权实例要干的活：把所有固定盘的回收站删干净，返回释放的字节数。
 /// 由 `--clean-recycle <日志路径>` 调用。
-/// 记账走系统查询的前后差值，不靠逐条文件累加——回收站里有一堆 `$R` 已经没了、
-/// `$I` 还挂着的孤儿条目，逐条算会把这部分算成「释放了」。
+/// 记账走同一套目录遍历的前后差值：回收站里有一堆 `$R` 已经没了、`$I` 还挂着的
+/// 孤儿条目，逐条文件累加会把这部分算成「释放了」，差值不会。
 pub(crate) fn purge_all_recycle_bins() -> u64 {
     let before = recycle_bin_size();
     for root in fixed_drives() {
