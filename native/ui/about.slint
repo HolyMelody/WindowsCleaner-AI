@@ -13,27 +13,27 @@ export component AboutPane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 44px;
-        padding-right: 44px;
-        padding-top: 26px;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-top: 24px;
         padding-bottom: 18px;
         spacing: 0px;
 
         HorizontalLayout {
-            spacing: 12px;
+            spacing: 14px;
             Text {
                 text: "关于";
                 color: T.ink;
-                font-size: 26px;
+                font-size: 30px;
                 font-family: "OmniSerif";
-                letter-spacing: 4px;
+                letter-spacing: 5px;
                 vertical-alignment: center;
             }
-            Rectangle { width: 4px; }
+            Rectangle { width: 2px; }
             Text {
                 text: "和其光，同其尘";
                 color: T.ink-3;
-                font-size: 11.5px;
+                font-size: 12px;
                 letter-spacing: 2px;
                 vertical-alignment: center;
             }
@@ -41,58 +41,58 @@ export component AboutPane inherits Rectangle {
             Text {
                 text: root.version;
                 color: #C0BCB5;
-                font-size: 10.5px;
+                font-size: 11.5px;
                 vertical-alignment: center;
             }
         }
 
-        Rectangle { height: 30px; }
+        Rectangle { height: 40px; }
 
         Text {
             text: "时时勤拂拭，勿使惹尘埃。";
             color: T.ink;
-            font-size: 26px;
+            font-size: 30px;
             font-family: "OmniSerif";
-            letter-spacing: 3px;
+            letter-spacing: 4px;
         }
-        Rectangle { height: 8px; }
+        Rectangle { height: 10px; }
         Text {
             text: "Sweep each day, lest dust gather.";
             color: T.ink-3;
-            font-size: 12px;
+            font-size: 13px;
             font-family: "OmniSerif Italic";
             font-italic: true;
             letter-spacing: 0.5px;
         }
 
-        Rectangle { height: 28px; }
+        Rectangle { height: 34px; }
 
         Text {
             text: "Windows 磁盘清理工具。Rust + Slint 自绘界面，本地运行，不联网、不上传任何数据。";
             color: T.ink-2;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
         }
 
-        Rectangle { height: 26px; }
+        Rectangle { height: 32px; }
 
-        Text { text: "改编于"; color: T.ink-3; font-size: 10px; letter-spacing: 2px; }
-        Rectangle { height: 7px; }
+        Text { text: "改编于"; color: T.ink-3; font-size: 11.5px; letter-spacing: 2px; }
+        Rectangle { height: 8px; }
         Text {
             text: "github.com/darkmatter2048/WindowsCleaner";
             color: T.accent;
-            font-size: 11.5px;
+            font-size: 13px;
             TouchArea { clicked => { root.open-url("upstream"); } }
         }
 
-        Rectangle { height: 16px; }
+        Rectangle { height: 20px; }
 
-        Text { text: "本分支"; color: T.ink-3; font-size: 10px; letter-spacing: 2px; }
-        Rectangle { height: 7px; }
+        Text { text: "本分支"; color: T.ink-3; font-size: 11.5px; letter-spacing: 2px; }
+        Rectangle { height: 8px; }
         Text {
             text: "github.com/HolyMelody/WindowsCleaner-AI";
             color: T.accent;
-            font-size: 11.5px;
+            font-size: 13px;
             TouchArea { clicked => { root.open-url("fork"); } }
         }
 
@@ -101,11 +101,11 @@ export component AboutPane inherits Rectangle {
         Rectangle { height: 1px; background: T.hair; }
 
         HorizontalLayout {
-            height: 40px;
+            height: 44px;
             Text {
                 text: "CC BY-NC-SA 4.0 · 仅限非商业使用，改动需同样开放";
                 color: #C0BCB5;
-                font-size: 10.5px;
+                font-size: 11.5px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }

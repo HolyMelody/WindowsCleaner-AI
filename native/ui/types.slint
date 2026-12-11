@@ -13,6 +13,8 @@ export struct CleanRow {
     note: string,
     checked: bool,
     danger: bool,
+    // 0 推荐（绿）、1 可选（无标）、2 谨慎（黄）、3 危险（红）
+    tier: int,
     key: int,
     bytes: float,
 }

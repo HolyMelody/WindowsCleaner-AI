@@ -1,7 +1,7 @@
 // 概览：左黑右白里那半边白。太极读比例，莲台读他盘。
 // 布局全部按父高度算，窗口铺满时不至于只剩一圈空白。
 import { T } from "theme.slint";
-import { Tri, LotusRow } from "types.slint";
+import { Tri, Flow, LotusRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
 import "../fonts/ui-latin-italic.ttf";
 
@@ -19,6 +19,8 @@ export component HomePane inherits Rectangle {
     in property <string> marker: "";
     in property <[Tri]> tris;
     in property <[LotusRow]> lotuses: [];
+    in property <[Flow]> flows: [];
+    in property <float> water: 0;
     in property <bool> busy: false;
     in property <string> hint: "";
     in property <string> cleanable: "—";
@@ -56,7 +58,7 @@ export component HomePane inherits Rectangle {
         Rectangle { vertical-stretch: 1; }
 
         // ── 太极量规 + 甲乙丙 ──
-        Rectangle {
+        dial := Rectangle {
             height: root.ts;
             width: parent.width;
 
@@ -194,7 +196,7 @@ export component HomePane inherits Rectangle {
                 height: 14px;
                 text: root.cleanable;
                 color: T.ink-3;
-                font-size: 10.5px;
+                font-size: 12px;
                 vertical-alignment: center;
             }
         }
@@ -298,5 +300,18 @@ export component HomePane inherits Rectangle {
                 }
             }
         }
+    }
+
+    // ── 黑水：从太极盘底往左流到栏边（贴盘底、按本页自身坐标，最大化也不会错位）──
+    for f in root.flows : Path {
+        x: 0;
+        y: dial.y + dial.height * 0.82;
+        width: root.width / 2;
+        height: (root.width / 2) * 0.3;
+        viewbox-width: 400;
+        viewbox-height: 120;
+        commands: f.cmds;
+        fill: T.ink;
+        opacity: f.alpha * root.water;
     }
 }

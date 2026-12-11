@@ -22,56 +22,56 @@ export component SettingsPane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 44px;
-        padding-right: 44px;
-        padding-top: 26px;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-top: 24px;
         padding-bottom: 18px;
         spacing: 0px;
 
         HorizontalLayout {
-            spacing: 12px;
+            spacing: 14px;
             Text {
                 text: "设置";
                 color: T.ink;
-                font-size: 26px;
+                font-size: 30px;
                 font-family: "OmniSerif";
-                letter-spacing: 4px;
+                letter-spacing: 5px;
                 vertical-alignment: center;
             }
-            Rectangle { width: 4px; }
+            Rectangle { width: 2px; }
             Text {
                 text: "致虚极，守静笃";
                 color: T.ink-3;
-                font-size: 11.5px;
+                font-size: 12px;
                 letter-spacing: 2px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
         }
 
-        Rectangle { height: 20px; }
+        Rectangle { height: 26px; }
 
         // 删除到回收站
         HorizontalLayout {
-            height: 60px;
+            height: 70px;
             VerticalLayout {
                 alignment: center;
-                spacing: 4px;
-                Text { text: "删除到回收站"; color: T.ink; font-size: 13px; }
-                Text { text: "关掉就是永久删除，删了回不来"; color: T.ink-3; font-size: 11px; }
+                spacing: 5px;
+                Text { text: "删除到回收站"; color: T.ink; font-size: 14px; }
+                Text { text: "关掉就是永久删除，删了回不来"; color: T.ink-3; font-size: 12px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 38px;
-                height: 21px;
-                border-radius: 11px;
+                width: 44px;
+                height: 24px;
+                border-radius: 13px;
                 background: root.recycle ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 15px;
-                    height: 15px;
-                    y: 3px;
-                    x: root.recycle ? 20px : 3px;
-                    border-radius: 8px;
+                    width: 17px;
+                    height: 17px;
+                    y: 3.5px;
+                    x: root.recycle ? 23px : 3.5px;
+                    border-radius: 9px;
                     background: #FFFFFF;
                 }
                 TouchArea { clicked => { root.toggle-recycle(); } }
@@ -82,25 +82,25 @@ export component SettingsPane inherits Rectangle {
 
         // 清理清单
         HorizontalLayout {
-            height: 60px;
+            height: 70px;
             VerticalLayout {
                 alignment: center;
-                spacing: 4px;
-                Text { text: "记录清理清单"; color: T.ink; font-size: 13px; }
-                Text { text: "每删一项都记一行，撤销就靠它"; color: T.ink-3; font-size: 11px; }
+                spacing: 5px;
+                Text { text: "记录清理清单"; color: T.ink; font-size: 14px; }
+                Text { text: "每删一项都记一行，撤销就靠它"; color: T.ink-3; font-size: 12px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 38px;
-                height: 21px;
-                border-radius: 11px;
+                width: 44px;
+                height: 24px;
+                border-radius: 13px;
                 background: root.manifest ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 15px;
-                    height: 15px;
-                    y: 3px;
-                    x: root.manifest ? 20px : 3px;
-                    border-radius: 8px;
+                    width: 17px;
+                    height: 17px;
+                    y: 3.5px;
+                    x: root.manifest ? 23px : 3.5px;
+                    border-radius: 9px;
                     background: #FFFFFF;
                 }
                 TouchArea { clicked => { root.toggle-manifest(); } }
@@ -111,25 +111,25 @@ export component SettingsPane inherits Rectangle {
 
         // 关窗收托盘
         HorizontalLayout {
-            height: 60px;
+            height: 70px;
             VerticalLayout {
                 alignment: center;
-                spacing: 4px;
-                Text { text: "关窗时收进托盘"; color: T.ink; font-size: 13px; }
-                Text { text: "关掉就是直接退出"; color: T.ink-3; font-size: 11px; }
+                spacing: 5px;
+                Text { text: "关窗时收进托盘"; color: T.ink; font-size: 14px; }
+                Text { text: "关掉就是直接退出"; color: T.ink-3; font-size: 12px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                width: 38px;
-                height: 21px;
-                border-radius: 11px;
+                width: 44px;
+                height: 24px;
+                border-radius: 13px;
                 background: root.tray-on-close ? T.accent : #DDD8D1;
                 Rectangle {
-                    width: 15px;
-                    height: 15px;
-                    y: 3px;
-                    x: root.tray-on-close ? 20px : 3px;
-                    border-radius: 8px;
+                    width: 17px;
+                    height: 17px;
+                    y: 3.5px;
+                    x: root.tray-on-close ? 23px : 3.5px;
+                    border-radius: 9px;
                     background: #FFFFFF;
                 }
                 TouchArea { clicked => { root.toggle-tray(); } }
@@ -138,58 +138,58 @@ export component SettingsPane inherits Rectangle {
 
         Rectangle { height: 1px; background: T.hair; }
 
-        Rectangle { height: 20px; }
+        Rectangle { height: 24px; }
 
         // 排除路径
         HorizontalLayout {
             Text {
                 text: "永不清理的路径";
                 color: T.ink;
-                font-size: 13px;
+                font-size: 14px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: "添加文件夹";
                 color: T.accent;
-                font-size: 11.5px;
+                font-size: 12.5px;
                 vertical-alignment: center;
                 TouchArea { clicked => { root.add-exclusion(); } }
             }
         }
 
-        Rectangle { height: 6px; }
+        Rectangle { height: 8px; }
 
         Text {
             text: "这些目录及其子目录一律跳过删除，前缀匹配、不区分大小写";
             color: T.ink-3;
-            font-size: 10.5px;
+            font-size: 12px;
         }
 
-        Rectangle { height: 10px; }
+        Rectangle { height: 12px; }
 
         if root.exclusions.length == 0 : Text {
             text: "还没有排除路径 —— 点右上角添加";
             color: #C0BCB5;
-            font-size: 11px;
-            height: 28px;
+            font-size: 12px;
+            height: 32px;
             vertical-alignment: center;
         }
 
         flick := Flickable {
-            height: min(30px * root.exclusions.length, 90px);
-            viewport-height: max(30px * root.exclusions.length, self.height);
+            height: min(34px * root.exclusions.length, 102px);
+            viewport-height: max(34px * root.exclusions.length, self.height);
             viewport-width: self.width;
 
             for p[i] in root.exclusions : Rectangle {
                 width: flick.width;
-                height: 30px;
+                height: 34px;
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
                     Text {
                         text: p;
                         color: T.ink-2;
-                        font-size: 11px;
+                        font-size: 12px;
                         overflow: elide;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -197,7 +197,7 @@ export component SettingsPane inherits Rectangle {
                     Text {
                         text: "移除";
                         color: T.ink-3;
-                        font-size: 10.5px;
+                        font-size: 12px;
                         vertical-alignment: center;
                         TouchArea { clicked => { root.remove-exclusion(i); } }
                     }
@@ -205,12 +205,12 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 8px; }
+        Rectangle { height: 10px; }
 
         Text {
             text: "打开配置目录";
             color: T.ink-2;
-            font-size: 11px;
+            font-size: 12.5px;
             TouchArea { clicked => { root.open-path("config"); } }
         }
 
@@ -219,11 +219,11 @@ export component SettingsPane inherits Rectangle {
         Rectangle { height: 1px; background: T.hair; }
 
         HorizontalLayout {
-            height: 40px;
+            height: 44px;
             Text {
                 text: root.hint;
                 color: T.ink-3;
-                font-size: 11px;
+                font-size: 12px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
@@ -231,7 +231,7 @@ export component SettingsPane inherits Rectangle {
             Text {
                 text: root.version;
                 color: #C0BCB5;
-                font-size: 10.5px;
+                font-size: 11.5px;
                 vertical-alignment: center;
             }
         }

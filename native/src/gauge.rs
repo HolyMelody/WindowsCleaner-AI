@@ -137,12 +137,16 @@ fn trigram(cmds: &mut String, cx: f32, cy: f32, angle: f32, pat: [i32; 3]) {
 }
 
 // ── 黑水 ──
+// 画在首页自己的坐标里：右端接太极盘底，左端接纸的左边（也就是左栏边），
+// 视框固定 400×120，界面负责摆放与横向拉伸——这样窗口多大、盘多大都不会错位。
 
-/// 中心线：二次贝塞尔。探针里是窗口坐标，这里整体平移到本程序的盘底。
-fn bez(t: f32, dx: f32, dy: f32) -> (f32, f32) {
-    let p0 = (250.0 + dx, 326.0 + dy);
-    let c = (172.0 + dx, 342.0 + dy);
-    let p2 = (58.0 + dx, 324.0 + dy);
+const WX0: f32 = 400.0;
+const WX1: f32 = 0.0;
+
+fn bez(t: f32) -> (f32, f32) {
+    let p0 = (WX0, 22.0);
+    let c = (236.0, 104.0);
+    let p2 = (WX1, 70.0);
     let u = 1.0 - t;
     (
         u * u * p0.0 + 2.0 * u * t * c.0 + t * t * p2.0,
@@ -150,10 +154,10 @@ fn bez(t: f32, dx: f32, dy: f32) -> (f32, f32) {
     )
 }
 
-fn bez_d(t: f32, dx: f32, dy: f32) -> (f32, f32) {
-    let p0 = (250.0 + dx, 326.0 + dy);
-    let c = (172.0 + dx, 342.0 + dy);
-    let p2 = (58.0 + dx, 324.0 + dy);
+fn bez_d(t: f32) -> (f32, f32) {
+    let p0 = (WX0, 22.0);
+    let c = (236.0, 104.0);
+    let p2 = (WX1, 70.0);
     let u = 1.0 - t;
     (
         2.0 * u * (c.0 - p0.0) + 2.0 * t * (p2.0 - c.0),
@@ -161,40 +165,19 @@ fn bez_d(t: f32, dx: f32, dy: f32) -> (f32, f32) {
     )
 }
 
-fn water_shape(p: f32) -> (f32, f32) {
-    let grow = 180.0 / 1400.0;
-    let flow_end = 1000.0 / 1400.0;
-    if p <= 0.0 {
-        (0.0, 0.0)
-    } else if p < grow {
-        let g = p / grow;
-        (g, g)
-    } else if p < flow_end {
-        (1.0, 1.0)
-    } else {
-        let q = ((p - flow_end) / (1.0 - flow_end)).min(1.0);
-        (1.0 - q * 0.12, (1.0 - q).powf(1.15))
-    }
-}
-
-fn strand(p: f32, w0: f32, amp: f32, phase: f32, side: f32, dx: f32, dy: f32) -> String {
-    let (len, scale) = water_shape(p);
-    if len <= 0.001 || scale <= 0.002 {
-        return String::new();
-    }
-    let n = 26;
+fn strand(w0: f32, amp: f32, phase: f32, side: f32) -> String {
+    let n = 30;
     let mut top: Vec<(f32, f32)> = Vec::with_capacity(n + 1);
     let mut bot: Vec<(f32, f32)> = Vec::with_capacity(n + 1);
     for i in 0..=n {
-        let t = len * (i as f32) / (n as f32);
-        let (cx, cy) = bez(t, dx, dy);
-        let (ddx, ddy) = bez_d(t, dx, dy);
+        let t = (i as f32) / (n as f32);
+        let (cx, cy) = bez(t);
+        let (ddx, ddy) = bez_d(t);
         let l = (ddx * ddx + ddy * ddy).sqrt().max(0.0001);
         let nx = -ddy / l;
         let ny = ddx / l;
-        let wob = amp * (t * 8.6 + phase).sin() * (1.0 - t).powf(0.8);
-        let head = (t / 0.06).min(1.0).sqrt();
-        let w = w0 * head * (1.0 - t.powf(2.3)) * scale;
+        let wob = amp * (t * 7.4 + phase).sin() * (1.0 - t).powf(0.7);
+        let w = w0 * (1.0 - t.powf(2.2));
         let (mx, my) = (cx + nx * (wob + side), cy + ny * (wob + side));
         top.push((mx + nx * w * 0.5, my + ny * w * 0.5));
         bot.push((mx - nx * w * 0.5, my - ny * w * 0.5));
@@ -215,35 +198,16 @@ fn strand(p: f32, w0: f32, amp: f32, phase: f32, side: f32, dx: f32, dy: f32) ->
     s
 }
 
-/// 六层同中心线叠出来的一股墨：外层宽而淡，里层窄而浓。
-pub fn flows(p: f32, dx: f32, dy: f32) -> Vec<Flow> {
-    let ph = p * 9.0;
+/// 三层水脉，几何只算一次；清理期间只改整组透明度，是这套动画最省的动法。
+pub fn water() -> Vec<Flow> {
     let defs = [
-        (24.0f32, 0.12f32, 2.2f32, 0.0f32, 0.0f32),
-        (16.0, 0.16, 2.4, 0.6, 0.0),
-        (9.0, 0.22, 2.6, 1.2, 0.0),
-        (3.5, 0.30, 2.8, 1.8, 0.0),
-        (1.0, 0.15, 3.6, 3.1, 6.0),
-        (1.0, 0.15, 3.6, 4.4, -6.0),
+        (30.0f32, 0.12f32, 2.0f32, 2.0f32, 0.0f32),
+        (15.0, 0.32, 2.4, 1.1, 0.0),
+        (5.0, 0.72, 3.2, 0.4, 0.0),
     ];
     defs.iter()
         .map(|(w, a, amp, ph0, side)| Flow {
-            cmds: strand(p, *w, *amp, ph + ph0, *side, dx, dy).into(),
-            alpha: *a,
-        })
-        .collect()
-}
-
-/// 轻量版：只留三层最浓的水脉，清理期间每帧只改透明度，不再重算几何。
-pub fn flows_light(p: f32, dx: f32, dy: f32) -> Vec<Flow> {
-    let defs = [
-        (9.0f32, 0.22f32, 2.6f32, 1.2f32, 0.0f32),
-        (3.5, 0.30, 2.8, 1.8, 0.0),
-        (1.0, 0.18, 3.6, 3.1, 0.0),
-    ];
-    defs.iter()
-        .map(|(w, a, amp, ph0, side)| Flow {
-            cmds: strand(p, *w, *amp, *ph0, *side, dx, dy).into(),
+            cmds: strand(*w, *amp, *ph0, *side).into(),
             alpha: *a,
         })
         .collect()

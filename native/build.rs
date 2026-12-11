@@ -6,8 +6,8 @@ fn main() {
     {
         let mut res = winres::WindowsResource::new();
         res.set_icon("resources/omnisweep.ico");
-        res.set("ProductName", "OmniSweep");
-        res.set("FileDescription", "OmniSweep 磁盘清理");
+        res.set("ProductName", "Dustless");
+        res.set("FileDescription", "Dustless 磁盘清理");
         res.set("LegalCopyright", "CC BY-NC-SA 4.0");
         res.set("OriginalFilename", "omnisweep-native.exe");
         if let Err(e) = res.compile() {

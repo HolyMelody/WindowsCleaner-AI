@@ -15,11 +15,13 @@ import "../fonts/ui-latin-italic.ttf";
 
 component NavRow inherits Rectangle {
     in property <string> label: "";
+    in property <string> short: "";
     in property <string> tag: "";
     in property <bool> active: false;
+    in property <bool> wide: true;
     callback picked();
 
-    height: 36px;
+    height: 40px;
     border-radius: 4px;
     background: hit.has-hover ? #FFFFFF10 : transparent;
 
@@ -28,29 +30,32 @@ component NavRow inherits Rectangle {
     // 当前页：左侧一道 2px 石青竖线
     Rectangle {
         x: 0;
-        y: 8px;
+        y: 9px;
         width: 2px;
-        height: parent.height - 16px;
+        height: parent.height - 18px;
         background: T.accent-2;
         opacity: root.active ? 1 : 0;
     }
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 10px;
-        Text {
+        // 折叠时不能只把字藏起来：Slint 里 visible:false 的元件照样占位，
+        // 会把单字挤到栏外。所以两种形态各用各的元件，用 if 切换。
+        if root.wide : Rectangle { width: 16px; }
+        if root.wide : Text {
             text: root.label;
+            horizontal-stretch: 1;
             color: root.active ? T.rail-strong : #8E8B85;
-            font-size: 13px;
+            font-size: 14px;
             font-family: "OmniSerif";
             letter-spacing: 2px;
             vertical-alignment: center;
         }
-        Rectangle { horizontal-stretch: 1; }
-        Text {
-            text: root.tag;
-            color: root.active ? #6E6B65 : #4E4B46;
-            font-size: 9.5px;
-            letter-spacing: 0.5px;
+        if !root.wide : Text {
+            width: parent.width;
+            text: root.short;
+            horizontal-alignment: center;
+            color: root.active ? T.rail-strong : #8E8B85;
+            font-size: 14px;
+            font-family: "OmniSerif";
             vertical-alignment: center;
         }
     }
@@ -73,13 +78,13 @@ component WinBtn inherits Rectangle {
         vertical-alignment: center;
         text: root.glyph;
         color: hit.has-hover && root.danger ? T.paper : T.ink-3;
-        font-size: 12px;
+        font-size: 13px;
     }
 }
 
 export component Shell inherits Window {
     no-frame: true;
-    title: "OmniSweep";
+    title: "Dustless";
     min-width: 960px;
     min-height: 620px;
     preferred-width: 1040px;
@@ -90,6 +95,9 @@ export component Shell inherits Window {
 
     in-out property <int> page: 0;
     in-out property <string> page-name: "概览";
+    // 左栏：展开 200 / 收起 56
+    in-out property <bool> rail-open: true;
+    out property <length> rail-w: root.rail-open ? 200px : 56px;
 
     // ── 概览 ──
     in-out property <string> home-left: "—";
@@ -115,7 +123,7 @@ export component Shell inherits Window {
     in-out property <string> home-progress-item: "";
 
     // ── C 盘清理 ──
-    in-out property <string> disk-title: "C 盘清理";
+    in-out property <string> disk-title: "C盘清理";
     in-out property <bool> disk-areas-on: true;
     in-out property <[CleanRow]> disk-rows: [];
     in-out property <[CleanRow]> disk-areas: [];
@@ -141,6 +149,7 @@ export component Shell inherits Window {
     in-out property <string> zidu-total: "";
     in-out property <int> zidu-count: 0;
     in-out property <bool> zidu-pattern-on: false;
+    in-out property <int> zidu-tab: 0;
     in-out property <string> zidu-pattern-text: "";
 
     // ── 徙 ──
@@ -194,6 +203,7 @@ export component Shell inherits Window {
     callback zidu-toggle-path(int);
     callback zidu-toggle-ai(int);
     callback zidu-toggle-rule(int);
+    callback zidu-import-ai();
     callback zidu-remove(int);
     callback zidu-scan();
     callback zidu-run();
@@ -225,25 +235,25 @@ export component Shell inherits Window {
 
             Rectangle {
                 x: 0;
-                width: 200px;
+                width: root.rail-w;
                 height: parent.height;
                 background: T.rail;
             }
             Rectangle {
-                x: 200px;
-                width: parent.width - 200px;
+                x: root.rail-w;
+                width: parent.width - root.rail-w;
                 height: parent.height;
                 background: T.paper;
             }
 
             Text {
-                x: 220px;
+                x: root.rail-w + 20px;
                 height: parent.height;
                 vertical-alignment: center;
-                text: "OMNISWEEP  ·  " + root.page-name;
+                text: "DUSTLESS   ·   " + root.page-name;
                 color: T.ink-4;
-                font-size: 9.5px;
-                letter-spacing: 2.4px;
+                font-size: 10px;
+                letter-spacing: 2.6px;
             }
 
             // 拖拽区
@@ -259,11 +269,11 @@ export component Shell inherits Window {
                 }
             }
 
-            // 收进托盘
+            // 最小化
             WinBtn {
                 x: parent.width - 132px;
-                glyph: "▾";
-                act => { root.win-cmd("tray"); }
+                glyph: "—";
+                act => { root.win-cmd("min"); }
             }
             // 铺满工作区
             WinBtn {
@@ -279,9 +289,9 @@ export component Shell inherits Window {
                 act => { root.win-cmd("close"); }
             }
             Rectangle {
-                x: 200px;
+                x: root.rail-w;
                 y: parent.height - 1px;
-                width: parent.width - 200px;
+                width: parent.width - root.rail-w;
                 height: 1px;
                 background: T.hair;
             }
@@ -290,11 +300,12 @@ export component Shell inherits Window {
         HorizontalLayout {
             vertical-stretch: 1;
 
-            // ── 左栏：常驻墨色 ──
+            // ── 左栏：常驻墨色，可折到 56 ──
             Rectangle {
-                width: 200px;
+                width: root.rail-w;
                 vertical-stretch: 1;
                 background: T.rail;
+                animate width { duration: 140ms; easing: ease-out; }
 
                 VerticalLayout {
                     width: parent.width;
@@ -306,56 +317,53 @@ export component Shell inherits Window {
                     spacing: 2px;
 
                     HorizontalLayout {
-                        height: 34px;
-                        padding-left: 14px;
-                        spacing: 10px;
+                        height: 36px;
+                        padding-left: root.rail-open ? 8px : 0px;
+                        spacing: 8px;
+                        // 折叠开关：展开时在左，收起时只剩它
                         Rectangle {
-                            width: 16px;
-                            height: 16px;
-                            Path {
-                                width: 16px;
-                                height: 16px;
-                                viewbox-width: 20;
-                                viewbox-height: 20;
-                                commands: "M 10 2 A 8 8 0 1 1 10 18 A 8 8 0 1 1 10 2";
-                                fill: transparent;
-                                stroke: #EDEAE4;
-                                stroke-width: 1px;
+                            width: root.rail-open ? 24px : parent.width;
+                            height: 24px;
+                            border-radius: 4px;
+                            background: col.has-hover ? #FFFFFF12 : transparent;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                text: "≡";
+                                color: #8E8B85;
+                                font-size: 15px;
                             }
-                            Path {
-                                width: 16px;
-                                height: 16px;
-                                viewbox-width: 20;
-                                viewbox-height: 20;
-                                commands: "M 10 2 A 8 8 0 0 1 10 18 A 4 4 0 0 1 10 10 A 4 4 0 0 0 10 2 Z";
-                                fill: #EDEAE4;
-                            }
+                            col := TouchArea { clicked => { root.rail-open = !root.rail-open; } }
                         }
-                        Text {
-                            text: "OMNISWEEP";
-                            color: #6C6862;
-                            font-size: 9px;
-                            letter-spacing: 2.2px;
+                        if root.rail-open : Text {
+                            text: "DUSTLESS";
+                            color: #5E5A54;
+                            font-size: 10px;
+                            letter-spacing: 3px;
                             vertical-alignment: center;
                         }
+                        if root.rail-open : Rectangle { horizontal-stretch: 1; }
                     }
 
-                    Rectangle { height: 18px; }
+                    Rectangle { height: 16px; }
 
-                    NavRow { label: "概览"; tag: ""; active: root.page == 0; picked => { root.goto(0); } }
-                    NavRow { label: "C 盘清理"; tag: ""; active: root.page == 1; picked => { root.goto(1); } }
-                    NavRow { label: "自定义清理"; tag: ""; active: root.page == 2; picked => { root.goto(2); } }
-                    NavRow { label: "应用搬家"; tag: ""; active: root.page == 3; picked => { root.goto(3); } }
-                    NavRow { label: "清理记录"; tag: ""; active: root.page == 4; picked => { root.goto(4); } }
+                    NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
+                    NavRow { label: "C 盘清理"; short: "C"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
+                    NavRow { label: "自定义清理"; short: "自"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
+                    NavRow { label: "应用搬家"; short: "移"; wide: root.rail-open; active: root.page == 3; picked => { root.goto(3); } }
+                    NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
 
                     Rectangle { vertical-stretch: 1; }
 
-                    NavRow { label: "设置"; tag: ""; active: root.page == 5; picked => { root.goto(5); } }
-                    NavRow { label: "关于"; tag: ""; active: root.page == 6; picked => { root.goto(6); } }
+                    NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
+                    NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
 
-                    Rectangle { height: 14px; }
+                    Rectangle { height: 14px; visible: root.rail-open; }
 
                     VerticalLayout {
+                        visible: root.rail-open;
                         padding-left: 14px;
                         padding-right: 4px;
                         spacing: 7px;
@@ -401,6 +409,8 @@ export component Shell inherits Window {
                     marker: root.home-marker;
                     tris: root.home-tris;
                     lotuses: root.home-lotuses;
+                    flows: root.home-flows;
+                    water: root.home-water;
                     cleanable: root.home-cleanable;
                     progress-on: root.home-progress-on;
                     progress: root.home-progress;
@@ -442,6 +452,7 @@ export component Shell inherits Window {
                     ai-rows: root.zidu-ai-rows;
                     rules: root.zidu-rules;
                     busy: root.zidu-busy;
+                    tab <=> root.zidu-tab;
                     progress: root.zidu-progress;
                     hint: root.zidu-hint;
                     total: root.zidu-total;
@@ -458,6 +469,7 @@ export component Shell inherits Window {
                     remove(i) => { root.zidu-remove(i); }
                     scan => { root.zidu-scan(); }
                     run => { root.zidu-run(); }
+                    import-ai => { root.zidu-import-ai(); }
                 }
 
                 if root.page == 3 : MovePane {
@@ -524,20 +536,6 @@ export component Shell inherits Window {
                 }
             }
         }
-    }
-
-    // ── 黑水：从太极盘底流进左栏 ──
-    // 画布固定 1440×900、锚在左上，坐标即窗口坐标，不受最大化缩放影响。
-    for f in root.home-flows : Path {
-        x: 0;
-        y: 0;
-        width: 1440px;
-        height: 900px;
-        viewbox-width: 1440;
-        viewbox-height: 900;
-        commands: f.cmds;
-        fill: T.ink;
-        opacity: f.alpha * root.home-water;
     }
 
     // 没有系统边框，自己描一圈

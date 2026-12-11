@@ -96,6 +96,52 @@ fn read_disks() -> Vec<Disk> {
     out
 }
 
+/// 盘容量缓存。查卷要问系统，机械盘刚唤醒时能卡住一两秒；
+/// 点了侧栏还去同步问一次，就是用户说的「一卡一卡」。所以只在后台量，界面读缓存。
+static DISK_SNAP: std::sync::OnceLock<std::sync::Mutex<Vec<(String, f64, f64)>>> =
+    std::sync::OnceLock::new();
+
+fn disks_cached() -> Vec<Disk> {
+    let slot = DISK_SNAP.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let hit = slot.lock().map(|g| g.clone()).unwrap_or_default();
+    if !hit.is_empty() {
+        return hit
+            .into_iter()
+            .map(|(letter, used, total)| Disk { letter, used, total })
+            .collect();
+    }
+    // 头一次真的没数：同步读一次把界面填上，同时后台还会再刷新一遍
+    let fresh = read_disks();
+    if let Ok(mut g) = slot.lock() {
+        *g = fresh
+            .iter()
+            .map(|d| (d.letter.clone(), d.used, d.total))
+            .collect();
+    }
+    fresh
+}
+
+/// 后台重量一遍盘容量，回来再刷概览与黄庭。绝不占 UI 线程。
+fn refresh_disks_bg(weak: slint::Weak<Shell>) {
+    std::thread::spawn(move || {
+        let fresh: Vec<(String, f64, f64)> = read_disks()
+            .iter()
+            .map(|d| (d.letter.clone(), d.used, d.total))
+            .collect();
+        if let Some(slot) = DISK_SNAP.get() {
+            if let Ok(mut g) = slot.lock() {
+                *g = fresh;
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                fill_home(&ui);
+                fill_disk_usage(&ui);
+            }
+        });
+    });
+}
+
 fn human(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1000.0 * MB {
@@ -151,10 +197,12 @@ fn sweep_cleanable() -> Option<u64> {
 }
 
 fn refresh_cleanable(ui: &Shell) {
+    // 拂拭右边就一串短数字，别占意境
+    let short = |b: u64| human(b).replace(" GB", " G").replace(" MB", " M").replace(" KB", " K");
     ui.set_home_cleanable(
         match sweep_cleanable() {
-            Some(b) if b > 0 => format!("≈ {}", human(b)),
-            Some(_) => "≈ 0".to_string(),
+            Some(b) if b > 0 => short(b),
+            Some(_) => "0 G".to_string(),
             None => "—".to_string(),
         }
         .into(),
@@ -196,18 +244,9 @@ fn apply_gauge(ui: &Shell, frac: f32, spin: f32) {
     ui.set_home_tris(ModelRc::new(VecModel::from(f.tris)));
 }
 
-/// 黑水要落在盘底、并流到左栏边，坐标随窗口宽度走。
-fn water_offset(ui: &Shell) -> (f32, f32) {
-    let sf = ui.window().scale_factor();
-    let w = ui.window().size().width as f32 / sf;
-    let cx = 200.0 + (w - 200.0 - 300.0) / 2.0 + 150.0;
-    let cy = 40.0 + 66.0 + 150.0;
-    (cx - 280.0, cy - 224.0)
-}
-
 /// 概览页：主数字是「剩余」，不是「已用」；他盘排在底下一行。
 fn fill_home(ui: &Shell) {
-    let disks = read_disks();
+    let disks = disks_cached();
     let mut frac = 0.0f32;
     if let Some(c) = disks.iter().find(|d| d.letter == "C:") {
         let left = c.total - c.used;
@@ -276,6 +315,19 @@ fn read_only(o: CleanOption) -> bool {
     matches!(o, CleanOption::RestorePoints | CleanOption::Hibernation)
 }
 
+/// 规则卡片的分级：0 推荐（绿）、1 可选、2 谨慎（黄）、3 危险（红）。
+/// 「推荐」= 默认勾选又确实只是缓存垃圾；「谨慎」= 默认勾但删了有代价（要重下、要重登）。
+fn rule_tier(o: CleanOption) -> i32 {
+    if read_only(o) {
+        return 3;
+    }
+    match o {
+        CleanOption::AiModels | CleanOption::TencentCache | CleanOption::RecycleBin => 2,
+        _ if default_checked(o) => 0,
+        _ => 1,
+    }
+}
+
 fn note_of(o: CleanOption) -> &'static str {
     match o {
         CleanOption::RecycleBin => "永久删除，不进回收站",
@@ -290,7 +342,7 @@ fn note_of(o: CleanOption) -> &'static str {
 
 /// 黄庭页的容量口径：主数字同样是「剩余」。
 fn fill_disk_usage(ui: &Shell) {
-    if let Some(c) = read_disks().into_iter().find(|d| d.letter == "C:") {
+    if let Some(c) = disks_cached().into_iter().find(|d| d.letter == "C:") {
         let left = c.total - c.used;
         ui.set_disk_left(format!("{:.1}", left).into());
         ui.set_disk_sub(
@@ -404,7 +456,8 @@ fn fill_zidu(ui: &Shell) {
             checked: *checks.get(&cp.id).unwrap_or(&true),
         });
     }
-    ui.set_zidu_count(rows.len() as i32);
+    // 底下那行「N 项已勾选」数的是三个页里真正勾上的条数，不是路径条数
+    let mut checked_n = rows.iter().filter(|r| r.checked).count() as i32;
     ui.set_zidu_paths(ModelRc::new(VecModel::from(rows)));
 
     // ── AI 专清 ──
@@ -434,11 +487,13 @@ fn fill_zidu(ui: &Shell) {
                 note: t.note.into(),
                 checked: on,
                 danger: false,
+                tier: 0,
                 key: t.id as i32,
                 bytes: t.bytes as f32,
             }
         })
         .collect();
+    checked_n += ai_rows.iter().filter(|r| r.checked).count() as i32;
     ui.set_zidu_ai_rows(ModelRc::new(VecModel::from(ai_rows)));
 
     // ── 规则库 ──
@@ -460,11 +515,14 @@ fn fill_zidu(ui: &Shell) {
                 note: rule_desc(*o).into(),
                 checked: on,
                 danger: read_only(*o),
+                tier: rule_tier(*o),
                 key: i as i32,
                 bytes: b as f32,
             }
         })
         .collect();
+    checked_n += rules.iter().filter(|r| r.checked && !r.danger).count() as i32;
+    ui.set_zidu_count(checked_n);
     ui.set_zidu_rules(ModelRc::new(VecModel::from(rules)));
 
     let total = path_total.saturating_add(ai_total).saturating_add(rule_total);
@@ -568,6 +626,85 @@ fn wire_zidu(ui: &Shell) {
             cp.note = "只删命中的文件".to_string();
             add_custom_path(&ui, cp);
             ui.set_zidu_pattern_on(false);
+        });
+    }
+
+    // 导入 AI 建议：AI 写一份 {"drop":[..],"keep":[..],"reason":".."}，这里只认 drop/keep 里的 id
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_import_ai(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut file = std::env::var_os("USERPROFILE")
+                .map(std::path::PathBuf::from)
+                .map(|h| h.join("Desktop").join("wc-ai-suggestion.json"));
+            if !file.as_ref().is_some_and(|p| p.is_file()) {
+                file = pick_folder("选一份 AI 建议 JSON（wc-ai-suggestion.json）", true)
+                    .map(std::path::PathBuf::from);
+            }
+            let Some(path) = file else {
+                ui.set_zidu_hint("没找到 AI 建议文件".into());
+                return;
+            };
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    ui.set_zidu_hint(format!("读不到 {}：{e}", path.display()).into());
+                    return;
+                }
+            };
+            let value: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    ui.set_zidu_hint(format!("不是合法 JSON：{e}").into());
+                    return;
+                }
+            };
+            let mut ids: Vec<String> = Vec::new();
+            for key in ["drop", "keep"] {
+                if let Some(list) = value.get(key).and_then(|v| v.as_array()) {
+                    for item in list {
+                        if let Some(id) = item.as_str() {
+                            ids.push(id.to_string());
+                        }
+                    }
+                }
+            }
+            if ids.is_empty() && value.get("drop").is_none() {
+                ui.set_zidu_hint("这份建议里没有 drop / keep 列表".into());
+                return;
+            }
+            let all = all_options();
+            let mut hit = 0usize;
+            let mut refused = 0usize;
+            let mut unknown = 0usize;
+            if let Ok(mut guard) = zidu_rules_state().lock() {
+                for id in &ids {
+                    let opt: Option<CleanOption> =
+                        serde_json::from_value(serde_json::Value::String(id.clone())).ok();
+                    match opt {
+                        None => unknown += 1,
+                        Some(o) if read_only(o) => refused += 1,
+                        Some(o) => {
+                            if let Some(i) = all.iter().position(|x| *x == o) {
+                                guard.insert(i as i32, true);
+                                hit += 1;
+                            } else {
+                                unknown += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            fill_zidu(&ui);
+            ui.set_zidu_tab(2);
+            let mut msg = format!("AI 建议：勾上 {hit} 条");
+            if refused > 0 {
+                msg.push_str(&format!("，危险项拒了 {refused} 条"));
+            }
+            if unknown > 0 {
+                msg.push_str(&format!("，{unknown} 条认不出"));
+            }
+            ui.set_zidu_hint(msg.into());
         });
     }
 
@@ -1044,7 +1181,12 @@ fn start_sweep_motion(
                 apply_gauge(&ui, ui.get_home_frac(), 0.0);
             } else {
                 // 总量未知时也给一点水位，让人知道在动
-                let level = snap.frac.map(|f| 0.12 + 0.86 * f).unwrap_or(0.30);
+                let denom = snap.total_bytes.max(snap.done_bytes);
+                let level = if denom > 0 {
+                    0.12 + 0.86 * (snap.done_bytes as f32 / denom as f32).clamp(0.0, 1.0)
+                } else {
+                    0.30
+                };
                 ui.set_home_water(level);
                 apply_gauge(&ui, ui.get_home_frac(), (tick.get() * 15.0) % 360.0);
             }
@@ -1103,6 +1245,30 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
+    {
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            refresh_disks_bg(weak);
+        });
+    }
+
+    // 拂拭右边那颗小字不能老是「—」：启动后静默估一遍（封顶 2 秒），
+    // 只在后台线程动一次盘，不挡启动、不挡点击。
+    {
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let opts = sweep_options();
+            std::panic::catch_unwind(|| seed_cache(&opts));
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_cleanable(&ui);
+                }
+            });
+        });
+    }
+
     // ── 导航：只切页，不开窗口 ──
     {
         let weak = ui.as_weak();
@@ -1147,15 +1313,17 @@ fn main() -> Result<(), slint::PlatformError> {
             let p2 = p.clone();
             let d2 = done.clone();
             start_pump(weak_pump, p2, d2, |ui, snap, eta| {
-                ui.set_home_progress(snap.frac.unwrap_or(0.0));
+                // 分母取 max(估算, 已清)：总量本来就是预算估算，估少了不能让它倒灌
+                let denom = snap.total_bytes.max(snap.done_bytes);
+                let frac = if denom > 0 {
+                    (snap.done_bytes as f32 / denom as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                ui.set_home_progress(frac);
                 ui.set_home_progress_text(format!(
-                    "{} / {}{}",
+                    "已清 {}{}",
                     human(snap.done_bytes),
-                    if snap.total_bytes > 0 {
-                        human(snap.total_bytes)
-                    } else {
-                        "?".to_string()
-                    },
                     if eta > 0 {
                         format!(" · 约剩 {eta} 秒")
                     } else {
@@ -1166,10 +1334,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_home_progress_item(snap.current.clone().into());
             });
 
-            // 墨面：水脉只算一次，之后只改透明度和卦环角度——最低成本那种动法
-            let (dx, dy) = water_offset(&ui);
-            let flows = gauge::flows_light(1.0, dx, dy);
-            ui.set_home_flows(ModelRc::new(VecModel::from(flows)));
+            // 墨面：水脉几何只算一次（首页自己的坐标里），之后只改整组透明度
+            ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water())));
             start_sweep_motion(ui.as_weak(), p.clone(), done.clone());
 
             let weak2 = ui.as_weak();
@@ -1187,12 +1353,23 @@ fn main() -> Result<(), slint::PlatformError> {
                         apply_gauge(&ui, ui.get_home_frac(), 0.0);
                         ui.set_home_hint(summary(&r).into());
                         fill_home(&ui);
-                        fill_disk_usage(&ui);
-                        refresh_cleanable(&ui);
+                        refresh_disks_bg(ui.as_weak());
                         // 清过的项体积归零，别再拿旧数字骗人
                         if let Ok(mut cache) = scan_cache().lock() {
                             cache.clear();
                         }
+                        refresh_cleanable(&ui);
+                        // 清完再悄悄量一遍，拂拭右边那串数字跟着落到新的值
+                        let weak3 = ui.as_weak();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(900));
+                            let _ = seed_cache(&sweep_options());
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak3.upgrade() {
+                                    refresh_cleanable(&ui);
+                                }
+                            });
+                        });
                     }
                 });
             });
@@ -1423,8 +1600,11 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_home_progress(0.62);
         ui.set_home_progress_text("已清 6.1 GB / 9.8 GB · 约剩 42 秒".into());
         ui.set_home_progress_item(r"正在清 C:\Users\…\AppData\Local\Temp\chrome_cache\f_00a1.dat".into());
-        ui.set_home_cleanable("≈ 9.8 GB".into());
+        ui.set_home_cleanable("9.8 G".into());
         ui.set_home_busy(true);
+        // 顺带把黑水点亮，方便看水脉落位
+        ui.set_home_flows(ModelRc::new(VecModel::from(gauge::water())));
+        ui.set_home_water(0.72);
     }
     if std::env::args().any(|a| a == "--demo-gz") {
         use slint::Model;
@@ -1675,6 +1855,7 @@ fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: 
                         note: if n.partial { "抽样".into() } else { "".into() },
                         checked: false,
                         danger: true,
+                        tier: 3,
                         key: -1,
                         bytes: n.bytes as f32,
                     })
@@ -1706,6 +1887,7 @@ fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: 
                 note: if skipped { "未量".into() } else { note_of(*opt).into() },
                 checked: !skipped && default_checked(*opt) && bytes > 0 && !read_only(*opt),
                 danger: read_only(*opt),
+                tier: rule_tier(*opt),
                 key: i as i32,
                 bytes: bytes as f32,
             };
@@ -1800,7 +1982,7 @@ fn set_cfg_bool(key: &str, value: bool) {
     write_cfg(&cfg);
 }
 
-const VERSION: &str = concat!("OmniSweep ", env!("CARGO_PKG_VERSION"), " · native");
+const VERSION: &str = concat!("Dustless ", env!("CARGO_PKG_VERSION"), " · native");
 
 #[link(name = "shell32")]
 extern "system" {
@@ -2254,6 +2436,7 @@ extern "system" {
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn GetDpiForWindow(hwnd: isize) -> u32;
 }
 
@@ -2321,10 +2504,21 @@ fn work_area(hwnd: isize) -> Rect {
 fn toggle_max(hwnd: isize) {
     unsafe {
         let work = work_area(hwnd);
-        dbg_log(&format!("[max] work={work:?} maxed={}", MAXED.load(Ordering::SeqCst)));
         let (wx, wy) = (work.left, work.top);
         let (ww, wh) = (work.right - work.left, work.bottom - work.top);
-        if MAXED.load(Ordering::SeqCst) {
+        // 不靠内存里那个开关，直接量当前窗口：已经铺满就还原，否则铺满。
+        // 这样哪怕中途手动拖过边、换过 DPI，按一下也一定对。
+        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let got = GetWindowRect(hwnd, &mut rc) != 0;
+        let filled = got
+            && (rc.left - wx).abs() <= 2
+            && (rc.top - wy).abs() <= 2
+            && ((rc.right - rc.left) - ww).abs() <= 2
+            && ((rc.bottom - rc.top) - wh).abs() <= 2;
+        dbg_log(&format!(
+            "[max] work={work:?} rect={rc:?} filled={filled}"
+        ));
+        if filled {
             let s = dpi_scale(hwnd);
             let (w, h) = ((1040.0 * s) as i32, (680.0 * s) as i32);
             SetWindowPos(
@@ -2351,7 +2545,12 @@ pub(crate) fn window_cmd(cmd: &str) {
         std::sync::OnceLock::new();
     dbg_log(&format!("[cmd] {cmd}"));
     unsafe {
-        let hwnd = GetForegroundWindow();
+        // 先按「自己的 pid + 标题」找主窗；找不到才退回前台窗口。
+        // 只认前台窗口会出事：窗口没被激活时前台是别人的，按一下会去量别人的窗口。
+        let mut hwnd = crate::tray::main_hwnd();
+        if hwnd == 0 {
+            hwnd = GetForegroundWindow();
+        }
         dbg_log(&format!("[cmd] hwnd={hwnd}"));
         if hwnd == 0 {
             return;

@@ -146,7 +146,7 @@ unsafe extern "system" fn find_cb(hwnd: isize, _param: isize) -> i32 {
     let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 63);
     if n > 0 {
         let title = String::from_utf16_lossy(&buf[..n as usize]);
-        if title == "OmniSweep" {
+        if title == "Dustless" {
             FOUND.store(hwnd, Ordering::SeqCst);
             return 0;
         }
@@ -155,7 +155,7 @@ unsafe extern "system" fn find_cb(hwnd: isize, _param: isize) -> i32 {
 }
 
 /// 找自己的主窗口（按 pid + 标题，FindWindowW 在这台机器上不灵）。
-fn main_hwnd() -> isize {
+pub(crate) fn main_hwnd() -> isize {
     WANT_PID.store(std::process::id(), Ordering::SeqCst);
     FOUND.store(0, Ordering::SeqCst);
     unsafe {
@@ -167,7 +167,7 @@ fn main_hwnd() -> isize {
 unsafe extern "system" fn any_cb(hwnd: isize, _param: isize) -> i32 {
     let mut buf = [0u16; 64];
     let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 63);
-    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "OmniSweep" {
+    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Dustless" {
         FOUND.store(hwnd, Ordering::SeqCst);
         return 0;
     }
@@ -336,7 +336,7 @@ pub fn start_tray() {
         }
 
         let mut tip = [0u16; 128];
-        for (i, c) in "OmniSweep · 左键打开，右键菜单"
+        for (i, c) in "Dustless · 左键打开，右键菜单"
             .encode_utf16()
             .take(127)
             .enumerate()
