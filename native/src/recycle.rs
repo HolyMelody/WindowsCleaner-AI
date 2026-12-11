@@ -26,6 +26,13 @@ const FOF_NOCONFIRMATION: u16 = 0x0010;
 const FOF_ALLOWUNDO: u16 = 0x0040;
 const FOF_NOERRORUI: u16 = 0x0400;
 
+/// 超出回收站配额。调用方按"跳过"，不要走永久删除兜底。
+pub(crate) fn is_bin_full(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(BIN_FULL_CODE)
+}
+
+const BIN_FULL_CODE: i32 = 0x7C01;
+
 /// Send one file to the recycle bin. Falls back to permanent deletion when the
 /// shell refuses (non-fixed volume, file too large for the bin, path too long).
 pub(crate) fn delete(path: &Path) -> io::Result<bool> {
@@ -38,8 +45,16 @@ pub(crate) fn delete(path: &Path) -> io::Result<bool> {
         std::fs::remove_file(path)?;
         return Ok(true);
     }
+    let recycle = crate::config::recycle_enabled();
+    // 装不下的不再"永久删除"兜底：宁可这次不清，也不让撤销变成假承诺。
+    if recycle {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if bin_has_room(path, size) == Some(false) {
+            return Err(io::Error::from_raw_os_error(BIN_FULL_CODE));
+        }
+    }
     crate::manifest::record(path);
-    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
+    if recycle && send_to_bin(path).is_ok() {
         return Ok(true);
     }
     std::fs::remove_file(path)?;
@@ -96,4 +111,77 @@ pub(crate) fn is_locked(error: &io::Error) -> bool {
 /// ERROR_ACCESS_DENIED: needs higher privilege than the current process has.
 pub(crate) fn is_denied(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(5))
+}
+
+// ── 回收站容量闸门 ───────────────────────────────────────────
+// 单件体积超过这条卷的回收站配额时，Windows 会绕过回收站直接永久删除——FOF_ALLOWUNDO
+// 在"装不下"这件事上不生效，连提示都没有。那就别假装它进了回收站：拦下、标注跳过。
+
+fn volume_root(path: &Path) -> Option<String> {
+    let mut comps = path.components();
+    let text = comps.next()?.as_os_str().to_string_lossy().to_string();
+    if text.len() == 2 && text.ends_with(':') {
+        return Some(format!("{text}\\"));
+    }
+    // \\?\C:\... 这类扩展路径
+    let s = path.to_string_lossy();
+    let t = s.trim_start_matches(r"\\?\");
+    if t.as_bytes().get(1) == Some(&b':') {
+        t.get(0..3).map(|head| head.to_string())
+    } else {
+        None
+    }
+}
+
+/// 这条卷的回收站配额：优先读用户设的上限，没设就按 Windows 默认（容量的 5%，最多 10 GB）。
+fn bin_quota_bytes(root: &str) -> Option<u64> {
+    let letter = root.chars().next()?;
+    if let Some(mb) = configured_quota_mb(letter) {
+        return if mb == 0 { None } else { Some(mb.saturating_mul(1024 * 1024)) };
+    }
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let total = disks
+        .list()
+        .iter()
+        .find(|d| {
+            d.mount_point()
+                .to_string_lossy()
+                .to_uppercase()
+                .starts_with(&letter.to_uppercase().to_string())
+        })
+        .map(|d| d.total_space())?;
+    Some((total / 20).min(10 * 1024 * 1024 * 1024))
+}
+
+fn configured_quota_mb(letter: char) -> Option<u64> {
+    let volume = volume_guid(letter)?;
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}");
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let k = hkcu.open_subkey(&key).ok()?;
+    k.get_value::<u32, _>("MaxCapacity").ok().map(u64::from)
+}
+
+/// C: → {xxxx-...}，用来定位 BitBucket 下那条卷的设置。
+fn volume_guid(letter: char) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetVolumeNameForVolumeMountPointW(mount: *const u16, name: *mut u16, size: u32) -> i32;
+    }
+    let mount: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = [0u16; 128];
+    if unsafe { GetVolumeNameForVolumeMountPointW(mount.as_ptr(), buf.as_mut_ptr(), 128) } == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let raw = String::from_utf16_lossy(&buf[..len]).to_uppercase();
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')? + 1;
+    Some(raw[start..end].to_string())
+}
+
+/// 这一件进不进得去回收站：Some(false) = 单件超过配额，会变成永久删除，跳过。
+/// None = 拿不到配额（卷没挂上、回收站关掉了），不做判断。
+pub(crate) fn bin_has_room(path: &Path, size: u64) -> Option<bool> {
+    let root = volume_root(path)?;
+    Some(size <= bin_quota_bytes(&root)?)
 }

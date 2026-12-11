@@ -1,250 +1,227 @@
-// 概览：整窗深色，一屏只有一个大数字。
+// 虚室：左黑右白里那半边白。太极读比例，莲台读他盘。
 import { T } from "theme.slint";
-import { DriveRow } from "types.slint";
+import { Tri, LotusRow } from "types.slint";
 import "../fonts/ui-serif.ttf";
+import "../fonts/ui-latin-italic.ttf";
 
 export component HomePane inherits Rectangle {
-    background: transparent;
+    background: T.paper;
 
-    in-out property <string> left: "—";
-    in-out property <string> used: "—";
-    in-out property <string> total: "—";
-    in-out property <string> foot: "";
-    in-out property <string> arc: "";
-    in-out property <[DriveRow]> others: [];
-    in-out property <bool> busy: false;
+    in property <string> left: "—";
+    in property <string> used: "—";
+    in property <string> total: "—";
+    in property <int> mode: 1;
+    in property <string> black: "";
+    in property <string> light: "";
+    in property <string> eye-a: "";
+    in property <string> eye-b: "";
+    in property <string> marker: "";
+    in property <[Tri]> tris;
+    in property <[LotusRow]> lotuses: [];
+    in property <bool> busy: false;
+    in property <string> hint: "";
 
-    callback clean();
-    callback undo();
-    callback open();
+    callback pick(int);
+    callback sweep();
     callback open-drive(string);
+    callback observe();
 
-    VerticalLayout {
+    // 顶部一句：一色谓之生，一色谓之死
+    Text {
+        y: 26px;
         width: parent.width;
-        height: parent.height;
+        height: 20px;
+        horizontal-alignment: center;
+        text: "一色谓之生，一色谓之死";
+        color: T.ink-3;
+        font-family: "OmniSerif";
+        font-size: 12px;
+        letter-spacing: 3px;
+    }
 
-        // ── 上半：标题 + 量环 + 其他盘 ──
+    // ── 太极量规 ──
+    Rectangle {
+        x: (parent.width - 300px) / 2;
+        y: 66px;
+        width: 300px;
+        height: 300px;
+        background: transparent;
+
+        Path {
+            commands: root.black;
+            fill: T.ink;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        Path {
+            commands: root.light;
+            fill: T.paper;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        Path {
+            commands: root.eye-a;
+            fill: T.paper;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        Path {
+            commands: root.eye-b;
+            fill: T.ink;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        Path {
+            commands: root.marker;
+            fill: T.accent;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        for tri in root.tris : Path {
+            commands: tri.cmds;
+            fill: tri.lit ? T.ink : T.worn;
+            opacity: tri.fade;
+            x: 0; y: 0; width: 300px; height: 300px;
+            viewbox-width: 300; viewbox-height: 300;
+        }
+        // 点盘即重新观测磁盘
+        TouchArea { clicked => { root.observe(); } }
+    }
+
+    // 右侧甲乙丙：三种读法
+    Rectangle {
+        x: (parent.width - 300px) / 2 + 320px;
+        y: 158px;
+        width: 46px;
+        height: 108px;
+        background: transparent;
         VerticalLayout {
-            vertical-stretch: 1;
-            padding-left: 36px;
-            padding-right: 36px;
-            padding-top: 22px;
-            padding-bottom: 4px;
-            spacing: 0px;
-
-            Text {
-                text: "虚室";
-                color: T.night-text;
-                font-size: 30px;
-                font-family: "OmniSerif";
-                letter-spacing: 5px;
-            }
-            Rectangle { height: 9px; }
-            Text {
-                text: "当其无，有室之用";
-                color: T.night-text-3;
-                font-size: 12px;
-                letter-spacing: 3px;
-            }
-
-            // 量环：上下各留一段弹性空白，环与脚注收紧成一组
-            Rectangle { vertical-stretch: 1; }
-
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 224px;
-
-                Rectangle {
-                    x: (parent.width - 224px) / 2;
-                width: 224px;
-                height: 224px;
-
-                Path {
-                    width: 224px;
-                    height: 224px;
-                    viewbox-width: 240;
-                    viewbox-height: 240;
-                    commands: "M 16 120 A 104 104 0 1 1 224 120 A 104 104 0 1 1 16 120";
-                    fill: transparent;
-                    stroke: T.night-hair;
-                    stroke-width: 1.2px;
-                }
-                Path {
-                    width: 224px;
-                    height: 224px;
-                    viewbox-width: 240;
-                    viewbox-height: 240;
-                    commands: root.arc;
-                    fill: transparent;
-                    stroke: T.night-accent;
-                    stroke-width: 1.5px;
-                }
-
-                VerticalLayout {
-                    y: 24px;
-                    width: 224px;
-                    alignment: center;
-                    spacing: 0px;
-
-                    Text {
-                        text: "剩余";
-                        color: T.night-text-3;
-                        font-size: 11px;
-                        letter-spacing: 4px;
-                        horizontal-alignment: center;
-                    }
-                    Rectangle { height: 10px; }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 7px;
-                        Text {
-                            text: root.left;
-                            color: #F2F1ED;
-                            font-size: 46px;
-                            font-family: "OmniSerif";
-                            vertical-alignment: bottom;
-                        }
-                        Text {
-                            text: "GB";
-                            color: T.night-text-2;
-                            font-size: 15px;
-                            vertical-alignment: bottom;
-                        }
-                    }
-
-                }
-
-                }
-            }
-
-            Rectangle { height: 34px; }
-
-            // 总量脚注
-            Text {
-                text: "总 " + root.total + " GB　·　已用 " + root.used + " GB";
-                color: T.night-text-3;
-                font-size: 11px;
-                letter-spacing: 1.5px;
-                horizontal-alignment: center;
-            }
-
-            Rectangle { vertical-stretch: 1; }
-            Rectangle { height: 14px; }
-
-            // 其他盘
-            if root.others.length > 0 : HorizontalLayout {
-                height: 26px;
-                spacing: 22px;
-                alignment: start;
-                for d in root.others : Rectangle {
-                    width: 132px;
-                    height: 26px;
-                    background: transparent;
-                    HorizontalLayout {
-                        spacing: 7px;
-                        Text {
-                            text: d.letter;
-                            color: #C9C9CF;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "剩 " + d.left + " GB";
-                            color: T.night-text-3;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    TouchArea { clicked => { root.open-drive(d.letter); } }
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-
-            Rectangle { height: 12px; }
-        }
-
-        // ── 底部：三格 ──
-        Rectangle { height: 1px; background: T.night-hair; }
-
-        HorizontalLayout {
-            height: 58px;
-            padding-left: 36px;
-            padding-right: 36px;
-            padding-top: 15px;
-            padding-bottom: 15px;
-            spacing: 0px;
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 6px;
-                Text { text: "已用"; color: T.night-text-3; font-size: 10px; letter-spacing: 2px; }
-                Text { text: root.used + " GB"; color: #C9C9CF; font-size: 13.5px; }
-            }
-            Rectangle { width: 1px; background: T.night-hair; }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                padding-left: 26px;
-                spacing: 6px;
-                Text { text: "总容量"; color: T.night-text-3; font-size: 10px; letter-spacing: 2px; }
-                Text { text: root.total + " GB"; color: #C9C9CF; font-size: 13.5px; }
-            }
-            Rectangle { width: 1px; background: T.night-hair; }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                padding-left: 26px;
-                spacing: 6px;
-                Text { text: "上次拂拭"; color: T.night-text-3; font-size: 10px; letter-spacing: 2px; }
-                Text { text: "三天前"; color: #C9C9CF; font-size: 13.5px; }
-            }
-        }
-
-        Rectangle { height: 1px; background: T.night-hair; }
-
-        // ── 操作条 ──
-        HorizontalLayout {
-            height: 58px;
-            padding-left: 36px;
-            padding-right: 40px;
-            spacing: 14px;
-
-            Text {
-                text: root.foot;
-                color: #55565E;
-                font-size: 11px;
-                letter-spacing: 0.5px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-
-            Text {
-                text: "复归";
-                color: #84858E;
-                font-size: 12px;
-                letter-spacing: 2px;
-                vertical-alignment: center;
-                TouchArea {
-                    clicked => { if (!root.busy) { root.undo(); } }
-                }
-            }
-
-            Rectangle {
-                height: 36px;
-                width: 104px;
-                border-radius: 6px;
-                background: root.busy ? #2A2A2F : (btn.has-hover ? #FFFFFF : #EDECEA);
+            spacing: 6px;
+            for m in [0, 1, 2] : Rectangle {
+                height: 32px;
+                border-radius: 3px;
+                background: root.mode == m ? T.ink : transparent;
+                border-width: 1px;
+                border-color: root.mode == m ? T.ink : T.hair;
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    text: root.busy ? "处理中" : "拂拭";
-                    color: root.busy ? #6B6C74 : #141416;
-                    font-size: 13px;
-                    letter-spacing: 4px;
+                    text: m == 0 ? "甲" : (m == 1 ? "乙" : "丙");
+                    color: root.mode == m ? T.paper : T.ink-2;
+                    font-family: "OmniSerif";
+                    font-size: 14px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                btn := TouchArea { clicked => { if (!root.busy) { root.clean(); } } }
+                TouchArea { clicked => { root.pick(m); } }
+            }
+        }
+    }
+
+    // ── 数字 ──
+    Text {
+        y: 376px;
+        width: parent.width;
+        height: 46px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: root.busy ? "剩余 —" : "剩余 " + root.left + " GB";
+        color: T.ink;
+        font-family: "OmniSerif";
+        font-size: 30px;
+        letter-spacing: 1px;
+    }
+
+    Text {
+        y: 424px;
+        width: parent.width;
+        height: 18px;
+        horizontal-alignment: center;
+        text: "一念谓之离，一念谓之留";
+        color: T.ink-3;
+        font-family: "OmniSerif";
+        font-size: 11px;
+        letter-spacing: 2px;
+    }
+
+    // ── 拂拭 ──
+    Rectangle {
+        x: (parent.width - 132px) / 2;
+        y: 460px;
+        width: 132px;
+        height: 40px;
+        border-radius: 4px;
+        background: root.busy ? T.ink-3 : T.ink;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.busy ? "拂 拭 中" : "拂 拭";
+            color: T.paper;
+            font-size: 13px;
+            letter-spacing: 3px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea { clicked => { if (!root.busy) { root.sweep(); } } }
+    }
+
+    Text {
+        y: 508px;
+        width: parent.width;
+        height: 16px;
+        horizontal-alignment: center;
+        text: root.hint;
+        color: T.ink-3;
+        font-size: 10px;
+        letter-spacing: 0.5px;
+        overflow: elide;
+    }
+
+    // ── 他盘：底下一行莲台 ──
+    Rectangle {
+        y: parent.height - 104px;
+        width: parent.width;
+        height: 78px;
+        background: transparent;
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+
+            for d in root.lotuses : Rectangle {
+                width: 104px;
+                height: 78px;
+                background: transparent;
+
+                Path {
+                    x: 17px; y: 0;
+                    width: 70px; height: 55px;
+                    viewbox-width: 56; viewbox-height: 44;
+                    commands: d.dead;
+                    fill: transparent;
+                    stroke: T.worn;
+                    stroke-width: 0.9px;
+                }
+                Path {
+                    x: 17px; y: 0;
+                    width: 70px; height: 55px;
+                    viewbox-width: 56; viewbox-height: 44;
+                    commands: d.live;
+                    fill: transparent;
+                    stroke: T.accent-2;
+                    stroke-width: 1px;
+                }
+                Text {
+                    y: 57px;
+                    width: parent.width;
+                    height: 16px;
+                    horizontal-alignment: center;
+                    text: d.letter;
+                    color: T.ink-2;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                }
+                TouchArea { clicked => { root.open-drive(d.letter); } }
             }
         }
     }

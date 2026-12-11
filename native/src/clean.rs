@@ -10,6 +10,8 @@ pub struct CleanResult {
     pub skipped_locked: u64,
     /// 权限不足而跳过的条目数
     pub skipped_denied: u64,
+    /// 回收站配额装不下而跳过的条目数（跳过而不是永久删掉）
+    pub skipped_full: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,7 @@ impl CleanResult {
             errors: Vec::new(),
             skipped_locked: 0,
             skipped_denied: 0,
+            skipped_full: 0,
         }
     }
 
@@ -106,6 +109,10 @@ impl CleanResult {
         self.skipped_denied += 1;
     }
 
+    pub(crate) fn add_full(&mut self) {
+        self.skipped_full += 1;
+    }
+
     pub(crate) fn add_error(&mut self, msg: String) {
         self.errors.push(msg);
     }
@@ -115,6 +122,7 @@ impl CleanResult {
         self.errors.extend(other.errors);
         self.skipped_locked += other.skipped_locked;
         self.skipped_denied += other.skipped_denied;
+        self.skipped_full += other.skipped_full;
     }
 }
 
@@ -427,9 +435,14 @@ impl CleanOption {
 
 /// 只量体积，不删。
 pub fn measure(option: CleanOption) -> u64 {
+    measure_within(option, std::time::Duration::from_secs(6))
+}
+
+/// 带时间预算的量体积：界面逐项填行，一项最多占这么久。
+pub fn measure_within(option: CleanOption, budget: std::time::Duration) -> u64 {
     let mut plan = CleanupPlan::default();
     append_rules_for(&mut plan, option);
-    plan.measure()
+    plan.measure_within(budget)
 }
 
 pub fn quick_options() -> &'static [CleanOption] {

@@ -261,7 +261,7 @@ export component MovePane inherits Rectangle {
                         Text {
                             width: parent.width;
                             height: parent.height;
-                            text: root.sel-moved ? "已经搬过了" : (root.busy ? "正在搬…" : "开始搬移");
+                            text: root.sel-moved ? "已经搬过了" : (root.busy ? "请稍候…" : "开始搬移");
                             color: (root.busy || root.picked < 0) ? #B4B1AB : #FAF9F7;
                             font-size: 12.5px;
                             letter-spacing: 1.5px;

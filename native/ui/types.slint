@@ -34,3 +34,41 @@ export struct RecRow {
     to: string,
     size: string,
 }
+
+// 八卦的一爻：cmds 是已算好的绝对坐标，lit 表示这一卦已「载」
+export struct Tri {
+    cmds: string,
+    lit: bool,
+    fade: float,
+}
+
+// 黑水的一层：同一条中心线，越里越浓
+export struct Flow {
+    cmds: string,
+    alpha: float,
+}
+
+// 一朵莲花：live/dead 是两组花瓣的路径，used 是已用比例文字
+export struct LotusRow {
+    letter: string,
+    live: string,
+    dead: string,
+    used: string,
+}
+
+// 自度：一条自定义清理路径
+export struct ZPath {
+    id: string,
+    path: string,
+    size: string,
+    note: string,
+    is-file: bool,
+}
+
+// 归藏：一条可撤回的记录
+export struct GzRow {
+    path: string,
+    size: string,
+    source: string,
+    live: bool,
+}

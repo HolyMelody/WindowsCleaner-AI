@@ -169,6 +169,11 @@ impl CleanupPlan {
     /// 与 run 共用同一套规则匹配，所以数字和真正清理的量级一致（不含被占用文件）。
     /// 有时间预算：宁可少报，也不让一次导出卡住界面。
     pub(crate) fn measure(&self) -> u64 {
+        self.measure_within(std::time::Duration::from_secs(6))
+    }
+
+    /// 同上，但预算由调用方给：进页面时逐项量体积，不能一项吃满六秒。
+    pub(crate) fn measure_within(&self, budget: std::time::Duration) -> u64 {
         fn walk(plan: &CleanupPlan, dir: &Path, total: &mut u64, depth: usize, deadline: std::time::Instant) {
             if depth > 24 || std::time::Instant::now() > deadline {
                 return;
@@ -193,7 +198,7 @@ impl CleanupPlan {
             }
         }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let deadline = std::time::Instant::now() + budget;
         let mut total = 0u64;
         for rule in &self.rules {
             // 整盘扫描（C:\ 根）在统计阶段跳过：真实清理只匹配扩展名，量级小，
@@ -254,6 +259,9 @@ impl CleanupPlan {
                                 match crate::recycle::delete(&path) {
                                     Ok(true) => partial.add_freed(size),
                                     Ok(false) => {}
+                                    Err(error) if crate::recycle::is_bin_full(&error) => {
+                                        partial.add_full()
+                                    }
                                     Err(error) if crate::recycle::is_locked(&error) => partial.add_locked(),
                                     Err(error) if crate::recycle::is_denied(&error) => partial.add_denied(),
                                     Err(error) => partial.add_error(format!(

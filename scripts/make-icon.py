@@ -1,16 +1,17 @@
-"""生成 OmniSweep 的程序图标：墨底圆角瓦片 + 太极双鱼。
+"""生成 OmniSweep 的程序图标：透明底上一个墨色太极。
 
-画法即太极的标准作图：先白圆，再把左半填墨，用两个半径减半的圆做出 S 形分界，
-最后在两条鱼的眼睛处各点一个反色小圆。导出 16~256 全档 ICO。
+去掉了原来那层墨底圆角瓦片——瓦片让 16~32px 缩小时糊成一团黑块。
+现在整枚图标只有太极本身，占满 88% 画布，缩到 16px 也能看出「一个圆被 S 分成两半」。
 """
 import os
 
 from PIL import Image, ImageDraw
 
 OUT = r"D:\Wu\OmniSweep\native\resources\omnisweep.ico"
+PREVIEW = r"D:\Wu\_ref\icon-chain.png"
 
-INK = (18, 18, 21, 255)
-PAPER = (237, 236, 234, 255)
+INK = (20, 18, 15, 255)
+PAPER = (247, 246, 242, 255)
 SIZES = [16, 20, 24, 32, 48, 64, 128, 256]
 
 
@@ -19,25 +20,20 @@ def draw(size: int) -> Image.Image:
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    # 圆角瓦片
-    pad = s * 0.03
-    d.rounded_rectangle([pad, pad, s - pad, s - pad], radius=s * 0.22, fill=INK)
-
-    # 太极：直径取瓦片的 62%
-    r = s * 0.31
+    r = s * 0.44
     cx = cy = s / 2
     box = [cx - r, cy - r, cx + r, cy + r]
-    d.ellipse(box, fill=PAPER)                      # 白圆
+    d.ellipse(box, fill=PAPER)                      # 白鱼底
     d.pieslice(box, 90, 270, fill=INK)              # 左半墨
     half = r / 2
     d.ellipse([cx - half, cy - r, cx + half, cy], fill=INK)     # 上鱼（墨）
     d.ellipse([cx - half, cy, cx + half, cy + r], fill=PAPER)   # 下鱼（白）
-    eye = r * 0.19
+    eye = r * 0.20
     d.ellipse([cx - eye, cy - half - eye, cx + eye, cy - half + eye], fill=PAPER)
     d.ellipse([cx - eye, cy + half - eye, cx + eye, cy + half + eye], fill=INK)
 
-    # 描一圈极细的边，深色底上也能看出轮廓
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=PAPER, width=max(1, int(s * 0.012)))
+    # 极细的墨圈：浅色底上也能看清那个圆，深色底上等于没画
+    d.ellipse(box, outline=INK, width=max(1, int(s * 0.018)))
 
     return img.resize((size, size), Image.LANCZOS)
 
@@ -46,3 +42,21 @@ if __name__ == "__main__":
     frames = [draw(n) for n in SIZES]
     frames[-1].save(OUT, format="ICO", sizes=[(n, n) for n in SIZES])
     print(OUT, os.path.getsize(OUT), "bytes")
+
+    # 预览条：深底与浅底各一行，看它在任务栏和桌面上分别什么样子
+    if PREVIEW:
+        chain = [16, 24, 32, 48, 64, 128, 256]
+        pad = 16
+        w = sum(chain) + pad * (len(chain) + 1)
+        h = 256 + pad * 3
+        sheet = Image.new("RGB", (w, h), (247, 246, 242))
+        dark = Image.new("RGB", (w, h // 2), (20, 18, 15))
+        sheet.paste(dark, (0, 0))
+        x = pad
+        for n in chain:
+            ic = draw(n)
+            for band in (0, h // 2):
+                sheet.paste(ic, (x, band + (h // 2 - n) // 2), ic)
+            x += n + pad
+        sheet.save(PREVIEW)
+        print(PREVIEW, os.path.getsize(PREVIEW), "bytes")

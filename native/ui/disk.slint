@@ -179,7 +179,7 @@ export component DiskPane inherits Rectangle {
 
                 content := VerticalLayout {
                     width: flick.viewport-width;
-                    height: 38px * root.rows.length;
+                    height: max(38px * root.rows.length, flick.height);
 
                     for row[i] in root.rows : Rectangle {
                         height: 38px;
@@ -245,6 +245,14 @@ export component DiskPane inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            // 裁断的那一行用纸色收口，不是渲染坏了
+            Rectangle {
+                y: parent.height - 22px;
+                width: parent.width;
+                height: 22px;
+                background: @linear-gradient(180deg, #00000000 0%, T.paper 100%);
             }
 
             // 进度细线

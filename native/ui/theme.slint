@@ -1,30 +1,37 @@
 // 全局数值系统：颜色、圆角、间距都从这里取，禁止在页面里手写新色号。
-// 深色只给「概览」和左栏；其余页面用纸白 + 墨。
+// 取色守《道德经》「五色令人目盲」：只有墨、纸、石青，朱仅用于危险。
 
 export global T {
-    // 纸白一侧
-    out property <color> paper: #FAF9F7;
+    // 墨与纸
+    out property <color> paper: #F7F6F2;
     out property <color> card: #FFFFFF;
-    out property <color> ink: #1B1B1F;
-    out property <color> ink-2: #6B6B70;
-    out property <color> ink-3: #9B9B9F;
-    out property <color> hair: #E9E6E0;
-    out property <color> hair-2: #F1EEE9;
-    out property <color> accent: #2F6B57;
-    out property <color> accent-2: #4E8A74;
+    out property <color> ink: #14120F;
+    out property <color> ink-2: #6B6559;
+    out property <color> ink-3: #9A9488;
+    out property <color> ink-4: #B8B2A6;
+    out property <color> hair: #E2DED4;
+    out property <color> hair-2: #EFECE5;
+    out property <color> worn: #CFC9BC;
 
-    // 左栏（常驻深色）
-    out property <color> rail: #131315;
-    out property <color> rail-2: #101012;
-    out property <color> rail-text: #84858E;
-    out property <color> rail-text-2: #55565E;
-    out property <color> rail-strong: #EDECEA;
-    out property <color> rail-active: #1E1E22;
+    // 石青：唯一强调色
+    out property <color> accent: #315C55;
+    out property <color> accent-2: #6E8F86;
 
-    // 夜侧（概览）
-    out property <color> night: #141416;
-    out property <color> night-2: #17171A;
-    out property <color> night-hair: #25252A;
+    // 朱：只给危险与失效
+    out property <color> zhu: #A6402C;
+
+    // 左栏（常驻墨色）
+    out property <color> rail: #14120F;
+    out property <color> rail-2: #100E0C;
+    out property <color> rail-text: #8A857C;
+    out property <color> rail-text-2: #55524B;
+    out property <color> rail-strong: #F2F0EA;
+    out property <color> rail-active: #201D19;
+
+    // 兼容旧页：概览已改浅色，这几个名字保留以免别的页面报错
+    out property <color> night: #14120F;
+    out property <color> night-2: #17150F;
+    out property <color> night-hair: #2A2620;
     out property <color> night-text: #EDECEA;
     out property <color> night-text-2: #8B8D98;
     out property <color> night-text-3: #5F6068;
