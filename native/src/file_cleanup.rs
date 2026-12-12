@@ -10,6 +10,19 @@ use crate::clean::CleanResult;
 
 const MAX_WORKERS: usize = 4;
 
+/// 交给 worker 删除时一批多少件。批越大，逐件记账里的重复开销越明显；
+/// 128 是历史实测的甜点（250 件样本上 6–8.6 ms/件），不是随便定的。
+const DELETE_CHUNK: usize = 128;
+
+/// 调试/对照实验用：DUSTLESS_DELETE_CHUNK 可以临时改批大小，
+/// 设成很大的值就复现「攒满一个大批一起交」的旧行为。
+fn delete_chunk_size() -> usize {
+    std::env::var_os("DUSTLESS_DELETE_CHUNK")
+        .and_then(|value| value.to_str().and_then(|text| text.parse::<usize>().ok()))
+        .filter(|size| *size >= 1)
+        .unwrap_or(DELETE_CHUNK)
+}
+
 #[derive(Clone)]
 pub(crate) enum FileFilter {
     Pattern(String),
@@ -553,7 +566,15 @@ impl CleanupPlan {
                 }
             }
         } else if !files.is_empty() {
-            batch.push(Job::Files(files));
+            // 交出去要拆小批。整搬判定要求把整个目录扫完，所以这里手上可能攒了几千件；
+            // 直接抛一个大 Job 会让逐件路径里的记账退化成 O(n²)，实测 4000 件一批
+            // 只有 22 件/秒，拆回 128 件的水平是 176 件/秒。
+            let chunk = delete_chunk_size();
+            let mut rest = files;
+            while !rest.is_empty() {
+                let take = rest.len().min(chunk);
+                batch.push(Job::Files(rest.drain(..take).collect()));
+            }
         }
         queue.push(&mut batch);
         moved_as_tree
@@ -804,6 +825,40 @@ mod bench {
             out(format!("first error: {first}"));
         }
         let _ = fs::remove_dir_all(&flat);
+
+        // 部分命中：4000 个文件里 3000 个 .tmp 命中、1000 个 .keep 不命中。
+        // 整搬判定不成立，只能逐件；这一组看的是「交出去时拆成小批」有没有把那 8 倍劣化拿回来。
+        let mixed = std::env::temp_dir().join(format!("dustless-bench-mixed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&mixed);
+        fs::create_dir_all(&mixed).unwrap();
+        for i in 0..3000 {
+            fs::write(mixed.join(format!("t{i}.tmp")), b"0123456789").unwrap();
+        }
+        for i in 0..1000 {
+            fs::write(mixed.join(format!("k{i}.keep")), b"0123456789").unwrap();
+        }
+        let mut plan = CleanupPlan::default();
+        plan.add_rule(
+            &mixed,
+            FileFilter::Extensions(vec!["tmp".to_string()]),
+            false,
+            false,
+            false,
+        );
+        let start = std::time::Instant::now();
+        let result = plan.run();
+        let dt = start.elapsed();
+        out(format!(
+            "mixed 3000/4000 命中: {:?} · {:.0} files/s · freed {} B · full {} · errors {}",
+            dt,
+            3000.0 / dt.as_secs_f64(),
+            result.bytes_freed,
+            result.skipped_full,
+            result.errors.len()
+        ));
+        let left = fs::read_dir(&mixed).map(|it| it.count()).unwrap_or(0);
+        out(format!("mixed 剩余 {left} 项（应为 1000）"));
+        let _ = fs::remove_dir_all(&mixed);
     }
 }
 
