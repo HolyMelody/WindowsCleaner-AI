@@ -34,3 +34,5 @@ fonts-src/
 
 # 发行产物不入库，走 GitHub / Gitee release 附件
 release/*.exe
+
+native/src/testlogs/
