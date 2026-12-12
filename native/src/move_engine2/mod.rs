@@ -704,18 +704,48 @@ pub fn move_back(journal: &Journal, snap: &Snapshot) -> Result<(), String> {
 }
 
 /// 同卷 rename，跨卷才复制再删（跨卷复制同样保留 ACL/ADS/时间）。
-fn rename_or_copy(from: &Path, to: &Path) -> Result<(), String> {
-    if let Some(a) = util::volume_of(from) {
-        if let Some(b) = util::volume_of(to) {
-            if a.eq_ignore_ascii_case(&b) {
-                return rename_long(from, to);
-            }
-        }
+///
+/// 判卷之前必须先剥 `\\?\`。`util::volume_of` 只认 "X:" 开头，凡以 `\\` 开头的
+/// 一律返回 None，而 `canonicalize` 出来的路径正是 `\\?\D:\…`——不剥就直接判成
+/// 「认不出卷」，同卷搬迁也静默走成「复制 + 校验 + 删源」，慢几个数量级还看不出来。
+pub(crate) fn rename_or_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let a = util::volume_of(&plain_path(from));
+    let b = util::volume_of(&plain_path(to));
+    let same = matches!((a, b), (Some(x), Some(y)) if x.eq_ignore_ascii_case(&y));
+    if std::env::var_os("DUSTLESS_TRACE_MOVE").is_some() {
+        eprintln!(
+            "[move] from={} to={} 卷={:?}/{:?} 同卷={} 路径={}",
+            from.display(),
+            to.display(),
+            a,
+            b,
+            same,
+            if same { "rename" } else { "复制+校验+删源" }
+        );
+    }
+    if same {
+        return rename_long(from, to);
     }
     let mut stats = copy::CopyStats::default();
     copy::copy_tree(from, to, &mut stats)?;
     copy::verify_tree(from, to)?;
     remove_tree(from)
+}
+
+/// 判卷，只给调用方看「会走哪条路」用。与 `rename_or_copy` 用的是同一份逻辑。
+pub(crate) fn same_volume(from: &Path, to: &Path) -> bool {
+    matches!(
+        (util::volume_of(&plain_path(from)), util::volume_of(&plain_path(to))),
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b)
+    )
+}
+
+/// 去掉 Windows 的 verbatim 前缀（`\\?\`），只为实现「按盘符判卷」这一步。
+fn plain_path(path: &Path) -> PathBuf {
+    match path.to_string_lossy().strip_prefix("\\\\?\\") {
+        Some(text) => PathBuf::from(text),
+        None => path.to_path_buf(),
+    }
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
@@ -1204,6 +1234,10 @@ pub fn move2_cli(args: &[String]) -> bool {
     }
     if has(args, "--bench-delete") {
         bench::delete_cli(args);
+        return true;
+    }
+    if has(args, "--bench-move") {
+        bench::move_cli(args);
         return true;
     }
     if has(args, "--txn-list") {

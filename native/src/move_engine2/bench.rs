@@ -249,6 +249,67 @@ fn cancel_case(src: &Path, dst_root: &Path, secs: f64) {
     super::clear_cancel();
 }
 
+/// 同卷 / 跨卷移动：直接调 `rename_or_copy`，把判卷结果和耗时一起打出来。
+/// 这条口子存在的意义只有一个——「同卷移动到底走没走 rename」以前只能靠猜。
+///
+///   --bench-move <源目录> <目标路径>
+pub fn move_cli(args: &[String]) {
+    let pos = positional_after(args, "--bench-move", 2);
+    let (Some(src), Some(dst)) = (pos.first(), pos.get(1)) else {
+        println!("用法：--bench-move <源目录> <目标路径>");
+        return;
+    };
+    let from = PathBuf::from(src);
+    let to = PathBuf::from(dst);
+    if !util::exists(&from) {
+        println!("源不在：{src}");
+        return;
+    }
+    let facts = util::size_of(&from, 60_000);
+    let route = if super::same_volume(&from, &to) { "rename" } else { "copy" };
+    println!(
+        "bench-move {} → {}（{} 文件 / {}）判定={}",
+        from.display(),
+        to.display(),
+        facts.files,
+        util::human(facts.bytes),
+        route
+    );
+    let t0 = Instant::now();
+    let res = super::rename_or_copy(&from, &to);
+    let micros = t0.elapsed().as_micros();
+    let ms = (micros / 1000) as u64;
+    let ok = res.is_ok();
+    match res {
+        Ok(()) => {
+            let back = util::size_of(&to, 60_000);
+            println!(
+                "  完成 {ms} ms（{micros} µs）· 目标 {} 文件 / {} · {}",
+                back.files,
+                util::human(back.bytes),
+                if back.files == facts.files { "文件数一致" } else { "文件数对不上" }
+            );
+        }
+        Err(e) => println!("  失败：{e}"),
+    }
+    csv_append(
+        Path::new("testlogs/bench-move.csv"),
+        "ts,from,to,route,files,bytes,ms,micros,ok\n",
+        &format!(
+            "{},{},{},{},{},{},{},{},{}\n",
+            now_text(),
+            from.display(),
+            to.display(),
+            route,
+            facts.files,
+            facts.bytes,
+            ms,
+            micros,
+            ok
+        ),
+    );
+}
+
 pub fn delete_cli(args: &[String]) {
     let pos = positional_after(args, "--bench-delete", 1);
     let Some(dir) = pos.first() else {

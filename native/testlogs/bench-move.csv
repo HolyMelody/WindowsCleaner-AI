@@ -1,0 +1,12 @@
+ts,from,to,route,files,bytes,ms,micros,ok
+2026-12-12 15:39:22Z,D:\Wu\_ref\movetest,D:\Wu\_ref\movetest-dst,rename,76,44809600,466,466295,true
+2026-12-12 15:39:41Z,D:\Wu\_ref\movetest-dst,D:\Wu\_ref\movetest,rename,76,44809600,169,169936,true
+2026-12-12 15:39:43Z,D:\Wu\_ref\movetest,D:\Wu\_ref\movetest-dst,rename,76,44809600,4,4537,true
+2026-12-12 15:39:46Z,D:\Wu\_ref\movetest-dst,D:\Wu\_ref\movetest,rename,76,44809600,2,2023,true
+2026-12-12 15:39:50Z,D:\Wu\_ref\movetest,D:\Wu\_ref\movetest-dst,rename,76,44809600,1,1687,true
+2026-12-12 15:39:54Z,D:\Wu\_ref\movetest-dst,D:\Wu\_ref\movetest,rename,76,44809600,2,2645,true
+2026-12-12 15:40:32Z,D:\Wu\_ref\movebig,D:\Wu\_ref\movebig-dst,rename,500,524288000,12,12237,true
+2026-12-12 15:40:35Z,D:\Wu\_ref\movebig-dst,D:\Wu\_ref\movebig,rename,500,524288000,2,2687,true
+2026-12-12 15:40:36Z,D:\Wu\_ref\movebig,D:\Wu\_ref\movebig-dst,rename,500,524288000,362,362964,true
+2026-12-12 15:41:04Z,\\?\D:\Wu\_ref\movetest,\\?\D:\Wu\_ref\movetest-dst,rename,76,44809600,6,6033,true
+2026-12-12 15:41:06Z,\\?\D:\Wu\_ref\movetest-dst,\\?\D:\Wu\_ref\movetest,rename,76,44809600,436,436480,true
