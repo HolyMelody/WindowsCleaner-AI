@@ -6,7 +6,7 @@ import { DriveRow, CleanRow, AppRow, RecRow, Tri, Flow, LotusRow, ZPath, GzRow }
 import { HomePane } from "home.slint";
 import { DiskPane } from "disk.slint";
 import { ZiduPane } from "zidu.slint";
-import { MovePane, Move2Pane, Move2Txn, KnownFolderRow, RootChip } from "move.slint";
+import { MovePane, Move2Pane, Move2Txn, KnownFolderRow, KnownPick, RootChip } from "move.slint";
 import { GuizangPane } from "guizang.slint";
 import { SettingsPane } from "settings.slint";
 import { AboutPane } from "about.slint";
@@ -249,6 +249,12 @@ export component Shell inherits Window {
     in-out property <string> move2-progress-text: "";
     // 搬迁页的二级页签状态：0 应用（老清单原样）/ 1 任意目录 / 2 个人文件夹 / 3 事务
     in-out property <int> move2-tab: 0;
+    // 两页共用的"去向"：文案在 Rust 侧拼好，界面只摆。
+    in-out property <string> move2-pick-dest: "";
+    in-out property <string> move2-known-dest: "";
+    in-out property <string> move2-known-summary: "";
+    in-out property <int> move2-known-picked: -1;
+    in-out property <KnownPick> move2-pick-row;
 
     callback move2-pick-root(string);
     callback move2-choose-root();
@@ -260,6 +266,7 @@ export component Shell inherits Window {
     callback move2-rescan();
     callback move2-select-tab(int);
     callback move2-move-known(string);
+    callback move2-pick-known(int);
     callback move2-cancel();
 
     // ── 权限（标题栏右上角那颗）──
@@ -733,6 +740,11 @@ export component Shell inherits Window {
                     progress: root.move2-progress;
                     progress-text: root.move2-progress-text;
                     tab: root.move2-tab;
+                    pick-dest: root.move2-pick-dest;
+                    known-dest: root.move2-known-dest;
+                    known-summary: root.move2-known-summary;
+                    known-picked: root.move2-known-picked;
+                    pick-row: root.move2-pick-row;
                     // 老引擎（软件搬家）从它自己那一页整体搬到「应用」这一屏：
                     // 数据仍是 move-*，只在这里换个名字挂上去，Rust 侧一行不改也能显示。
                     apps: root.move-apps;
@@ -757,6 +769,7 @@ export component Shell inherits Window {
                     rescan => { root.move2-rescan(); }
                     move-known(k) => { root.move2-move-known(k); }
                     select-tab(t) => { root.move2-select-tab(t); }
+                    pick-known(i) => { root.move2-pick-known(i); }
                     app-pick(i) => { root.move-pick(i); }
                     app-pick-drive(i) => { root.move-drive-index(i); }
                     app-start => { root.move-start(); }

@@ -2512,6 +2512,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_move2_rescan(move || {
             if let Some(ui) = weak.upgrade() {
+                // 重新检查 = 连体积也重新量一轮：清楚缓存，放行后台。
+                move_engine2::ui::clear_sizes();
+                KNOWN_SIZES_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
                 fill_move2(&ui);
                 ui.set_move2_hint("".into());
                 ui.set_move2_busy_procs(ModelRc::new(VecModel::from(
@@ -2523,7 +2526,19 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_move2_pick_root(move |root| {
             if let Some(ui) = weak.upgrade() {
-                ui.set_move2_picked_root(root);
+                ui.set_move2_picked_root(root.clone());
+                // 换根就等于换落点：两页的"搬到哪"当场重算，不用等下一次刷新。
+                ui.set_move2_pick_dest(dest_of(&ui.get_move2_sel_path(), &root).into());
+                fill_known_pick(&ui);
+            }
+        });
+
+        // 个人文件夹：点哪一行，右卡就讲哪一行（含已在别的盘时反向搬回）。
+        let weak = ui.as_weak();
+        ui.on_move2_pick_known(move |i| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_move2_known_picked(i);
+                fill_known_pick(&ui);
             }
         });
 
@@ -2536,8 +2551,9 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             match move_engine2::ui::set_default(&dir) {
                 Ok(()) => {
-                    fill_move2(&ui);
+                    // 先落新根再刷新，否则"搬到哪"那一行还会指着旧根。
                     ui.set_move2_picked_root(dir.clone().into());
+                    fill_move2(&ui);
                     ui.set_move2_hint(slint::format!("目标根已记住：{dir}").into());
                 }
                 Err(e) => ui.set_move2_hint(slint::format!("这个目录不能用：{e}").into()),
@@ -2748,9 +2764,13 @@ fn fill_move2(ui: &Shell) {
         .collect();
     ui.set_move2_txns(ModelRc::new(VecModel::from(rows)));
 
+    // 芯片只认盘：同一盘有好几个记住的根时留第一个，五个方块并排不打架。
+    let mut seen = std::collections::HashSet::new();
     let roots: Vec<RootChip> = move_engine2::ui::roots()
         .into_iter()
+        .filter(|(label, _)| seen.insert(chip_text(label)))
         .map(|(label, wide)| RootChip {
+            text: chip_text(&label).into(),
             label: label.into(),
             wide,
         })
@@ -2759,11 +2779,17 @@ fn fill_move2(ui: &Shell) {
 
     let folders: Vec<KnownFolderRow> = move_engine2::ui::known_rows()
         .into_iter()
-        .map(|(id, name, current, back)| KnownFolderRow {
-            id: id.into(),
-            name: name.into(),
-            current: current.into(),
-            back_id: back.into(),
+        .map(|r| KnownFolderRow {
+            id: r.id.into(),
+            name: r.name.into(),
+            current: r.current.into(),
+            back_id: r.back.into(),
+            sub: r.sub.into(),
+            size: r.size.into(),
+            status: r.status.into(),
+            on_other: r.on_other,
+            drive: r.drive.into(),
+            home: r.home.into(),
         })
         .collect();
     ui.set_move2_folders(ModelRc::new(VecModel::from(folders)));
@@ -2773,6 +2799,129 @@ fn fill_move2(ui: &Shell) {
     if !note.is_empty() {
         ui.set_move2_hint(note.into());
     }
+
+    // 两页的"搬到哪"都由这里算：根 + 名字。界面只负责摆，不自己拼路径。
+    let root = move2_root(ui);
+    ui.set_move2_pick_dest(dest_of(&ui.get_move2_sel_path(), &root).into());
+    fill_known_pick(ui);
+
+    // 体积是慢活（Downloads 可能几十 GB），整进程只开一次后台，量完一项回填一项。
+    kick_known_sizes(ui);
+}
+
+/// 眼下生效的目标根：手选过的优先，否则用记住的那个。
+fn move2_root(ui: &Shell) -> String {
+    let picked = ui.get_move2_picked_root().to_string();
+    if picked.is_empty() {
+        ui.get_move2_default_root().to_string()
+    } else {
+        picked
+    }
+}
+
+/// 目标根芯片上只写盘符：E:\_cx 写成 E:，五个壳子并排也放得下。
+fn chip_text(label: &str) -> String {
+    let mut it = label.chars();
+    match (it.next(), it.next()) {
+        (Some(d), Some(':')) => format!("{}:", d.to_ascii_uppercase()),
+        _ => label.to_string(),
+    }
+}
+
+/// 根 + 源目录末段名 = 最终落点。缺一样就返回空，界面自己会说"还没设"。
+fn dest_of(src: &str, root: &str) -> String {
+    let root = root.trim();
+    if root.is_empty() {
+        return String::new();
+    }
+    let leaf = std::path::Path::new(src)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if leaf.is_empty() {
+        return String::new();
+    }
+    format!("{}\\{}", root.trim_end_matches('\\'), leaf)
+}
+
+/// 个人文件夹右卡：选中的那一项、它从哪到哪、搬回的话回到哪。
+fn fill_known_pick(ui: &Shell) {
+    use slint::Model;
+    let folders = ui.get_move2_folders();
+    let total = folders.row_count();
+    if total == 0 {
+        ui.set_move2_pick_row(Default::default());
+        ui.set_move2_known_dest("".into());
+        ui.set_move2_known_summary("".into());
+        return;
+    }
+    let moved = (0..total)
+        .filter(|i| folders.row_data(*i).map(|r| r.on_other).unwrap_or(false))
+        .count();
+    ui.set_move2_known_summary(if moved > 0 {
+        slint::format!("已搬走 {moved} 项").into()
+    } else {
+        "都在本机".into()
+    });
+
+    let mut idx = ui.get_move2_known_picked();
+    if idx < 0 || idx as usize >= total {
+        idx = 0;
+        ui.set_move2_known_picked(0);
+    }
+    let Some(row) = folders.row_data(idx as usize) else {
+        ui.set_move2_pick_row(Default::default());
+        ui.set_move2_known_dest("".into());
+        return;
+    };
+    // 能搬回就显示原位（事务里记的那个），否则显示"根 + 名字"。
+    let dest = if !row.back_id.is_empty() && !row.home.is_empty() {
+        row.home.to_string()
+    } else {
+        dest_of(&row.current, &move2_root(ui))
+    };
+    ui.set_move2_known_dest(dest.into());
+    ui.set_move2_pick_row(KnownPick {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        current: row.current.clone(),
+        back_id: row.back_id.clone(),
+        drive: row.drive.clone(),
+        size: row.size.clone(),
+        on_other: row.on_other,
+        home: row.home.clone(),
+    });
+}
+
+/// 六项体积：进页先显示「—」，后台一项一项量，量好一项刷一次。
+/// 只开一次；点「重新检查」会清缓存并允许再量一轮。
+static KNOWN_SIZES_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn kick_known_sizes(ui: &Shell) {
+    use std::sync::atomic::Ordering;
+    use slint::Model;
+    let folders = ui.get_move2_folders();
+    let pending = (0..folders.row_count())
+        .any(|i| folders.row_data(i).map(|r| r.size.is_empty()).unwrap_or(false));
+    if !pending || KNOWN_SIZES_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        for id in move_engine2::ui::known_ids() {
+            let got = std::panic::catch_unwind(|| move_engine2::ui::measure_known(id));
+            if !matches!(got, Ok(Some(_))) {
+                continue;
+            }
+            let weak2 = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak2.upgrade() {
+                    fill_move2(&ui);
+                }
+            });
+        }
+    });
 }
 
 /// 搬一次可能是几十秒，扔后台线程；回来先刷事务列表，再报结果。
@@ -3207,7 +3356,7 @@ fn goto(ui: &Shell, page: i32) {
                 }
             }
             if ui.get_move2_hint().is_empty() && ui.get_move2_sel_path().is_empty() {
-                ui.set_move2_hint("四页分工：应用 / 任意目录 / 个人文件夹 / 事务——搬过的都记在「事务」里，可单项搬回".into());
+                ui.set_move2_hint("选一个目录，先看它能不能搬".into());
             }
         }
         _ => return,

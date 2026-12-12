@@ -6,6 +6,7 @@
 // rollback / move_back / known_move。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use super::{
     app_key, busy, execute, guard, journal, known, move_back, prepare, rollback, run_steps, target,
@@ -173,22 +174,134 @@ pub fn set_default(root: &str) -> Result<(), String> {
 
 /// 六个默认目录 + 当前实际路径 + 可回迁的事务 id（没有就是空串）。
 /// 取不到路径就标出来，不假装没事。
-pub fn known_rows() -> Vec<(String, String, String, String)> {
+/// 一行「个人文件夹」：界面要的四件事——叫什么、现在指向哪、什么状态、占多少。
+/// 体积不在这里量（Downloads 可能几十 GB，同步量会把进页拖住），
+/// 由 measure_known 在后台量、cache_size 回填，界面先显示「—」。
+pub struct KnownRow {
+    pub id: String,
+    pub name: String,
+    pub current: String,
+    /// 有值 = 有一条已完成未搬回的事务，右卡按钮变成「搬回 C 盘」
+    pub back: String,
+    /// 搬回去的落点（那条事务的原位），没得搬回就是空
+    pub home: String,
+    /// 磁盘上真实的目录名（Downloads / Desktop…），拼落点用
+    pub sub: String,
+    /// 已量到的体积，空 = 还没量
+    pub size: String,
+    pub status: String,
+    /// 现在指向的不是 C 盘
+    pub on_other: bool,
+    /// 现在落在哪个盘（C / D / E…）
+    pub drive: String,
+}
+
+/// 体积缓存：key = 目录 id。进程内只量一次，切页回来不用再等。
+static SIZES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn cached_size(id: &str) -> String {
+    SIZES
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn cache_size(id: &str, size: String) {
+    if let Ok(mut g) = SIZES.lock() {
+        match g.iter_mut().find(|(k, _)| k == id) {
+            Some(slot) => slot.1 = size,
+            None => g.push((id.to_string(), size)),
+        }
+    }
+}
+
+pub fn clear_sizes() {
+    if let Ok(mut g) = SIZES.lock() {
+        g.clear();
+    }
+}
+
+/// 后台量体积的时候要知道量哪几项。
+pub fn known_ids() -> Vec<&'static str> {
+    known::FOLDERS.iter().map(|f| f.id).collect()
+}
+
+/// 量一项的体积。只在后台线程调用。
+pub fn measure_known(id: &str) -> Option<String> {
+    let f = known::FOLDERS.iter().find(|f| f.id == id)?;
+    let path = known::current_path(f)?;
+    if !util::exists(&path) {
+        return None;
+    }
+    let size = util::size_of(&path, 12_000);
+    let text = if size.truncated {
+        format!("{} +", util::human(size.bytes))
+    } else {
+        util::human(size.bytes)
+    };
+    cache_size(id, text.clone());
+    Some(text)
+}
+
+pub fn known_rows() -> Vec<KnownRow> {
     known::FOLDERS
         .iter()
         .map(|f| {
-            let current = known::current_path(f)
+            let path = known::current_path(f);
+            let current = path
+                .as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "（取不到当前路径）".into());
-            let back = known_back_id(f.id, &current).unwrap_or_default();
-            (f.id.to_string(), f.name.to_string(), current, back)
+            let back = known_back_id(f.id, &current);
+            let (back_id, home) = match back {
+                Some((id, src)) => (id, src),
+                None => (String::new(), String::new()),
+            };
+            let sub = path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| f.name.to_string());
+            let drive = path
+                .as_ref()
+                .and_then(|p| util::volume_of(p))
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_default();
+            let on_other = !drive.is_empty() && !drive.eq_ignore_ascii_case("C");
+            let status = if on_other {
+                if back_id.is_empty() {
+                    format!("指向 {drive} 盘")
+                } else {
+                    format!("已搬到 {drive} 盘")
+                }
+            } else {
+                "本机原样".to_string()
+            };
+            KnownRow {
+                id: f.id.to_string(),
+                name: f.name.to_string(),
+                current,
+                back: back_id,
+                home,
+                sub,
+                size: cached_size(f.id),
+                status,
+                on_other,
+                drive,
+            }
         })
         .collect()
 }
 
 /// 这个默认目录此刻有没有一条已完成、还没搬回的事务。
 /// 只认「当前指向 == 那条事务的目标」，用户自己手动改过就不给按钮。
-fn known_back_id(folder_id: &str, current: &str) -> Option<String> {
+/// 返回 (事务 id, 原位路径)：原位用来在右卡写清"搬回哪儿"。
+fn known_back_id(folder_id: &str, current: &str) -> Option<(String, String)> {
     let mut ids = journal::list_ids();
     ids.sort();
     ids.reverse();
@@ -221,7 +334,7 @@ fn known_back_id(folder_id: &str, current: &str) -> Option<String> {
         if plain(&snap.dest).trim_end_matches('\\').to_lowercase() != here {
             continue;
         }
-        return Some(id);
+        return Some((id, plain(&snap.source)));
     }
     None
 }
