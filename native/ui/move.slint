@@ -431,6 +431,13 @@ export component Move2Pane inherits Rectangle {
     in property <bool> busy: false;
     in property <float> progress: 0;
     in property <string> progress-text: "";
+    // 页内二级：0 搬一个目录 / 1 已知文件夹 / 2 最近事务
+    // 三块内容不挤在一页里滚：一块一个视野，谁也不用在长页里找自己那一行。
+    // 状态放在 Shell 里（move2-tab），这样切换只看一个来源，外部也能直接落页。
+    in property <int> tab: 0;
+    property <[string]> tab-names: ["搬一个目录", "已知文件夹", "最近事务"];
+
+    callback select-tab(int);
 
     callback pick-root(string);
     callback choose-root();
@@ -462,7 +469,7 @@ export component Move2Pane inherits Rectangle {
         HorizontalLayout {
             spacing: 14px;
             Text {
-                text: "事务化搬迁";
+                text: "搬迁";
                 color: T.ink;
                 font-size: 30px;
                 font-family: "OmniSerif";
@@ -498,11 +505,38 @@ export component Move2Pane inherits Rectangle {
             visible: root.hint != "";
         }
 
-        Rectangle { height: 14px; }
+        Rectangle { height: 12px; }
+
+        // ── 页内二级：三块内容各占一个视野 ──
+        HorizontalLayout {
+            height: 30px;
+            spacing: 22px;
+            for t[i] in [0, 1, 2] : Rectangle {
+                width: t == 0 ? 100px : (t == 1 ? 100px : 92px);
+                height: parent.height;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.tab-names[i];
+                    color: root.tab == t ? T.ink : T.ink-3;
+                    font-size: root.tab == t ? 14px : 13px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    y: parent.height - 2px;
+                    width: parent.width;
+                    height: 2px;
+                    background: root.tab == t ? T.accent : transparent;
+                }
+                TouchArea { clicked => { if (root.tab != t) { root.select-tab(t); } } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 12px; }
 
         // 进度：只有在搬的时候才占位；搬完自动收掉，不留空行
         if root.progress > 0 : VerticalLayout {
-            width: parent.width;
             spacing: 6px;
             Rectangle {
                 height: 3px;
@@ -525,6 +559,9 @@ export component Move2Pane inherits Rectangle {
             }
             Rectangle { height: 6px; }
         }
+
+        if root.tab == 0 : VerticalLayout {
+            spacing: 0px;
 
         // 目标根：自选 + 记忆最近用过
         Rectangle {
@@ -549,7 +586,9 @@ export component Move2Pane inherits Rectangle {
                     color: T.ink;
                     font-size: 12.5px;
                     vertical-alignment: center;
+                    wrap: no-wrap;
                     overflow: elide;
+                    min-width: 0px;
                     horizontal-stretch: 1;
                 }
                 for r[k] in root.roots : Rectangle {
@@ -606,18 +645,23 @@ export component Move2Pane inherits Rectangle {
                 spacing: 12px;
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     spacing: 2px;
                     Text {
                         text: root.sel-name == "" ? "还没选目录" : root.sel-name;
                         color: root.sel-name == "" ? T.ink-3 : T.ink;
                         font-size: 13.5px;
+                        wrap: no-wrap;
                         overflow: elide;
+                        min-width: 0px;
                     }
                     Text {
-                        text: root.sel-path == "" ? "点下方「检查」看占用与风险，再决定搬不搬" : root.sel-path;
+                        text: root.sel-path == "" ? "点「检查」看占用与风险" : root.sel-path;
                         color: T.ink-3;
                         font-size: 11px;
+                        wrap: no-wrap;
                         overflow: elide;
+                        min-width: 0px;
                     }
                 }
                 Text {
@@ -671,7 +715,20 @@ export component Move2Pane inherits Rectangle {
             vertical-alignment: center;
         }
 
-        Rectangle { height: 14px; }
+        Rectangle { height: 16px; }
+        Text {
+            text: "搬一条目录：先复制到目标根的临时目录，校验过才改名，源目录改成 .名字.dustless-moving 直到收尾；断电从这里接着走「最近事务」。";
+            color: T.ink-3;
+            font-size: 11px;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        }
+
+        // ── 已知文件夹 ──
+        if root.tab == 1 : VerticalLayout {
+            spacing: 0px;
+            alignment: start;
 
         // 已知文件夹（桌面/下载/…）走 SHSetKnownFolderPath，不是 junction
         Text {
@@ -745,6 +802,13 @@ export component Move2Pane inherits Rectangle {
         }
 
         Rectangle { height: 18px; }
+        }
+
+        Rectangle { height: 4px; }
+
+        // ── 最近事务 ──
+        if root.tab == 2 : VerticalLayout {
+            spacing: 0px;
 
         // 事务列表
         Rectangle {
@@ -869,6 +933,7 @@ export component Move2Pane inherits Rectangle {
                         }
                 }
             }
+        }
         }
 
         }

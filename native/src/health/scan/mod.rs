@@ -32,6 +32,84 @@ const BROWSER_MS: u64 = 10_000;
 const COMM_MS: u64 = 8_000;
 const DEV_MS: u64 = 12_000;
 
+// ── 扫描进度：让界面说得出「正在扫哪一块、第几块、用了多久」 ──
+// 只给界面读，不参与计算；用 static 是为了不改各模块的函数签名（它们是纯函数，
+// 不该为了显示进度而多穿一个参数）。
+pub const PHASES: [&str; 5] = ["磁盘", "软件", "浏览器", "通信", "开发"];
+
+const SLOW_NOTE: [&str; 5] = [
+    "回收站要逐卷枚举，条目多的时候这一步最慢",
+    "计划任务靠 schtasks 枚举，任务多的机器要十几秒",
+    "多个浏览器 Profile 逐个读，配置目录大的机器慢",
+    "读各通信软件的数据目录，缓存大的机器慢",
+    "node_modules 层级深，目录多的时候逐层走",
+];
+
+static P_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static P_TOTAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static P_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static P_PHASE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn p_begin(total: usize) {
+    P_DONE.store(0, std::sync::atomic::Ordering::SeqCst);
+    P_TOTAL.store(total, std::sync::atomic::Ordering::SeqCst);
+    *P_START.lock().unwrap() = Some(std::time::Instant::now());
+    *P_PHASE_AT.lock().unwrap() = Some(std::time::Instant::now());
+}
+
+fn p_end() {
+    P_TOTAL.store(0, std::sync::atomic::Ordering::SeqCst);
+    *P_START.lock().unwrap() = None;
+    *P_PHASE_AT.lock().unwrap() = None;
+}
+
+/// 界面每 250 ms 取一次。None 表示没在扫。
+/// 文案只讲事实：第几块、已用几秒；慢的时候补一句「慢在哪」，
+/// 不写「请稍候」这种等于没说的话。
+pub fn progress_text() -> Option<String> {
+    let total = P_TOTAL.load(std::sync::atomic::Ordering::SeqCst);
+    if total == 0 {
+        return None;
+    }
+    let done = P_DONE.load(std::sync::atomic::Ordering::SeqCst);
+    let start = P_START.lock().unwrap().unwrap_or_else(std::time::Instant::now);
+    let at = P_PHASE_AT.lock().unwrap().unwrap_or(start);
+    let elapsed = start.elapsed().as_secs_f32();
+    let here = at.elapsed().as_secs_f32();
+    let idx = done.min(total - 1);
+    let name = PHASES.get(idx).copied().unwrap_or("收尾");
+    let mut text = format!(
+        "正在扫 {name} · 第 {}/{total} 块 · 已用 {:.1} 秒",
+        idx + 1,
+        elapsed
+    );
+    if here > 3.0 {
+        text.push_str("　（这一步慢：");
+        text.push_str(SLOW_NOTE.get(idx).copied().unwrap_or("读取条目多"));
+        text.push_str("）");
+    }
+    Some(text)
+}
+
+/// 进度比例，0–1；界面用来画那条墨线
+pub fn progress_ratio() -> f32 {
+    let total = P_TOTAL.load(std::sync::atomic::Ordering::SeqCst);
+    if total == 0 {
+        return 0.0;
+    }
+    let done = P_DONE.load(std::sync::atomic::Ordering::SeqCst);
+    (done as f32 / total as f32).clamp(0.0, 1.0)
+}
+
+/// 扫描中途 panic（某模块读注册表炸了）也要把进度清掉，
+/// 否则界面会永远停在「正在扫 开发」那一行。
+struct PGuard;
+impl Drop for PGuard {
+    fn drop(&mut self) {
+        p_end();
+    }
+}
+
 pub fn all(_budget_ms: u64, fresh: bool) -> Outcome {
     let started = std::time::Instant::now();
     let mut items = Vec::new();
@@ -40,6 +118,8 @@ pub fn all(_budget_ms: u64, fresh: bool) -> Outcome {
 
     // apps 需要把 fresh 传下去（计划任务那份结果单独缓存 10 分钟，
     // --health --fresh 必须能强制重查），所以不能和其余模块共用同一个函数指针数组。
+    p_begin(5);
+    let _guard = PGuard;
     for (name, ms) in [
         ("disk", DISK_MS),
         ("apps", APPS_MS),
@@ -47,6 +127,7 @@ pub fn all(_budget_ms: u64, fresh: bool) -> Outcome {
         ("comm", COMM_MS),
         ("dev", DEV_MS),
     ] {
+        *P_PHASE_AT.lock().unwrap() = Some(std::time::Instant::now());
         let t0 = std::time::Instant::now();
         let mut budget = Budget::new(ms);
         let got = match name {
@@ -61,7 +142,9 @@ pub fn all(_budget_ms: u64, fresh: bool) -> Outcome {
             cut.push(name);
         }
         phases.push((name, t0.elapsed().as_millis()));
+        P_DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
+    p_end();
 
     // id 是外部引用的键（导出、修复、UI 选中都靠它），必须唯一。
     // 各模块内部要保证不重复（注册表 32/64 视图、同一目录从两个来源枚举都是坑），

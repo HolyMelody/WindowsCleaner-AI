@@ -225,6 +225,13 @@ export component Shell inherits Window {
     in-out property <float> health-progress: 0;
     in-out property <string> health-scanned-at: "";
     in-out property <int> health-risk-filter: -1;
+    in-out property <int> health-cat: 0;
+    in-out property <[int]> health-cat-counts: [0, 0, 0, 0, 0, 0];
+    in-out property <[int]> health-risk-counts: [0, 0, 0];
+    in-out property <int> health-sel-count: 0;
+    in-out property <int> health-fix-safe-count: 0;
+    in-out property <string> health-sel-size: "";
+    in-out property <string> health-status: "";
 
     // 搬迁（事务化引擎 2）：目录级、单项、可回迁
     in-out property <[Move2Txn]> move2-txns: [];
@@ -240,6 +247,8 @@ export component Shell inherits Window {
     in-out property <bool> move2-busy: false;
     in-out property <float> move2-progress: 0;
     in-out property <string> move2-progress-text: "";
+    // 搬迁页的二级页签状态：0 搬一个目录 / 1 已知文件夹 / 2 最近事务
+    in-out property <int> move2-tab: 0;
 
     callback move2-pick-root(string);
     callback move2-choose-root();
@@ -249,6 +258,7 @@ export component Shell inherits Window {
     callback move2-rollback(string);
     callback move2-back(string);
     callback move2-rescan();
+    callback move2-select-tab(int);
     callback move2-move-known(string);
 
     // ── 权限（标题栏右上角那颗）──
@@ -305,8 +315,15 @@ export component Shell inherits Window {
     callback health-set-policy(int, int);
     callback health-fix(int);
     callback health-rescan();
+    callback health-deep-scan();
     callback health-export();
     callback health-filter-risk(int);
+    callback health-select-cat(int);
+    callback health-toggle-row(int);
+    callback health-select-cat-all();
+    callback health-fix-safe();
+    callback health-fix-selected();
+    callback health-clear-selection();
 
     VerticalLayout {
         width: parent.width;
@@ -542,8 +559,7 @@ export component Shell inherits Window {
                     }
                     Rectangle { height: 6px; }
 
-                    NavRow { label: "应用搬家"; short: "移"; wide: root.rail-open; active: root.page == 3; picked => { root.goto(3); } }
-                NavRow { label: "事务搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8; picked => { root.goto(8); } }
+                    NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
                     NavRow { label: "体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
                     NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
 
@@ -715,6 +731,7 @@ export component Shell inherits Window {
                     busy: root.move2-busy;
             progress: root.move2-progress;
             progress-text: root.move2-progress-text;
+                tab: root.move2-tab;
                     pick-root(r) => { root.move2-pick-root(r); }
                     choose-root => { root.move2-choose-root(); }
                     check-source => { root.move2-check-source(); }
@@ -724,6 +741,7 @@ export component Shell inherits Window {
                     back(k) => { root.move2-back(k); }
                     rescan => { root.move2-rescan(); }
                     move-known(k) => { root.move2-move-known(k); }
+                    select-tab(t) => { root.move2-select-tab(t); }
                 }
 
                 if root.page == 4 : GuizangPane {
@@ -781,11 +799,25 @@ export component Shell inherits Window {
                     progress: root.health-progress;
                     scanned-at: root.health-scanned-at;
                     risk-filter: root.health-risk-filter;
+                    cat: root.health-cat;
+                    cat-counts: root.health-cat-counts;
+                    risk-counts: root.health-risk-counts;
+                    sel-count: root.health-sel-count;
+                fix-safe-count: root.health-fix-safe-count;
+                    sel-size: root.health-sel-size;
+                    status: root.health-status;
                     set-policy(i, v) => { root.health-set-policy(i, v); }
                     fix(i) => { root.health-fix(i); }
                     rescan => { root.health-rescan(); }
+                deep-scan => { root.health-deep-scan(); }
                     export-report => { root.health-export(); }
                     filter-risk(r) => { root.health-filter-risk(r); }
+                    select-cat(c) => { root.health-select-cat(c); }
+                    toggle-row(i) => { root.health-toggle-row(i); }
+                    select-cat-all => { root.health-select-cat-all(); }
+                    fix-safe => { root.health-fix-safe(); }
+                    fix-selected => { root.health-fix-selected(); }
+                    clear-selection => { root.health-clear-selection(); }
                 }
             }
         }

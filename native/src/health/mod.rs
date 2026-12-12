@@ -23,6 +23,12 @@ use std::path::PathBuf;
 
 const CACHE_TTL_SECS: u64 = 600;
 
+// 两档的边界：
+//   首轮（没有缓存）必须深度——半份数据比没有数据更坏；
+//   之后 30 分钟内一律快速——回收站、计划任务这些块一轮 40 多秒，
+//   每点一次都重跑一遍是白等，不是严谨。
+const FAST_TTL_SECS: u64 = 1_800;
+
 fn cache_file() -> PathBuf {
     policy::dir().join("cache").join("health-last.json")
 }
@@ -297,6 +303,48 @@ pub fn move2_cli(args: &[String]) -> bool {
 pub fn ui_scan(fresh: bool) -> (Vec<Item>, bool) {
     let (items, truncated, _millis, _cached, _phases) = run_scan(!fresh);
     (items, truncated)
+}
+
+/// 界面用：快速档。30 分钟内有结果就返回它（带年龄），否则 None——
+/// None 表示必须去跑一轮深度，别在界面线程里硬等。
+pub fn ui_scan_cached() -> Option<(Vec<Item>, bool, u64)> {
+    let (at, truncated, items) = load_cache()?;
+    let age = now_secs().saturating_sub(at);
+    if age < FAST_TTL_SECS {
+        Some((items, truncated, age))
+    } else {
+        None
+    }
+}
+
+/// 扫描进行中的那句话；没在扫返回 None。
+pub fn ui_scan_status() -> Option<String> {
+    scan::progress_text()
+}
+
+/// 扫描进度 0–1；没在扫返回 0。
+pub fn ui_scan_ratio() -> f32 {
+    scan::progress_ratio()
+}
+
+/// 体检的分类归属：按 id 前缀认，不按名字猜。
+/// 一级只按「这东西归谁管」分，风险是二级筛选——反过来会让人
+/// 在「安全」页里看到浏览器与系统还原点混在一起，等于没分。
+/// 0 总览 / 1 浏览器 / 2 通信 / 3 开发 / 4 软件 / 5 系统
+pub fn category(id: &str) -> usize {
+    if id.starts_with("browser.") {
+        1
+    } else if id.starts_with("comm.") || id.starts_with("sync.") {
+        2
+    } else if id.starts_with("dev.") {
+        3
+    } else if id.starts_with("apps.") {
+        4
+    } else if id.starts_with("disk.") {
+        5
+    } else {
+        0
+    }
 }
 
 /// 界面用：当前生效策略。

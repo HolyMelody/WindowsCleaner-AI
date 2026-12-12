@@ -2126,21 +2126,56 @@ fn main() -> Result<(), slint::PlatformError> {
         // 而 policy/fix 都要 id、risk、fix 定义这些东西。
         let items_store: Arc<Mutex<Vec<health::model::Item>>> = Arc::new(Mutex::new(Vec::new()));
         let truncated_store = Arc::new(Mutex::new(false));
+        // 全量行（不筛）。界面只拿当前分类 + 当前风险筛的子集。
+        // 为什么不在 Slint 里用 visible 过滤：visible=false 的行仍然占着布局位置，
+        // 翻到「软件」时前 33 行的位置就是一片空白，看起来像没扫出来。
+        let all_rows: Arc<Mutex<Vec<HealthRow>>> = Arc::new(Mutex::new(Vec::new()));
 
         let weak = ui.as_weak();
         let items_store_rescan = Arc::clone(&items_store);
         let truncated_store_rescan = Arc::clone(&truncated_store);
-        ui.on_health_rescan(move || {
+        let all_rows_rescan = Arc::clone(&all_rows);
+        // 两档：默认先看 30 分钟内的结果（毫秒级），要实时值按「深度重扫」。
+        // 首轮没有缓存，就走深度——半份数据比没有数据更坏。
+        let rescan = move |deep: bool| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_health_busy() {
                 return;
             }
+            if !deep {
+                if let Some((items, truncated, age)) = health::ui_scan_cached() {
+                    let rows = build_health_rows(&items);
+                    let count = rows.len();
+                    *items_store_rescan.lock().unwrap() = items;
+                    *truncated_store_rescan.lock().unwrap() = truncated;
+                    *all_rows_rescan.lock().unwrap() = rows;
+                    health_view(&ui, &all_rows_rescan);
+                    ui.set_health_busy(false);
+                    ui.set_health_progress(1.0);
+                    ui.set_health_status("".into());
+                    ui.set_health_hint(
+                        slint::format!(
+                            "{} 项 · 快速档：用的是 {}前那一轮（要实时值按「深度重扫」）",
+                            count,
+                            age_text(age)
+                        )
+                        .into(),
+                    );
+                    if std::env::var_os("DUSTLESS_HEALTH_SELECT_ALL").is_some() {
+                        ui.invoke_health_select_cat_all();
+                    }
+                    return;
+                }
+            }
             ui.set_health_busy(true);
             ui.set_health_progress(0.0);
-            ui.set_health_hint("正在扫（首轮约 45 秒，读盘慢的机器更久）…".into());
+            // 进度由标题行那句「正在扫 磁盘 · 第 1/5 块 · 已用 8.4 秒」交代，
+            // 这里不再写一遍「正在扫…」，两句话说同一件事只会互相打架。
+            ui.set_health_hint("".into());
             let weak2 = ui.as_weak();
             let items_store = Arc::clone(&items_store_rescan);
             let truncated_store = Arc::clone(&truncated_store_rescan);
+            let all_rows = Arc::clone(&all_rows_rescan);
             std::thread::spawn(move || {
                 let fresh = true;
                 let got = std::panic::catch_unwind(|| health::ui_scan(fresh));
@@ -2148,29 +2183,46 @@ fn main() -> Result<(), slint::PlatformError> {
                 let rows = build_health_rows(&items);
                 *items_store.lock().unwrap() = items;
                 *truncated_store.lock().unwrap() = truncated;
-                let count = rows.len();
+                *all_rows.lock().unwrap() = rows;
+                let count = all_rows.lock().unwrap().len();
+                let all_rows2 = Arc::clone(&all_rows);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+                        health_view(&ui, &all_rows2);
                         ui.set_health_busy(false);
                         ui.set_health_progress(1.0);
                         ui.set_health_scanned_at(now_hhmm());
+                        ui.set_health_status("".into());
                         ui.set_health_hint(slint::format!(
-                            "{} 项{}",
+                            "{} 项 · 已按归属分 6 类{}",
                             count,
                             if truncated { "（有两块到时间上限，数字只是下限）" } else { "" }
                         ));
+                        // 自检口子：批量选择是纯界面动作，用环境变量触发，
+                        // 免得为了截一张「已选 N 条」去赌鼠标能不能点中。
+                        if std::env::var_os("DUSTLESS_HEALTH_SELECT_ALL").is_some() {
+                            ui.invoke_health_select_cat_all();
+                        }
                     }
                 });
             });
-        });
+        };
+        let rescan_fast = rescan.clone();
+        ui.on_health_rescan(move || rescan_fast(false));
+        let rescan_deep = rescan.clone();
+        ui.on_health_deep_scan(move || rescan_deep(true));
 
         let weak = ui.as_weak();
         let items_store2 = Arc::clone(&items_store);
+        let all_rows_pol = Arc::clone(&all_rows);
         ui.on_health_set_policy(move |index, wanted| {
             let Some(ui) = weak.upgrade() else { return };
+            // index 是「当前视野里的行号」，不是条目序号：先按行拿到 idx
+            let view: Vec<HealthRow> = ui.get_health_rows().iter().collect();
+            let Some(row) = view.get(index as usize) else { return };
+            let item_idx = row.idx as usize;
             let items = items_store2.lock().unwrap();
-            let Some(item) = items.get(index as usize) else { return };
+            let Some(item) = items.get(item_idx) else { return };
             let id = item.id.clone();
             let risk = item.risk;
             drop(items);
@@ -2180,15 +2232,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => health::model::Policy::Off,
             };
             let effective = health::ui_set_policy(&id, risk, wanted);
-            let mut rows = ui.get_health_rows().iter().collect::<Vec<_>>();
-            if let Some(row) = rows.get_mut(index as usize) {
-                row.policy = match effective {
-                    health::model::Policy::Auto => 0,
-                    health::model::Policy::Ask => 1,
-                    health::model::Policy::Off => 2,
-                };
+            {
+                let mut all = all_rows_pol.lock().unwrap();
+                if let Some(r) = all.get_mut(item_idx) {
+                    r.policy = match effective {
+                        health::model::Policy::Auto => 0,
+                        health::model::Policy::Ask => 1,
+                        health::model::Policy::Off => 2,
+                    };
+                }
             }
-            ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+            health_view(&ui, &all_rows_pol);
             ui.set_health_hint(slint::format!(
                 "{} → {}",
                 id,
@@ -2202,10 +2256,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
         let weak = ui.as_weak();
         let items_store3 = Arc::clone(&items_store);
+        let all_rows_fix = Arc::clone(&all_rows);
         ui.on_health_fix(move |index| {
             let Some(ui) = weak.upgrade() else { return };
+            // index 是视野行号；idx 才是条目序号
+            let view: Vec<HealthRow> = ui.get_health_rows().iter().collect();
+            let Some(row) = view.get(index as usize) else { return };
+            let item_idx = row.idx as usize;
             let mut items = items_store3.lock().unwrap();
-            let Some(item) = items.get_mut(index as usize) else { return };
+            let Some(item) = items.get_mut(item_idx) else { return };
             let mut store = health::policy::Store::load();
             // 点了按钮就是明确要修这一条；Never 项按钮本身不出现，
             // 后端 gate 还会再挡一次。
@@ -2218,14 +2277,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 *items = new_items.clone();
             }
             drop(items);
-            let mut rows = ui.get_health_rows().iter().collect::<Vec<_>>();
             if let Some((new_items, _)) = &refreshed {
                 let fresh_rows = build_health_rows(new_items);
-                if fresh_rows.len() == rows.len() {
-                    rows = fresh_rows;
+                let mut all = all_rows_fix.lock().unwrap();
+                if fresh_rows.len() == all.len() {
+                    *all = fresh_rows;
                 }
             }
-            ui.set_health_rows(ModelRc::new(VecModel::from(rows)));
+            health_view(&ui, &all_rows_fix);
             let message = report.message.clone();
             ui.set_health_hint(message.into());
             if let Some(backup) = report.backup {
@@ -2258,16 +2317,173 @@ fn main() -> Result<(), slint::PlatformError> {
         });
 
         let weak = ui.as_weak();
+        let all_rows_filter = Arc::clone(&all_rows);
         ui.on_health_filter_risk(move |risk| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_health_risk_filter(risk);
+                health_view(&ui, &all_rows_filter);
             }
         });
+
+        // ── 一级分类 ──
+        let weak = ui.as_weak();
+        let all_rows_cat = Arc::clone(&all_rows);
+        ui.on_health_select_cat(move |cat| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_health_cat(cat.clamp(0, 5));
+                health_view(&ui, &all_rows_cat);
+            }
+        });
+
+        // ── 行内勾选 ──
+        let weak = ui.as_weak();
+        let all_rows_toggle = Arc::clone(&all_rows);
+        ui.on_health_toggle_row(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let view: Vec<HealthRow> = ui.get_health_rows().iter().collect();
+            let Some(row) = view.get(index as usize) else { return };
+            let item_idx = row.idx as usize;
+            {
+                let mut all = all_rows_toggle.lock().unwrap();
+                if let Some(r) = all.get_mut(item_idx) {
+                    if r.fixable && r.risk != 2 {
+                        r.selected = !r.selected;
+                    }
+                }
+            }
+            health_view(&ui, &all_rows_toggle);
+        });
+
+        // 全选本类：只看当前 Tab + 当前风险筛选；全都选上了再点就全取消（一个键当两个用）
+        let weak = ui.as_weak();
+        let all_rows_all = Arc::clone(&all_rows);
+        ui.on_health_select_cat_all(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_health_busy() {
+                return;
+            }
+            let cat = ui.get_health_cat();
+            let filter = ui.get_health_risk_filter();
+            {
+                let mut all = all_rows_all.lock().unwrap();
+                let hit = |r: &HealthRow| {
+                    r.cat == cat && (filter == -1 || r.risk == filter) && r.fixable && r.risk != 2
+                };
+                let n = all.iter().filter(|r| hit(r)).count();
+                if n == 0 {
+                    drop(all);
+                    ui.set_health_hint(
+                        "这一类没有可批量修的项（「只能人工」不参与批量）".into(),
+                    );
+                    return;
+                }
+                let turn_off = all.iter().filter(|r| hit(r)).all(|r| r.selected);
+                for row in all.iter_mut() {
+                    if hit(row) {
+                        row.selected = !turn_off;
+                    }
+                }
+            }
+            health_view(&ui, &all_rows_all);
+        });
+
+        let weak = ui.as_weak();
+        let all_rows_clear = Arc::clone(&all_rows);
+        ui.on_health_clear_selection(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            {
+                let mut all = all_rows_clear.lock().unwrap();
+                for row in all.iter_mut() {
+                    row.selected = false;
+                }
+            }
+            health_view(&ui, &all_rows_clear);
+        });
+
+        // 修复安全项：只动当前 Tab 里「安全 + 可修 + 不是正常状态」的项。
+        // 状态正常的项不进来——清一个健康的东西不叫修复。
+        let weak = ui.as_weak();
+        let items_store_safe = Arc::clone(&items_store);
+        let all_rows_safe = Arc::clone(&all_rows);
+        ui.on_health_fix_safe(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_health_busy() {
+                return;
+            }
+            let cat = ui.get_health_cat();
+            let idx: Vec<usize> = {
+                let all = all_rows_safe.lock().unwrap();
+                all.iter()
+                    .filter(|r| r.cat == cat && r.risk == 0 && r.fixable && r.status != 0)
+                    .map(|r| r.idx as usize)
+                    .collect()
+            };
+            if idx.is_empty() {
+                ui.set_health_hint("这一类没有「安全 + 能修 + 不正常」的项：状态正常的不用修，剩下的只能人工".into());
+                return;
+            }
+            ui.set_health_busy(true);
+            ui.set_health_hint(slint::format!("正在修 0/{}…", idx.len()).into());
+            health_apply_batch(ui.as_weak(), Arc::clone(&items_store_safe), Arc::clone(&all_rows_safe), idx);
+        });
+
+        let weak = ui.as_weak();
+        let items_store_sel = Arc::clone(&items_store);
+        let all_rows_selected = Arc::clone(&all_rows);
+        ui.on_health_fix_selected(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_health_busy() {
+                return;
+            }
+            let idx: Vec<usize> = {
+                let all = all_rows_selected.lock().unwrap();
+                all.iter()
+                    .filter(|r| r.selected && r.fixable && r.risk != 2)
+                    .map(|r| r.idx as usize)
+                    .collect()
+            };
+            if idx.is_empty() {
+                ui.set_health_hint("没勾选可修的项（「永不动」与「只能人工」不参与批量）".into());
+                return;
+            }
+            ui.set_health_busy(true);
+            ui.set_health_hint(slint::format!("正在修 0/{}…", idx.len()).into());
+            health_apply_batch(ui.as_weak(), Arc::clone(&items_store_sel), Arc::clone(&all_rows_selected), idx);
+        });
+
+        // 扫描期间每 250 ms 更新标题行那句话与墨线进度。
+        // 文案是「正在扫 通信 · 第 3/5 块 · 已用 12.4 秒」，慢的时候后端会补一句慢在哪。
+        let weak_tick = ui.as_weak();
+        let tick = Rc::new(slint::Timer::default());
+        let keep = tick.clone();
+        tick.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                // 让闭包持有定时器的 Rc：Slint 的 Timer 被 drop 就停
+                let _ = &keep;
+                let Some(ui) = weak_tick.upgrade() else { return };
+                let status = health::ui_scan_status().unwrap_or_default();
+                if ui.get_health_status().as_str() != status.as_str() {
+                    ui.set_health_status(status.into());
+                }
+                if ui.get_health_busy() {
+                    ui.set_health_progress(health::ui_scan_ratio());
+                }
+            },
+        );
     }
 
     // ── 事务搬迁（引擎 2）：目标根、单项搬家、单项回迁、默认目录 ──
     {
         fill_move2(&ui);
+
+        let weak = ui.as_weak();
+        ui.on_move2_select_tab(move |tab| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_move2_tab(tab.clamp(0, 2));
+            }
+        });
 
         let weak = ui.as_weak();
         ui.on_move2_rescan(move || {
@@ -2470,7 +2686,17 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(Duration::from_millis(1200), move || {
             if let Some(ui) = weak.upgrade() {
                 goto(&ui, PAGE_HEALTH);
+                // 自检口子：直接落到某一类，看分类页的行与列宽（不点鼠标）
+                if let Ok(cat) = std::env::var("DUSTLESS_HEALTH_CAT") {
+                    if let Ok(n) = cat.parse::<i32>() {
+                        ui.set_health_cat(n.clamp(0, 5));
+                    }
+                }
                 ui.invoke_health_rescan();
+                // 自检口子：DUSTLESS_HEALTH_DEEP=1 走深度档，否则走快速档（看缓存年龄）
+                if std::env::var_os("DUSTLESS_HEALTH_DEEP").is_some() {
+                    ui.invoke_health_deep_scan();
+                }
             }
         });
     }
@@ -2590,18 +2816,31 @@ fn build_health_rows(items: &[health::model::Item]) -> Vec<HealthRow> {
     let store = health::policy::Store::load();
     items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(idx, item)| {
             let risk = match item.risk {
                 Risk::Safe => 0,
                 Risk::Confirm => 1,
                 Risk::Never => 2,
             };
             let fixable = match &item.fix {
-                Some(f) => f.kind != "manual",
+                // 只认 fix.rs 真能执行的那几种；别的类型点了也只会回一句「未知修复类型」，
+                // 那就别给它一个能点的按钮。
+                Some(f) => matches!(
+                    f.kind.as_str(),
+                    "delete_file"
+                        | "delete_dir"
+                        | "temp_cleanup"
+                        | "empty_recycle"
+                        | "reg_delete_value"
+                        | "reg_delete_key"
+                        | "path_entry_remove"
+                ),
                 None => false,
             };
             HealthRow {
                 id: item.id.clone().into(),
+                idx: idx as i32,
                 title: item.name.clone().into(),
                 detail: item.detail.clone().into(),
                 evidence: item.evidence.len() as i32,
@@ -2624,16 +2863,216 @@ fn build_health_rows(items: &[health::model::Item]) -> Vec<HealthRow> {
                     Some("delete_dir") | Some("delete_file") => "删除",
                     Some("empty_recycle") => "清空",
                     Some("reg_delete") | Some("reg_set") => "改注册表",
-                    Some("reset_path") => "整理 PATH",
+                    Some("reg_delete_value") => "删注册表值",
+                    Some("reg_delete_key") => "删注册表项",
+                    Some("temp_cleanup") => "清临时文件",
+                    Some("path_entry_remove") => "整理 PATH",
                     _ => "",
                 }
                 .into(),
+                cat: health::category(&item.id) as i32,
+                selected: false,
             }
         })
         .collect()
 }
 
+/// 把「当前分类 + 当前风险筛」的子集推到界面，并顺带刷新计数。
+/// 筛在 Rust 里做，不在 Slint 里做：Slint 的 visible=false 仍然占布局高度，
+/// 翻到后面几个分类时会先空出一大片。
+fn health_view(ui: &Shell, all_rows: &Arc<Mutex<Vec<HealthRow>>>) {
+    let cat = ui.get_health_cat();
+    let filter = ui.get_health_risk_filter();
+    let view: Vec<HealthRow> = {
+        let all = all_rows.lock().unwrap();
+        all.iter()
+            .filter(|r| r.cat == cat && (filter == -1 || r.risk == filter))
+            .cloned()
+            .collect()
+    };
+    ui.set_health_rows(ModelRc::new(VecModel::from(view)));
+    health_refresh_meta(ui, all_rows);
+}
+
+/// 体检顶部与底部那几个数字的统一来源：分类计数、类内风险计数、已选条数与可读体积。
+/// 计数永远按全量行算（不是当前视野），否则切一个 Tab 数字就变，看着像丢东西。
+fn health_refresh_meta(ui: &Shell, all_rows: &Arc<Mutex<Vec<HealthRow>>>) {
+    let rows = all_rows.lock().unwrap();
+    let cat = ui.get_health_cat().clamp(0, 5);
+    let mut counts = [0i32; 6];
+    let mut risk = [0i32; 3];
+    let mut sel = 0i32;
+    let mut bytes: u64 = 0;
+    // 本类里「能真修 + 安全」的条数：为 0 时「修复安全项」按钮该是灰的，
+    // 亮着却修不动比按钮不好看更糟。
+    let mut fixable_safe = 0i32;
+    for r in rows.iter() {
+        let c = r.cat.clamp(0, 5) as usize;
+        counts[c] += 1;
+        if r.cat == cat {
+            risk[r.risk.clamp(0, 2) as usize] += 1;
+            if r.fixable && r.risk == 0 && r.status != 0 {
+                fixable_safe += 1;
+            }
+        }
+        if r.selected {
+            sel += 1;
+            // 体积只按文案里真有的数字加；没有数字的项不加，也不猜
+            bytes = bytes.saturating_add(parse_size_in(&r.detail).unwrap_or(0));
+        }
+    }
+    ui.set_health_cat_counts(ModelRc::new(VecModel::from(counts.to_vec())));
+    ui.set_health_risk_counts(ModelRc::new(VecModel::from(risk.to_vec())));
+    ui.set_health_sel_count(sel);
+    ui.set_health_fix_safe_count(fixable_safe);
+    ui.set_health_sel_size(if bytes > 0 {
+        human_bytes(bytes).into()
+    } else {
+        "".into()
+    });
+}
+
+/// 从一句中文里抠出第一个「数字 + 单位」，用于估算已选体积。
+/// 只认 KB/MB/GB/TB，抠不到就返回 None——不猜、不按条目数拍脑袋。
+fn parse_size_in(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let num: f64 = text[start..i].parse().ok()?;
+            let rest = &text[i..];
+            let scale: f64 = if rest.starts_with("TB") || rest.starts_with("T ") {
+                1e12
+            } else if rest.starts_with("GB") || rest.starts_with("G ") {
+                1e9
+            } else if rest.starts_with("MB") || rest.starts_with("M ") {
+                1e6
+            } else if rest.starts_with("KB") || rest.starts_with("K ") {
+                1e3
+            } else {
+                continue;
+            };
+            return Some((num * scale) as u64);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn human_bytes(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.1} GB", n as f64 / 1e9)
+    } else if n >= 1_000_000 {
+        format!("{:.1} MB", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.0} KB", n as f64 / 1e3)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// 批量修复：逐条走同一套 gate（Never 在 fix::apply 里还会再挡一次）。
+/// 修完不假装重扫——行里的状态仍是上一轮扫描的结论，提示里把这点说清楚。
+///
+/// 放在后台线程里跑：删目录、清缓动辄几秒一条，62 条压在主线程上
+/// 就是整窗卡住、进度条不动，看着像死了。
+fn health_apply_batch(
+    weak: slint::Weak<Shell>,
+    items_store: Arc<Mutex<Vec<health::model::Item>>>,
+    all_rows: Arc<Mutex<Vec<HealthRow>>>,
+    indices: Vec<usize>,
+) {
+    if indices.is_empty() {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_health_hint("没有可批量修的项（「永不动」与「只能人工」不参与批量）".into());
+        }
+        return;
+    }
+    let total = indices.len();
+    std::thread::spawn(move || {
+        let mut store = health::policy::Store::load();
+        let mut ok = 0usize;
+        let mut no = 0usize;
+        let mut first_reason: Option<String> = None;
+        let mut done = Vec::new();
+        for (k, idx) in indices.into_iter().enumerate() {
+            let name = items_store
+                .lock()
+                .unwrap()
+                .get(idx)
+                .map(|i| i.name.clone())
+                .unwrap_or_default();
+            // 一条一句话：现在修到第几条、修的是哪一个。慢的时候不至于像卡死。
+            // Weak 只在事件循环闭包里 upgrade：跨线程直接拿组件会编译不过（组件本身不是 Send）。
+            {
+                let w = weak.clone();
+                let text = format!("正在修 {}/{} · {}", k + 1, total, name);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_health_hint(text.into());
+                    }
+                });
+            }
+            let mut items = items_store.lock().unwrap();
+            let Some(item) = items.get_mut(idx) else { continue };
+            let rep = health::fix::apply(item, true, &mut store);
+            if rep.applied {
+                ok += 1;
+                done.push(idx);
+            } else {
+                no += 1;
+                if first_reason.is_none() {
+                    first_reason = Some(rep.message);
+                }
+            }
+        }
+        let _ = store.save();
+        {
+            let mut all = all_rows.lock().unwrap();
+            for idx in &done {
+                if let Some(r) = all.get_mut(*idx) {
+                    r.selected = false;
+                }
+            }
+        }
+
+        let mut msg = format!("批量修复：成功 {ok} 条");
+        if no > 0 {
+            msg.push_str(&format!(" · 没动 {no} 条"));
+        }
+        if let Some(reason) = first_reason {
+            msg.push_str(&format!("（{reason}）"));
+        }
+        msg.push_str("；行内状态仍是上一轮扫描的结论，点「重新扫描」核验");
+
+        let rows2 = Arc::clone(&all_rows);
+        let weak2 = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak2.upgrade() {
+                ui.set_health_busy(false);
+                health_view(&ui, &rows2);
+                ui.set_health_hint(msg.into());
+            }
+        });
+    });
+}
+
 /// 扫完盖上「几点几分」。没有时间库，直接问系统。
+// 「多久以前」只说到能办事的精度：真要知道第几秒，看导出的时间戳。
+fn age_text(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} 秒")
+    } else if secs < 3_600 {
+        format!("{} 分钟", secs / 60)
+    } else {
+        format!("{} 小时", secs / 3_600)
+    }
+}
+
 fn now_hhmm() -> slint::SharedString {
     #[repr(C)]
     struct SystemTime {
@@ -2683,7 +3122,7 @@ fn goto(ui: &Shell, page: i32) {
             fill_zidu(ui);
         }
         PAGE_MOVE => {
-            ui.set_page_name("应用搬家".into());
+            ui.set_page_name("搬迁（旧引擎）".into());
             if ui.get_move_drives().row_count() == 0 {
                 load_move_drives(ui);
             }
@@ -2721,10 +3160,16 @@ fn goto(ui: &Shell, page: i32) {
             }
         }
         PAGE_MOVE2 => {
-            ui.set_page_name("事务搬迁".into());
+            ui.set_page_name("搬迁".into());
             fill_move2(ui);
+            // 自检口子：--move-tab 2 直接落到「最近事务」，用来看二级页的排版
+            if let Ok(tab) = std::env::var("DUSTLESS_MOVE_TAB") {
+                if let Ok(n) = tab.parse::<i32>() {
+                    ui.set_move2_tab(n.clamp(0, 2));
+                }
+            }
             if ui.get_move2_hint().is_empty() && ui.get_move2_sel_path().is_empty() {
-                ui.set_move2_hint("点「检查」挑一个目录看占用与体积；事务列表里可以单项搬回".into());
+                ui.set_move2_hint("三页分工：搬一个目录 / 已知文件夹 / 最近事务——搬过的都记在「最近事务」里，可单项搬回".into());
             }
         }
         _ => return,
