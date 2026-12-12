@@ -225,6 +225,43 @@ fn remove_tree(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("删除失败（{}）：{e}", path.display()))
 }
 
+// ── 取消 ────────────────────────────────────────────────────────────────────
+// 界面按「停」、命令行 --cancel-after、Ctrl+C 都只做一件事：把这个位置起来。
+// 复制（CopyFileExW 回调 / 大文件分块）、校验、删旧副本三个环节每步都查它。
+// 位置是全局的：一个进程同时只搬一个目录（互斥量已经保证了这一点）。
+static CANCEL: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = std::sync::OnceLock::new();
+
+pub fn cancel_flag() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    CANCEL
+        .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .clone()
+}
+
+pub fn request_cancel() {
+    cancel_flag().store(true, AtOrd::Relaxed);
+}
+
+pub fn clear_cancel() {
+    cancel_flag().store(false, AtOrd::Relaxed);
+}
+
+fn copy_options(profile: copy::Profile) -> copy::CopyOptions {
+    let mut opts = copy::CopyOptions::from_env();
+    opts.profile = profile;
+    opts.cancel = Some(cancel_flag());
+    if let Ok(v) = std::env::var("DUSTLESS_VERIFY") {
+        if let Some(mode) = copy::Verify::parse(&v) {
+            opts.verify = mode;
+        }
+    }
+    if let Ok(v) = std::env::var("DUSTLESS_WORKERS") {
+        if let Ok(n) = v.parse::<usize>() {
+            opts.workers = n.clamp(1, 32);
+        }
+    }
+    opts
+}
+
 fn sanitized_name(source: &Path) -> String {
     let name = source
         .file_name()
@@ -409,6 +446,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     }
 
     // 2. 复制（先清掉可能存在的半截暂存）
+    // 分级只看一次：整棵树按 data 还是 install 处理，在复制前定下来，校验用同一个口径。
+    let profile = copy::tree_profile(&staged);
     if matches!(after_stage, "plan" | "reserved" | "renamed" | "copy_start") {
         if util::exists(&dest_staging) {
             remove_tree(&dest_staging)?;
@@ -416,8 +455,10 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         journal.append("copy_start", serde_json::json!({"dest": snap.dest_staging, "files": snap.files, "bytes": snap.bytes}))?;
         let mut stats = copy::CopyStats::default();
         let started = std::time::Instant::now();
+        clear_cancel();
+        let opts = copy_options(profile);
         p_begin(snap.bytes);
-        match copy::copy_tree(&staged, &dest_staging, &mut stats) {
+        match copy::copy_tree_opts(&staged, &dest_staging, &mut stats, &opts) {
             Ok(()) => {
                 journal.append(
                     "copy_done",
@@ -425,8 +466,13 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
                         "files": stats.files, "bytes": stats.bytes, "dirs": stats.dirs,
                         "streams": stats.streams, "acl": stats.acl_copied, "acl_failed": stats.acl_failed,
                         "ms": started.elapsed().as_millis(),
+                        "profile": profile.text(), "verify": opts.verify.text(), "workers": opts.workers,
+                        "big_files": stats.big_files,
                     }),
                 )?;
+            }
+            Err(e) if e.starts_with("已取消") => {
+                return Err(cancel_cleanup(journal, snap, "copy", e));
             }
             Err(e) => {
                 return Err(fail(journal, snap, "copy", e));
@@ -440,7 +486,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         P_PHASE.store(2, AtOrd::Relaxed);
         p_label("校验：比大小 + 首尾 4 KB");
         let started = std::time::Instant::now();
-        match copy::verify_tree(&staged, &dest_staging) {
+        let opts2 = copy_options(profile);
+        match copy::verify_tree_opts(&staged, &dest_staging, &opts2) {
             Ok(report) => {
                 journal.append(
                     "verify_done",
@@ -448,9 +495,13 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
                         "files": report.files_src, "bytes": report.bytes_src,
                         "dirs": report.dirs, "streams": report.streams,
                         "checked_bytes": report.checked_bytes,
+                        "mode": report.mode,
                         "ms": started.elapsed().as_millis(),
                     }),
                 )?;
+            }
+            Err(e) if opts2.cancelled() => {
+                return Err(cancel_cleanup(journal, snap, "verify", e));
             }
             Err(e) => {
                 return Err(fail(journal, snap, "verify", e));
@@ -523,6 +574,22 @@ fn fail(journal: &Journal, snap: &Snapshot, stage: &str, error: String) -> Strin
 fn fail_only(journal: &Journal, stage: &str, error: String) -> String {
     let _ = journal.append("failed", serde_json::json!({"stage": stage, "error": error}));
     error
+}
+
+/// 取消的收尾：半截暂存删掉、源目录改名复原、账上如实记一条 cancelled。
+/// 取消不是失败：源一个字节都没少，所以不写 failed、不跑 rollback。
+fn cancel_cleanup(journal: &Journal, snap: &Snapshot, stage: &str, why: String) -> String {
+    let _ = journal.append("cancelled", serde_json::json!({"stage": stage, "why": why}));
+    let source = PathBuf::from(&snap.source);
+    let staged = PathBuf::from(&snap.staged);
+    let dest_staging = PathBuf::from(&snap.dest_staging);
+    let _ = remove_tree(&dest_staging);
+    if util::exists(&staged) && !util::exists(&source) {
+        if let Err(e) = rename_long(&staged, &source) {
+            return format!("已取消，但源目录没改回来：{e}（东西在 {}）", staged.display());
+        }
+    }
+    "已取消（cancel）：半截暂存已清，源目录复原".to_string()
 }
 
 fn is_empty_dir(path: &Path) -> bool {
@@ -913,8 +980,10 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     p_begin(plan.bytes);
     let mut stats = copy::CopyStats::default();
     let dest_staging = PathBuf::from(&plan.dest_staging);
-    if let Err(e) = copy::copy_tree(&current, &dest_staging, &mut stats) {
+    let opts = copy_options(copy::tree_profile(&current));
+    if let Err(e) = copy::copy_tree_opts(&current, &dest_staging, &mut stats, &opts) {
         let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": e}));
+        let _ = remove_tree(&dest_staging);
         return Err(format!("复制失败：{e}（原目录未动）"));
     }
     P_PHASE.store(2, AtOrd::Relaxed);
@@ -1094,9 +1163,9 @@ pub fn known_back(id: &str) -> Result<String, String> {
 }
 
 pub fn move2_cli(args: &[String]) -> bool {
-    // 索引基准：不要求带 --move2，主程序把参数原样递过来就行
+    // 基准口子不要求带 --move2，主程序把参数原样递过来就行
     if has(args, "--bench-index") {
-        index::bench::run(args);
+        crate::move_engine2::index::bench::run(args);
         return true;
     }
     if !has(args, "--move2") {
