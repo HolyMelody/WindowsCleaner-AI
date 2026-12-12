@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::{
-    app_key, busy, execute, guard, journal, known, move_back, prepare, rollback, run_steps, target,
-    util, Journal, SourceLock,
+    app_key, busy, copy, execute, guard, journal, known, move_back, prepare, rollback, run_steps,
+    target, util, Journal, SourceLock,
 };
 
 /// 事务列表的一行。
@@ -426,11 +426,30 @@ pub fn check(source: &str, root: &str) -> Check {
             if hint.is_empty() {
                 hint = format!("可以搬：{} → {}", plain(&plan.source), plain(&plan.dest));
             }
+            // 分级只看路径与扩展名，零成本。install 档要逐文件复制 ACL 与数据流，
+            // 单个文件的成本是 data 档的几十倍——实测 2 GB 那一档跑不完。
+            // 界面上必须写出来，否则用户会以为程序卡死。
+            let install = matches!(
+                copy::profile_for(&path),
+                copy::Profile::Install
+            );
+            let tier = if install {
+                if plan.files >= 2000 {
+                    format!(
+                        " · install 档（{} 个文件要逐个复制 ACL 与数据流，会明显慢）",
+                        plan.files
+                    )
+                } else {
+                    " · install 档（复制 ACL 与数据流）".to_string()
+                }
+            } else {
+                String::new()
+            };
             Check {
                 ok: true,
                 name,
                 path: source.to_string(),
-                size: format!("{} / {} 个文件", util::human(plan.bytes), plan.files),
+                size: format!("{} / {} 个文件{}", util::human(plan.bytes), plan.files, tier),
                 busy: busy_names,
                 hint,
             }

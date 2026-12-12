@@ -50,13 +50,17 @@ impl Progress {
         }
     }
 
-    /// 删掉一件：热路径，只做两次原子加和一次字符串写。
+    /// 删掉一件：热路径，只做两次原子加，名字每 64 件写一次。
+    /// 名字对界面没有精度价值（每 300ms 才读一次），但每件都拼一次字符串、
+    /// 抢一次 Mutex，在两万个小文件上就是两万次分配——比删除本身还贵。
     pub fn tick(&self, path: &Path, bytes: u64) {
         self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
-        self.done_items.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut guard) = self.current.lock() {
-            guard.clear();
-            guard.push_str(&short_name(path));
+        let done = self.done_items.fetch_add(1, Ordering::Relaxed);
+        if done % 64 == 0 {
+            if let Ok(mut guard) = self.current.lock() {
+                guard.clear();
+                guard.push_str(&short_name(path));
+            }
         }
     }
 

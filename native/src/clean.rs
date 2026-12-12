@@ -385,8 +385,9 @@ pub(crate) fn run_clean_options_with(
     result.merge(match &progress {
         Some(p) => {
             let p = p.clone();
-            plan.run_observed(&|_| {}, &move |path| {
-                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            // 大小由删除队列直接带过来（枚举时就已知），不再对每个文件 stat 一次。
+            // 两万个小文件上这一步能省掉两万次系统调用。
+            plan.run_observed(&|_| {}, &move |path, size| {
                 p.tick(path, size);
             })
         }

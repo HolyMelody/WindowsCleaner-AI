@@ -266,7 +266,7 @@ impl CleanupPlan {
     }
 
     pub(crate) fn run(&self) -> CleanResult {
-        self.run_observed(&|_| {}, &|_| {})
+        self.run_observed(&|_| {}, &|_, _| {})
     }
 
     /// 只统计不删除，供"导出诊断包"给出每一项能清多少。
@@ -325,7 +325,7 @@ impl CleanupPlan {
     pub(crate) fn run_observed(
         &self,
         visit: &(impl Fn(&Path) + Sync),
-        deleting: &(impl Fn(&Path) + Sync),
+        deleting: &(impl Fn(&Path, u64) + Sync),
     ) -> CleanResult {
         let roots = self.roots();
         if roots.is_empty() {
@@ -367,8 +367,8 @@ impl CleanupPlan {
                                     eprintln!("[delete] n={}", list.len());
                                 }
                                 if !self.cancelled() {
-                                    for (path, _) in &list {
-                                        deleting(path);
+                                    for (path, size) in &list {
+                                        deleting(path, *size);
                                     }
                                     delete_batch(&list, &mut partial, self.direct);
                                 }
@@ -749,7 +749,7 @@ mod tests {
             &|path| {
                 *visits.lock().unwrap().entry(path_key(path)).or_default() += 1;
             },
-            &|_| {},
+            &|_, _| {},
         );
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.bytes_freed, 12);
@@ -852,7 +852,7 @@ mod tests {
         let deleting = Mutex::new(std::collections::HashSet::new());
         let first_jobs = std::sync::atomic::AtomicUsize::new(0);
         let rendezvous = std::sync::Barrier::new(2);
-        let result = plan.run_observed(&|_| {}, &|_| {
+        let result = plan.run_observed(&|_| {}, &|_, _| {
             deleting.lock().unwrap().insert(std::thread::current().id());
             if first_jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
                 rendezvous.wait();
@@ -898,7 +898,7 @@ mod tests {
         let visits = Mutex::new(Vec::new());
         let result = plan.run_observed(
             &|path| visits.lock().unwrap().push(path.to_path_buf()),
-            &|_| {},
+            &|_, _| {},
         );
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.bytes_freed, 4);

@@ -434,6 +434,13 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     let dest_staging = PathBuf::from(&snap.dest_staging);
     trace("enter", &source, &staged, &dest);
 
+    // 准备阶段（扫体积、校验空间）按下的取消也要算数：位在入口处已经清过一次，
+    // 走到这里还是 true，说明是这一单开始之后按的。
+    // 引擎入口不再清位——清了会把这次取消吃掉，界面表现为「点了没反应」。
+    if cancel_flag().load(AtOrd::Relaxed) {
+        return Err(cancel_cleanup(journal, snap, "prepare", "复制还没开始".into()));
+    }
+
     // 1. 源 → 暂存名（同卷 rename，O(1)）
     if after_stage == "reserved" || after_stage == "plan" {
         if util::exists(&staged) {
@@ -458,7 +465,6 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         journal.append("copy_start", serde_json::json!({"dest": snap.dest_staging, "files": snap.files, "bytes": snap.bytes}))?;
         let mut stats = copy::CopyStats::default();
         let started = std::time::Instant::now();
-        clear_cancel();
         let opts = copy_options(profile);
         p_begin(snap.bytes);
         match copy::copy_tree_opts(&staged, &dest_staging, &mut stats, &opts) {
@@ -1316,4 +1322,64 @@ pub fn move2_cli(args: &[String]) -> bool {
         None => println!("用法：--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|known-back|browser-cache>"),
     }
     true
+}
+
+// ── 回归测试：搬完之后 rollback 必须真的把数据搬回来 ──────────────────────
+// 旧实现的 bug：rollback 只看暂存目录在不在。整单搬完之后暂存早被删掉，
+// 于是它报「已复原」，实际什么都没动——目标那一份成了唯一数据。
+// 这条测试就是钉住这个行为：搬完 → 回滚 → 源必须回来、目标副本必须清掉。
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("dustless-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("建临时目录");
+        p
+    }
+
+    #[test]
+    fn rollback_after_done_moves_data_back_from_dest() {
+        let base = tmp("rb-done");
+        let root = base.join("tgt");
+        std::fs::create_dir_all(&root).expect("建目标根");
+        let src = base.join("payload");
+        std::fs::create_dir_all(src.join("sub")).expect("建源子目录");
+        std::fs::write(src.join("a.txt"), b"hello").expect("写文件");
+        std::fs::write(src.join("sub").join("b.bin"), vec![7u8; 4096]).expect("写大文件");
+
+        let plan = prepare(&src, Some(&root)).expect("prepare");
+        execute(&plan).expect("整单搬完");
+
+        // 搬完之后：源位置是指针、目标在、暂存不在了。
+        assert!(util::exists(&PathBuf::from(&plan.dest)), "目标副本应在");
+        assert!(
+            !util::exists(&PathBuf::from(&plan.staged)),
+            "整单搬完后暂存应已删掉（这正是旧实现误判的前提）"
+        );
+
+        let snap = snapshot_of(&plan, "app");
+        let journal = Journal::for_id(&plan.id);
+        rollback(&journal, &snap).expect("rollback 不该报错");
+
+        assert!(util::exists(&src), "回滚后源目录必须真的回来");
+        assert!(
+            !util::is_reparse(&src),
+            "回滚后源必须是真目录，不能还是指向目标的指针"
+        );
+        assert_eq!(std::fs::read(src.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::metadata(src.join("sub").join("b.bin")).unwrap().len(),
+            4096
+        );
+        assert!(
+            !util::exists(&PathBuf::from(&plan.dest)),
+            "校验通过之后目标副本应删掉"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_file(journal::journal_dir().join(format!("{}.jsonl", plan.id)));
+        let _ = std::fs::remove_file(journal.snapshot_path());
+    }
 }
