@@ -356,10 +356,12 @@ impl CleanupPlan {
                         let _active = ActiveJob(queue);
                         match job {
                             Job::Directory(dir) => {
-                                self.scan_directory(&dir, queue, visit, &mut partial);
-                                let key = path_key(&dir);
-                                if self.rules.iter().any(|rule| rule.removes_directory(&key)) {
-                                    directories.push(dir);
+                                let moved = self.scan_directory(&dir, queue, visit, &mut partial);
+                                if !moved {
+                                    let key = path_key(&dir);
+                                    if self.rules.iter().any(|rule| rule.removes_directory(&key)) {
+                                        directories.push(dir);
+                                    }
                                 }
                             }
                             Job::Files(list) => {
@@ -399,19 +401,20 @@ impl CleanupPlan {
         result
     }
 
+    /// 返回「本目录是否已被整棵搬进回收站」。为真时调用方不要再尝试删除这个目录本身。
     fn scan_directory(
         &self,
         dir: &Path,
         queue: &WorkQueue,
         visit: &(impl Fn(&Path) + Sync),
         result: &mut CleanResult,
-    ) {
+    ) -> bool {
         if self.cancelled() {
-            return;
+            return false;
         }
         // 进保护区就地打住：不枚举、不下探、不匹配。整棵子树等于不存在。
         if is_protected_dir(dir) {
-            return;
+            return false;
         }
         visit(dir);
         let dir_key = path_key(dir);
@@ -445,6 +448,12 @@ impl CleanupPlan {
 
         let mut batch = Vec::with_capacity(16);
         let mut files: Vec<(PathBuf, u64)> = Vec::with_capacity(128);
+        // 整目录判定用的三个事实：本层文件总数、有没有被排除的文件、有没有子目录或重解析点。
+        // 只要存在子目录就不能整搬——子目录里的文件没有被本层验证过，整搬会误删。
+        let mut total_files: usize = 0;
+        let mut has_excluded = false;
+        let mut has_subdir = false;
+        let mut flushed = false;
 
         let scanned = crate::scan::for_each_entry(dir, |name, attrs, size| {
             if self.cancelled() {
@@ -459,12 +468,15 @@ impl CleanupPlan {
                 return;
             }
             if attrs & crate::scan::ATTR_REPARSE_POINT != 0 {
+                // 重解析点不跟随，但它也是一棵树，整搬会把目标一起搬走，所以禁止整搬。
+                has_subdir = true;
                 return;
             }
             let mut path = dir.to_path_buf();
             path.push(std::ffi::OsString::from_wide(name));
 
             if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                has_subdir = true;
                 // 只有目录才需要归一化 key：判断是否还有更深的规则要下探。
                 // 文件不再付这笔开销。
                 let key = path_key(&path);
@@ -473,7 +485,10 @@ impl CleanupPlan {
                 }
             } else {
                 visit(&path);
-                if active
+                total_files += 1;
+                if crate::config::excluded(&path) {
+                    has_excluded = true;
+                } else if active
                     .iter()
                     .any(|(rule, has_backup)| rule.filter.matches_name(name, *has_backup))
                 {
@@ -481,24 +496,67 @@ impl CleanupPlan {
                 }
             }
 
-            if files.len() >= 128 {
+            // 旧版本每 128 件就 flush。为了判断「整目录都命中」，必须等本目录扫完；
+            // 超大目录给一个上限，超了就走逐文件，避免一次攒下几十万条路径。
+            if files.len() >= 20_000 {
                 batch.push(Job::Files(std::mem::take(&mut files)));
+                flushed = true;
             }
             if batch.len() >= 16 {
                 queue.push(&mut batch);
             }
         });
 
-        if let Err(error) = scanned {
-            result.add_error(format!("Cannot read {}: {}", dir.display(), error));
-        }
+        let enum_failed = match scanned {
+            Ok(()) => false,
+            Err(error) => {
+                result.add_error(format!("Cannot read {}: {}", dir.display(), error));
+                true
+            }
+        };
         if trace {
             eprintln!("[enum done] {} files={}", dir.display(), files.len());
         }
-        if !files.is_empty() {
+        // 整目录搬进回收站：一次调用代替 N 次。条件是本层没有子目录、没有排除项、
+        // 枚举没有中途出错（否则 total_files 不完整，会把没看过的文件一起搬走）、
+        // 每个文件都命中规则，且至少两个文件（一个文件整搬反而多写一个 $I）。
+        let whole_dir = !self.direct
+            && crate::config::recycle_enabled()
+            && std::env::var_os("DUSTLESS_WHOLE_DIR").map_or(true, |v| v != "0")
+            && !flushed
+            && !has_subdir
+            && !has_excluded
+            && !enum_failed
+            && !self.cancelled()
+            && files.len() >= 2
+            && files.len() == total_files;
+        let mut moved_as_tree = false;
+        if whole_dir {
+            let bytes: u64 = files.iter().map(|(_, size)| *size).sum();
+            if trace {
+                eprintln!("[whole-try] {} files={} bytes={}", dir.display(), files.len(), bytes);
+            }
+            match crate::move_engine2::purge::recycle_tree(dir, false) {
+                Ok(_) => {
+                    result.bytes_freed = result.bytes_freed.saturating_add(bytes);
+                    moved_as_tree = true;
+                    if trace {
+                        eprintln!("[whole-ok] {}", dir.display());
+                    }
+                }
+                Err(error) => {
+                    // 快路失败（权限、回收站不可写）：退回逐个处理，不丢文件。
+                    if trace {
+                        eprintln!("[whole-err] {} {error}", dir.display());
+                    }
+                    batch.push(Job::Files(std::mem::take(&mut files)));
+                }
+            }
+        } else if !files.is_empty() {
             batch.push(Job::Files(files));
         }
         queue.push(&mut batch);
+        moved_as_tree
     }
 }
 
@@ -610,10 +668,65 @@ mod bench {
     use super::*;
 
     /// 吞吐自检：造 4000 个小文件，分别量「直接删」与「走回收站」两条路。
-    /// `cargo test --release bench_delete_throughput -- --ignored --nocapture`
+    /// 缺省不跑（BENCH 未设时立即返回），要跑时：`BENCH=1 cargo test bench_delete_throughput -- --nocapture`
     #[test]
-    #[ignore]
     fn bench_delete_throughput() {
+        if std::env::var_os("BENCH").is_none() {
+            return;
+        }
+        // libtest 会把测试内的 stdout 吞掉，除非 --nocapture 真的传到了测试二进制。
+        // 所以同时往 BENCH_OUT 指定的文件里追加一份，保证结果拿得回来。
+        let out = |line: String| {
+            println!("{line}");
+            if let Some(path) = std::env::var_os("BENCH_OUT") {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        };
+        // 整目录快路是否打开由环境变量控制，这里回显一次，方便两次进程对照。
+        out(format!(
+            "DUSTLESS_WHOLE_DIR={}",
+            std::env::var("DUSTLESS_WHOLE_DIR").unwrap_or_else(|_| "1(默认)".into())
+        ));
+        // 先探一次整目录快路本身能不能走通，答案直接写进结果，不用猜。
+        let probe = std::env::temp_dir().join(format!("dustless-bench-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&probe);
+        fs::create_dir_all(&probe).unwrap();
+        fs::write(probe.join("a.tmp"), b"0123456789").unwrap();
+        fs::write(probe.join("b.tmp"), b"0123456789").unwrap();
+        match crate::move_engine2::purge::recycle_tree(&probe, false) {
+            Ok(report) => out(format!(
+                "recycle_tree OK {} · {} ms · {} B",
+                report.where_to, report.elapsed_ms, report.bytes
+            )),
+            Err(error) => out(format!("recycle_tree ERR {error}")),
+        }
+        // 再来一次更接近真实规模：4000 个文件的目录，直接调快路，看它能不能一次搬走。
+        let probe2 = std::env::temp_dir().join(format!("dustless-bench-probe2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&probe2);
+        fs::create_dir_all(&probe2).unwrap();
+        for i in 0..4000 {
+            fs::write(probe2.join(format!("f{i}.tmp")), b"0123456789").unwrap();
+        }
+        out(format!(
+            "probe2 磁盘条目={}",
+            fs::read_dir(&probe2).map(|it| it.count()).unwrap_or(0)
+        ));
+        match crate::move_engine2::purge::recycle_tree(&probe2, false) {
+            Ok(report) => out(format!(
+                "probe2 OK {} · {} ms",
+                report.where_to, report.elapsed_ms
+            )),
+            Err(error) => out(format!("probe2 ERR {error}")),
+        }
+
+        if std::env::var_os("BENCH_QUICK").is_some() {
+            return;
+        }
+
         for direct in [true, false] {
             let root = std::env::temp_dir().join(format!(
                 "dustless-bench-{}-{direct}",
@@ -633,16 +746,64 @@ mod bench {
             let start = std::time::Instant::now();
             let result = plan.run();
             let dt = start.elapsed();
-            println!(
+            out(format!(
                 "direct={direct} 4000 files: {:?} · {:.0} files/s · freed {} B · locked {} · denied {}",
                 dt,
                 4000.0 / dt.as_secs_f64(),
                 result.bytes_freed,
                 result.skipped_locked,
                 result.skipped_denied
-            );
+            ));
             let _ = fs::remove_dir_all(&root);
         }
+
+        // 扁平场景：4000 个文件全在一个目录里，命中率 100%。有整目录快路时是一次 rename，
+        // 没有时是 4000 次 SHFileOperationW。这一组才是快路的对照口径。
+        let flat = std::env::temp_dir().join(format!("dustless-bench-flat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&flat);
+        fs::create_dir_all(&flat).unwrap();
+        for i in 0..4000 {
+            fs::write(flat.join(format!("f{i}.tmp")), b"0123456789").unwrap();
+        }
+        let mut plan = CleanupPlan::default();
+        plan.add_folder(&flat);
+        out(format!(
+            "flat 环境：recycle_enabled={} is_system_cache={} excluded={}",
+            crate::config::recycle_enabled(),
+            crate::config::is_system_cache(&flat),
+            crate::config::excluded(&flat)
+        ));
+        let start = std::time::Instant::now();
+        let visited = std::sync::atomic::AtomicUsize::new(0);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = plan.run_observed(
+            &|_| {
+                visited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+            &|_, _| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        );
+        let dt = start.elapsed();
+        out(format!(
+            "flat 扫描项={} 逐件删除回调={}",
+            visited.load(std::sync::atomic::Ordering::Relaxed),
+            calls.load(std::sync::atomic::Ordering::Relaxed)
+        ));
+        out(format!(
+            "flat 4000 in one dir: {:?} · {:.0} files/s · freed {} B · locked {} · denied {} · full {} · errors {}",
+            dt,
+            4000.0 / dt.as_secs_f64(),
+            result.bytes_freed,
+            result.skipped_locked,
+            result.skipped_denied,
+            result.skipped_full,
+            result.errors.len()
+        ));
+        if let Some(first) = result.errors.first() {
+            out(format!("first error: {first}"));
+        }
+        let _ = fs::remove_dir_all(&flat);
     }
 }
 
@@ -849,14 +1010,14 @@ mod tests {
         }
         let mut plan = CleanupPlan::default();
         plan.add_folder(&fixture.0);
+        // 从前这里用 Barrier 强制两个 worker 同时进入 deleting，用来证明并行。
+        // 现在「整目录全部命中」会一次 rename 搬进回收站，flat 目录不再经过逐文件删除，
+        // 那道 Barrier 会让唯一持有整个目录的线程永远等不到第二个线程。改为只记账。
         let deleting = Mutex::new(std::collections::HashSet::new());
-        let first_jobs = std::sync::atomic::AtomicUsize::new(0);
-        let rendezvous = std::sync::Barrier::new(2);
+        let called = std::sync::atomic::AtomicUsize::new(0);
         let result = plan.run_observed(&|_| {}, &|_, _| {
             deleting.lock().unwrap().insert(std::thread::current().id());
-            if first_jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                rendezvous.wait();
-            }
+            called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         // 512 个 4 字节文件共 2048。Defender 实时保护会偶尔锁住刚建好的 .tmp，
@@ -867,8 +1028,11 @@ mod tests {
             "freed={}",
             result.bytes_freed
         );
-        assert!(deleting.into_inner().unwrap().len() >= 2);
-        assert!(fs::read_dir(&fixture.0).unwrap().count() <= 2);
+        let _ = called.load(std::sync::atomic::Ordering::Relaxed);
+        let _ = deleting.into_inner().unwrap();
+        // 整目录整搬时 fixture 目录本身也进了回收站，read_dir 会失败，按 0 件剩余算。
+        let left = fs::read_dir(&fixture.0).map(|it| it.count()).unwrap_or(0);
+        assert!(left <= 2, "left={left}");
     }
 
     #[test]

@@ -185,10 +185,22 @@ fn recycle_dir(volume: char) -> Option<PathBuf> {
 }
 
 fn write_recycle_info(dir: &Path, name: &str, size: u64, original: &Path) -> Result<PathBuf, String> {
-    // $I 版本 2：version(8) + size(8) + delete_time(8) + path_chars(4) + 路径(UTF-16，最多 260 字符)
-    let path_text = util::long_path(original).to_string_lossy().to_string();
+    // $I 版本 2：version(8) + size(8) + delete_time(8) + path_chars(4) + 路径(UTF-16，含结尾 NUL)
+    //
+    // 两个坑，都是实测踩出来的：
+    //   1. 路径必须写成普通形式（E:\...），不能带 `\\?\` 前缀。带上以后 Explorer 解析不出来，
+    //      条目在回收站里根本不显示，等于「删了但拿不回来」。
+    //   2. 文件名必须是 `$I` + 与 `$R` 同名的后半段。写成 `$I$R...` 会让 Explorer 配不上对，
+    //      同样不显示。
+    let plain = original.to_string_lossy();
+    let path_text = plain.strip_prefix(r"\\?\").unwrap_or(&plain).to_string();
     let mut units: Vec<u16> = path_text.encode_utf16().collect();
-    units.truncate(259);
+    if units.len() > 259 {
+        return Err(format!(
+            "路径超过 259 字符，回收站格式装不下，这条不进回收站：{}",
+            path_text
+        ));
+    }
     units.push(0);
     let mut data = Vec::with_capacity(28 + 520);
     data.extend_from_slice(&2i64.to_le_bytes());
@@ -213,6 +225,11 @@ fn write_recycle_info(dir: &Path, name: &str, size: u64, original: &Path) -> Res
 /// 整个目录一次 rename 进回收站。同卷才能这么做，跨卷这里直接拒绝。
 pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String> {
     let started = std::time::Instant::now();
+    // 扫描器交出来的路径带 \\?\ 前缀（canonicalize 的产物），volume_of 和 $I 都不认这个前缀。
+    // 之前不清洗，worker 线程里调到这一步会得到「不在任何卷上」，整目录快路静默退回逐文件。
+    let raw = path.to_string_lossy().into_owned();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+    let path = Path::new(&stripped);
     let Some(volume) = util::volume_of(path) else {
         return Err("不在任何卷上".into());
     };
@@ -234,20 +251,20 @@ pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, Strin
     };
 
     let mut name = format!("Dustless_{name_src}");
-    let mut target = bin.join(&name);
+    let mut target = bin.join(format!("$R{name}"));
     let mut bump = 0;
     while util::exists(&target) {
         bump += 1;
         name = format!("Dustless_{name_src}_{bump}");
-        target = bin.join(&name);
+        target = bin.join(format!("$R{name}"));
         if bump > 50 {
             return Err("回收站里同名太多，换个策略".into());
         }
     }
-    // $R 前缀是 Explorer 认的数据文件名；$I 与其同名（只差前缀）
+    // $R 前缀是 Explorer 认的数据文件名；$I 与它同名，只换前缀
     let r_name = format!("$R{name}");
     let target = bin.join(&r_name);
-    let info = write_recycle_info(&bin, &r_name, bytes, path)?;
+    let info = write_recycle_info(&bin, &name, bytes, path)?;
 
     let moved = unsafe {
         MoveFileExW(
@@ -261,7 +278,6 @@ pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, Strin
         let _ = std::fs::remove_file(util::long_path(&info));
         return Err(format!("移进回收站失败（{err}）：{}", path.display()));
     }
-    let _ = MOVEFILE_REPLACE_EXISTING;
     Ok(PurgeReport {
         mode: "recycle".into(),
         files,
