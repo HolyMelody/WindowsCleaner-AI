@@ -1069,3 +1069,60 @@ CLI 那套是 `println!` 打完就 `return`，界面要的是「返回一句话�
 - 快速档只复用整轮结果，没有按模块增量（磁盘/浏览器这类便宜块其实可以单独刷新）。
 - 批量修复没有二次确认弹窗：黄档（需确认）目前仍是「点一下就走」。
 - 单文件内部复制进度没接 `CopyFileExW` 回调。
+## 三十二、v0.24.0：引擎层（索引 / 复制 / 删除 / 事务账 / 自检口子）
+
+这一轮只动 `native/src/move_engine2/**`，新增 `native/src/index/**`，`move_engine.rs` 只做兼容性修补：不动 `native/ui/**`，不动 `main.rs`，不加第三方 crate。
+
+### 1. 索引：先读 MFT，读不到就并行遍历
+
+- `native/src/index/mft.rs` 直接读 `$MFT`：`FSCTL_GET_NTFS_VOLUME_DATA` 拿簇与记录大小，8 MB 分块读，按 USA fixup 还原 FILE 记录，取 `$FILE_NAME(0x30)` 的父记录号与名字、`$DATA(0x80)` 的父记录号与大小，DFS 出路径，按深度倒序把子树和累到父目录。覆盖不到 30% 判不连续，退回遍历。
+- `walk.rs` 是退路：目录队列 + 8 worker（`min(8, 逻辑核)`），每目录一次 `FindFirstFileExW`，带 `FindExInfoBasic` 与 `FIND_FIRST_EX_LARGE_FETCH`，重解析点跳过并计数。
+- 一个坑写进代码注释：`FIND_FIRST_EX_LARGE_FETCH` 在部分卷上直接返回 `ERROR_NOT_SUPPORTED(50)`，遇到 50/87 去掉标志重开一次。第一版没做这个，E: 只数到 1 个目录，全卷 0 文件 0 字节——数字是假的但看起来像真跑完了。
+- `usn.rs`：快照存 `journalId` 与 `next_usn`，`FSCTL_READ_USN_JOURNAL` 只回放快照之后的记录；起点被回绕覆盖或改名记录过多判 `need_full`，回整卷重扫，不静默丢数据。不自建 WAL。
+
+### 2. 复制：并行、分级、三档校验、可取消
+
+- 双队列：普通 worker `workers-1` 个，>256 MB 走单独的 4 MB 分块通道；生产者单线程递归建目录、边建边派任务。
+- 分级只看路径与扩展名，整棵树复制前定一次，校验沿用同一口径。
+- 校验三档：size 比元数据、sample 比首尾 4 KB 的 FNV-1a、full 全文件 1 MB 缓冲并行算。install 档才比 ADS 流列表。
+- 取消：一个全局标志，复制/校验/删旧副本每步都查；取消记 `cancelled`、删半截暂存、改名复原，不算失败。
+- 取消这条路有过一次崩溃：进度回调交给 `CopyFileExW` 去调，回调签名写错了（真实是 8 个参数，第三参是 `StreamSize` 不是 `lpData`），一按停就 0xC0000005。现在只要带取消位就一律走自写分块，不再把帧交给系统调。
+- legacy 通道留着（`DUSTLESS_COPY=legacy`），同一份二进制里做改前改后对照。
+
+### 3. 删除：进回收站、POSIX 真删、并行兜底
+
+- recycle 整目录一次 `MoveFileExW` 搬进 `$Recycle.Bin\<SID>\$R…`，同时补一个 548 字节的 `$I`（版本 2），SID 从进程令牌取。
+- posix 深度倒序逐条 `FileDispositionInfoEx`（DELETE | POSIX_SEMANTICS | IGNORE_READONLY）。第一版想一次摘掉整棵非空目录，NTFS 直接 145 拒绝，然后悄悄退到并行删——「POSIX 删除」四个字没被真正走过。改成先清子项再摘目录之后，才是真删。
+- 兜底 `parallel_delete`（8 worker，深到浅）只在快路失败时用，降级原因写进备注。
+
+### 4. 事务账并成一张
+
+`txn_all()` 把 move2 journal 与老引擎 `list_move_records()` 合成一张账，老记录前缀 `legacy:`，按 id 倒序截 60 条；`scan_software()` 末尾用 `ledger_app_state(source)` 覆盖 `is_moved / moved_to / recovery_state`，同一应用不会一边说已搬、一边查不到。
+
+### 5. 崩溃之后能续、能退
+
+- 复制中杀进程：`resume` 从 `copy_start` 续跑，目标补齐，源位置变 junction。
+- 搬完之后 `rollback`：旧逻辑只看暂存目录，搬完暂存早没了，于是「报成功、实际没搬回来」。补了第四条分支——暂存不存在而目标在、源没了时，从目标整棵复制回源、size 校验通过再删目标。
+
+### 6. 实测（本机 release，普通账户）
+
+| 项 | 结果 |
+| --- | --- |
+| 索引 E:（遍历退路，三次） | 920k–961k 条 / 151–153 GB，13,363 / 12,090 / 19,033 ms，中位 13.4 秒；峰值工作集 66–73 MB |
+| 索引 MFT / USN | NOT RUN：读 `\\.\E:` 要管理员，普通账户 `os error 5` |
+| 复制 586 文件 / 72.9 MB | 引擎中位 4.69 秒（3.90–7.06）对 legacy 19.0 秒（18.4–19.9），约 4 倍；16.3 MB/s 对 4.2 MB/s |
+| 校验三档 | size 0.23 秒 / sample 0.92 秒 / full 0.93 秒 |
+| install 档 | 76 文件 / 42.7 MB：3.39 与 7.20 秒；2 GB 量级 10 分钟没跑完，未完成 |
+| 取消 | 400 MB 源 1.0 秒按停：账记 cancelled、暂存清、源复原、目标暂存清，1.1 秒返回 |
+| 删除 250 文件 | 回收站 10 ms；POSIX 1.59 秒；legacy 1.51 秒 |
+| 单元测试 | 52 passed / 0 failed / 2 ignored |
+
+明细与原始 CSV 在 `native/testlogs/engine-v24-report.md`、`testlogs/bench-*.csv`。
+
+### 7. 仍然没有的
+
+- MFT 直读与 USN 回放只写了代码、没跑过真数据：没有管理员权限，两条路都停在「编译通过」。
+- install 档按文件复制 ACL 与 ADS，单文件几十毫秒，比 legacy 慢；2 GB 的 Qt 目录跑不完。要么批量提权要么只对 exe/dll 做，这一轮没做。
+- 大文件通道没测过：测试集里没有 >256 MB 的单文件。
+- 回收站只写了 `$I`、只验了去向，没点「还原」验证原路径能回去。
+- 索引内存只有估算（21.7 MB）和整进程峰值（70 MB），没有分配器级统计。
