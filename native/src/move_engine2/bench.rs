@@ -1,0 +1,315 @@
+// 复制 / 删除基准的 CLI。只负责「跑一次、如实报数」，多次对照由外面的脚本拼。
+//
+//   --bench-copy <src> <dst> [--profile data|install] [--verify size|sample|full]
+//                            [--legacy] [--workers N] [--cancel-after N]
+//   --bench-delete <dir> --mode recycle|posix|legacy|parallel
+//
+// --legacy 走改动前那条单线程路（同一份二进制、同一份数据，用来做「改动前后」对比）。
+// --cancel-after N：N 秒后按停，走的是真事务（prepare + execute），不是复制函数裸跑，
+// 这样才能验证「半截暂存被清、源目录复原、journal 记 cancelled」三件事同时成立。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use super::{copy, purge};
+use crate::health::util;
+
+fn value_of(args: &[String], flag: &str) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a.eq_ignore_ascii_case(flag) {
+            return it.next().cloned();
+        }
+    }
+    None
+}
+
+fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a.eq_ignore_ascii_case(flag))
+}
+
+fn positional_after(args: &[String], flag: &str, take: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut started = false;
+    for a in args {
+        if !started {
+            if a.eq_ignore_ascii_case(flag) {
+                started = true;
+            }
+            continue;
+        }
+        if a.starts_with("--") {
+            break;
+        }
+        if out.len() < take {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+fn csv_append(path: &Path, header: &str, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let needs_header = !path.exists() || std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true);
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            if needs_header {
+                f.write_all(header.as_bytes())?;
+            }
+            f.write_all(line.as_bytes())
+        });
+}
+
+fn now_text() -> String {
+    util::format_epoch(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
+}
+
+pub fn copy_cli(args: &[String]) {
+    let pos = positional_after(args, "--bench-copy", 2);
+    let (Some(src), Some(dst)) = (pos.first(), pos.get(1)) else {
+        println!("用法：--bench-copy <源目录> <目标目录> [--profile data|install] [--verify size|sample|full] [--legacy] [--workers N] [--cancel-after N]");
+        return;
+    };
+    let src_path = PathBuf::from(src);
+    let dst_root = PathBuf::from(dst);
+    if !src_path.is_dir() {
+        println!("源不是目录：{src}");
+        return;
+    }
+
+    // 取消语义：走真事务，2 秒后按停，然后检查三件事
+    if let Some(secs) = value_of(args, "--cancel-after").and_then(|v| v.parse::<f64>().ok()) {
+        cancel_case(&src_path, &dst_root, secs);
+        return;
+    }
+
+    let legacy = has(args, "--legacy");
+    let mut opts = copy::CopyOptions::from_env();
+    opts.legacy = legacy;
+    opts.cancel = None;
+    if let Some(p) = value_of(args, "--profile").and_then(|v| copy::Profile::parse(&v)) {
+        opts.profile = p;
+    } else if !legacy {
+        opts.profile = copy::tree_profile(&src_path);
+    }
+    if let Some(v) = value_of(args, "--verify").and_then(|v| copy::Verify::parse(&v)) {
+        opts.verify = v;
+    }
+    if let Some(n) = value_of(args, "--workers").and_then(|v| v.parse::<usize>().ok()) {
+        opts.workers = n.clamp(1, 32);
+    }
+
+    let tag = format!(
+        "{}-{}-{}-{}",
+        if legacy { "legacy" } else { "engine" },
+        opts.profile.text(),
+        opts.verify.text(),
+        if legacy { 1 } else { opts.workers }
+    );
+    let dest = dst_root.join(format!("bench-{tag}"));
+    let _ = std::fs::remove_dir_all(util::long_path(&dest));
+
+    println!(
+        "bench-copy 源={} 目标={} 档={} 校验={} 线程={} 路={}",
+        src,
+        dest.display(),
+        opts.profile.text(),
+        opts.verify.text(),
+        if legacy { 1 } else { opts.workers },
+        if legacy { "legacy" } else { "engine" }
+    );
+
+    let mut stats = copy::CopyStats::default();
+    let t0 = Instant::now();
+    let copy_res = copy::copy_tree_opts(&src_path, &dest, &mut stats, &opts);
+    let copy_ms = t0.elapsed().as_millis() as u64;
+    if let Err(e) = &copy_res {
+        println!("  复制失败：{e}");
+        return;
+    }
+    let vopts = copy::CopyOptions { legacy: false, ..opts.clone() };
+    let t1 = Instant::now();
+    let verify_res = copy::verify_tree_opts(&src_path, &dest, &vopts);
+    let verify_ms = t1.elapsed().as_millis() as u64;
+    let total_ms = copy_ms + verify_ms;
+
+    let files = stats.files.max(1);
+    let bytes = stats.bytes;
+    let fps = files as f64 / (copy_ms.max(1) as f64 / 1000.0);
+    let mbps = bytes as f64 / 1e6 / (copy_ms.max(1) as f64 / 1000.0);
+    println!(
+        "  复制 {} 文件 / {}，{} ms，{:.0} 文件/秒，{:.1} MB/秒（线程 {}，大文件通道 {}）",
+        stats.files,
+        util::human(bytes),
+        copy_ms,
+        fps,
+        mbps,
+        stats.workers,
+        stats.big_files
+    );
+    match verify_res {
+        Ok(r) => println!(
+            "  校验 {} 文件 / {}，{} ms，{}（读回 {}，档 {}）",
+            r.files_src,
+            util::human(r.bytes_src),
+            verify_ms,
+            if verify_ms > 0 { util::human(r.bytes_src / (verify_ms as u64).max(1) * 1000) } else { "—".into() },
+            util::human(r.checked_bytes),
+            r.mode
+        ),
+        Err(e) => println!("  校验失败：{e}"),
+    }
+    println!("  合计 {} ms", total_ms);
+
+    let line = format!(
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{:.1}\n",
+        now_text(),
+        src,
+        dest.display(),
+        if legacy { "legacy" } else { "engine" },
+        opts.profile.text(),
+        opts.verify.text(),
+        if legacy { 1 } else { opts.workers },
+        stats.files,
+        bytes,
+        stats.dirs,
+        stats.streams,
+        copy_ms,
+        verify_ms,
+        total_ms,
+        fps,
+        mbps
+    );
+    csv_append(
+        Path::new("testlogs/bench-copy.csv"),
+        "ts,src,dst,engine,profile,verify,workers,files,bytes,dirs,streams,copy_ms,verify_ms,total_ms,fps,mbps\n",
+        &line,
+    );
+
+    let _ = std::fs::remove_dir_all(util::long_path(&dest));
+}
+
+/// 取消：用真事务（prepare + execute），N 秒后按停。
+fn cancel_case(src: &Path, dst_root: &Path, secs: f64) {
+    super::clear_cancel();
+    let plan = match super::prepare(src, Some(dst_root)) {
+        Ok(p) => p,
+        Err(e) => {
+            println!("取消用例：prepare 被拒：{e}");
+            return;
+        }
+    };
+    println!("取消用例：{} → {}，{:.1} 秒后按停", plan.source, plan.dest, secs);
+    let flag = super::cancel_flag();
+    flag.store(false, Ordering::Relaxed);
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let res = super::execute(&plan);
+    let _ = t.join();
+    let ms = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(()) => println!("  取消用例失败：{ms} ms 就搬完了，取消没赶上（换更大的源或更短的 --cancel-after）"),
+        Err(e) => {
+            println!("  execute 返回：{e}（{ms} ms）");
+            let journal = super::Journal::for_id(&plan.id);
+            let stage = journal.last_stage().unwrap_or_default();
+            let has_cancel = journal.records().iter().any(|r| r.stage == "cancelled");
+            let staged_gone = !util::exists(Path::new(&plan.staged));
+            let source_back = util::exists(Path::new(&plan.source));
+            let staging_gone = !util::exists(Path::new(&plan.dest_staging));
+            let src_size = util::size_of(Path::new(&plan.source), 60_000);
+            println!(
+                "  账：最后阶段={stage} cancelled 记录={} 暂存已清={} 源已复原={}（{} 文件 / {}） 目标暂存已清={}",
+                has_cancel,
+                staged_gone,
+                source_back,
+                src_size.files,
+                util::human(src_size.bytes),
+                staging_gone
+            );
+            let ok = has_cancel && staged_gone && source_back && staging_gone;
+            println!("  结论：{}", if ok { "取消语义成立" } else { "取消语义不成立，见上" });
+        }
+    }
+    super::clear_cancel();
+}
+
+pub fn delete_cli(args: &[String]) {
+    let pos = positional_after(args, "--bench-delete", 1);
+    let Some(dir) = pos.first() else {
+        println!("用法：--bench-delete <目录> --mode recycle|posix|legacy|parallel");
+        return;
+    };
+    let mode = value_of(args, "--mode")
+        .and_then(|v| purge::Mode::parse(&v))
+        .unwrap_or(purge::Mode::Posix);
+    let path = PathBuf::from(dir);
+    if !util::exists(&path) {
+        println!("不存在：{dir}");
+        return;
+    }
+    let bytes_hint = util::size_of(&path, 60_000);
+    println!(
+        "bench-delete {} 档={} 预估 {} 文件 / {}",
+        dir,
+        mode.text(),
+        bytes_hint.files,
+        util::human(bytes_hint.bytes)
+    );
+    let t0 = Instant::now();
+    let res = purge::delete_tree(&path, mode, None);
+    let ms = t0.elapsed().as_millis() as u64;
+    match res {
+        Ok(r) => {
+            let fps = r.files as f64 / (ms.max(1) as f64 / 1000.0);
+            println!(
+                "  完成 {} 文件 / {}，失败 {}，{} ms，{:.0} 文件/秒，可恢复={}，去向={}",
+                r.files,
+                util::human(r.bytes),
+                r.failed.len(),
+                ms,
+                fps,
+                r.recoverable,
+                if r.where_to.is_empty() { "—" } else { &r.where_to }
+            );
+            if !r.note.is_empty() {
+                println!("  备注：{}", r.note);
+            }
+            let line = format!(
+                "{},{},{},{},{},{},{},{},{},{},{:.0}\n",
+                now_text(),
+                dir,
+                mode.text(),
+                r.files,
+                r.dirs,
+                r.bytes,
+                ms,
+                r.failed.len(),
+                r.recoverable,
+                r.one_shot,
+                fps
+            );
+            csv_append(
+                Path::new("testlogs/bench-delete.csv"),
+                "ts,dir,mode,files,dirs,bytes,ms,failed,recoverable,one_shot,fps\n",
+                &line,
+            );
+        }
+        Err(e) => println!("  失败：{e}"),
+    }
+}

@@ -861,6 +861,16 @@ fn load_all_candidates() -> Vec<SoftwareInfo> {
     });
 
     results.sort_by(|left, right| right.size_bytes.cmp(&left.size_bytes));
+
+    // 单一账本：搬没搬过，由 journal / 旧 manifest 反查。
+    // 扫描时算出来的 is_moved 只是候选来源的一部分，这里以账本为准，避免两本账打架。
+    for item in results.iter_mut() {
+        if let Some(state) = crate::move_engine2::txn::ledger_app_state(&item.source_path) {
+            item.is_moved = state.moved;
+            item.moved_to = state.dest.clone();
+            item.recovery_state = state.stage;
+        }
+    }
     results
 }
 
