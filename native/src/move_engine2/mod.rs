@@ -13,12 +13,14 @@
 //
 // 对外只暴露 move2_cli：返回 true 表示已处理完并应退出。
 
+pub mod bench;
 pub mod busy;
 pub mod copy;
 pub mod guard;
 pub mod journal;
 pub mod known;
 pub mod link;
+pub mod purge;
 pub mod target;
 pub mod ui;
 
@@ -1168,6 +1170,14 @@ pub fn move2_cli(args: &[String]) -> bool {
         crate::move_engine2::index::bench::run(args);
         return true;
     }
+    if has(args, "--bench-copy") {
+        bench::copy_cli(args);
+        return true;
+    }
+    if has(args, "--bench-delete") {
+        bench::delete_cli(args);
+        return true;
+    }
     if !has(args, "--move2") {
         return false;
     }
@@ -1239,7 +1249,29 @@ pub fn move2_cli(args: &[String]) -> bool {
             Some(root) => cmd_browser_cache(root),
             None => println!("用法：--move2 browser-cache <浏览器数据目录>"),
         },
-        Some(other) => println!("未知子命令：{other}。可用：scan check move resume rollback journal target-set targets known known-back browser-cache"),
+        Some("purge") => match (rest.first(), value_of(args, "--mode").and_then(|v| purge::Mode::parse(&v))) {
+            (Some(path), Some(mode)) => {
+                if mode == purge::Mode::Posix && !has(args, "--i-know-it-is-permanent") {
+                    println!("POSIX 删除不可恢复。要真删请再加 --i-know-it-is-permanent，或用 --mode recycle。");
+                } else {
+                    match purge::delete_tree(Path::new(path), mode, None) {
+                        Ok(r) => println!(
+                            "purge {}：{} 文件 / {}，{} ms，可恢复={}，去向 {}",
+                            mode.text(),
+                            r.files,
+                            util::human(r.bytes),
+                            r.elapsed_ms,
+                            r.recoverable,
+                            if r.where_to.is_empty() { "—" } else { &r.where_to }
+                        ),
+                        Err(e) => println!("purge 失败：{e}"),
+                    }
+                }
+            }
+            (Some(_), None) => println!("用法：--move2 purge <目录> --mode recycle|posix|legacy"),
+            (None, _) => println!("用法：--move2 purge <目录> --mode recycle|posix|legacy"),
+        },
+        Some(other) => println!("未知子命令：{other}。可用：scan check move resume rollback journal target-set targets known known-back browser-cache purge"),
         None => println!("用法：--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|known-back|browser-cache>"),
     }
     true
