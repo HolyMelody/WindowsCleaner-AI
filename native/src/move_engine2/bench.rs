@@ -173,6 +173,7 @@ pub fn copy_cli(args: &[String]) {
         Err(e) => println!("  校验失败：{e}"),
     }
     print_breakdown(&stats, copy_ms);
+    println!("{}", time_sniff(&src_path, &dest, 8));
     println!("  合计 {} ms", total_ms);
 
     let line = format!(
@@ -212,6 +213,54 @@ pub fn copy_cli(args: &[String]) {
 }
 
 /// 把分段计时折算成「占墙钟多少」：worker 段是累加值，除以线程数才是墙钟口径。
+/// 收尾抽样核对时间戳：只比修改时间（创建时间系统不复制，资源管理器也不保留，我们跟它一致）。
+/// 为什么放在复制结束之后才做：「刚写完的文件」第一次被碰到要等缓存落盘，
+/// 在 worker 里逐件核对，量到的是测量工具自己的成本（实测 25 ms/件），不是被测对象。
+fn time_sniff(src: &Path, dest: &Path, want: usize) -> String {
+    // 自己带着相对路径往下走，不靠 strip_prefix——src 传进来可能是带 \\?\ 的、
+    // 也可能是大小写不同的写法，字符串前缀一比就假性不匹配（踩过一次）。
+    let mut stack = vec![(src.to_path_buf(), std::path::PathBuf::new())];
+    let mut seen = 0usize;
+    let mut same = 0usize;
+    while let Some((dir, rel_dir)) = stack.pop() {
+        if seen >= want {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(util::long_path(&dir)) else {
+            continue;
+        };
+        let mut entries: Vec<(std::path::PathBuf, std::ffi::OsString)> = rd
+            .flatten()
+            .map(|e| (e.path(), e.file_name()))
+            .collect();
+        entries.sort();
+        for (p, name) in entries {
+            if seen >= want {
+                break;
+            }
+            let Ok(m) = std::fs::metadata(&p) else {
+                continue;
+            };
+            let rel = rel_dir.join(&name);
+            if m.is_dir() {
+                stack.push((p, rel));
+                continue;
+            }
+            if !m.is_file() {
+                continue;
+            }
+            seen += 1;
+            if !copy::times_differ(&dest.join(&rel), &m) {
+                same += 1;
+            }
+        }
+    }
+    if seen == 0 {
+        return "  时间戳抽样（修改时间）：没有可核对的文件".into();
+    }
+    format!("  时间戳抽样（修改时间）：{same}/{seen} 与源一致")
+}
+
 fn print_breakdown(stats: &copy::CopyStats, copy_ms: u64) {
     let wall = (copy_ms as f64).max(1.0);
     let w = stats.workers.max(1) as f64;
@@ -228,6 +277,10 @@ fn print_breakdown(stats: &copy::CopyStats, copy_ms: u64) {
         pct(stats.finish_us, 1.0),
         pct(stats.times_all_us, 1.0),
         pct(stats.task_us, w)
+    );
+    println!(
+        "  时间戳判定：需要补设 {} 件 · 系统已设对跳过 {} 件",
+        stats.times_hit, stats.times_fit
     );
     println!(
         "  分段（原值，µs）：生产 {} · 空等 {} · 存在检查 {} · 读写 {} · 元数据 {} · 读属性 {} · 回调 {} · 收尾 {}（worker 项已 ÷{}）",

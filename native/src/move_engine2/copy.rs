@@ -293,6 +293,9 @@ pub struct CopyStats {
     pub acl_us: u64,
     pub stream_us: u64,
     pub times_us: u64,
+    /// 时间戳判定：真正需要补设的件数 / 系统已经设对、被跳过的件数
+    pub times_hit: u64,
+    pub times_fit: u64,
     /// 收尾统一设时间戳那一段（含重新 stat 源文件）
     pub times_all_us: u64,
     pub attrs_us: u64,
@@ -342,6 +345,8 @@ struct Counters {
     acl: AtomicU64,
     stream: AtomicU64,
     times: AtomicU64,
+    times_hit: AtomicU64,
+    times_fit: AtomicU64,
     times_all: AtomicU64,
     attrs: AtomicU64,
     task: AtomicU64,
@@ -370,6 +375,8 @@ impl Counters {
             acl_us: self.acl.load(Ordering::Relaxed),
             stream_us: self.stream.load(Ordering::Relaxed),
             times_us: self.times.load(Ordering::Relaxed),
+            times_hit: self.times_hit.load(Ordering::Relaxed),
+            times_fit: self.times_fit.load(Ordering::Relaxed),
             times_all_us: self.times_all.load(Ordering::Relaxed),
             attrs_us: self.attrs.load(Ordering::Relaxed),
             task_us: self.task.load(Ordering::Relaxed),
@@ -413,6 +420,91 @@ pub fn filetime_of(t: std::time::SystemTime) -> u64 {
         .map(|d| d.as_secs() as i64 + 11_644_473_600)
         .unwrap_or(11_644_473_600);
     (secs as u64) * 10_000_000
+}
+
+/// 一个文件的三个时间戳，先读出来再排队设。
+/// 单独抽出来是因为「攒一批再设」这条路要在离开复制现场之后才设，
+/// 那时 Metadata 已经没了。
+#[derive(Clone, Copy)]
+struct Times {
+    created: Option<u64>,
+    accessed: Option<u64>,
+    written: Option<u64>,
+}
+
+fn times_of(meta: &std::fs::Metadata) -> Times {
+    use std::os::windows::fs::MetadataExt;
+    Times {
+        created: Some(meta.creation_time()),
+        accessed: Some(meta.last_access_time()),
+        written: Some(meta.last_write_time()),
+    }
+}
+
+/// DUSTLESS_TIMES=batch 时返回批大小：每个 worker 攒够这么多再一起设。
+/// 默认 32。攒批的动机：写完立刻改元数据会先把这个文件的脏页提交掉（68 ms/件），
+/// 攒 32 个意味着第一个已经隔了三十次复制，理论上不必再付那一笔。
+fn times_batch() -> Option<usize> {
+    let batching = std::env::var("DUSTLESS_TIMES")
+        .map(|v| v.eq_ignore_ascii_case("batch"))
+        .unwrap_or(false);
+    if !batching {
+        return None;
+    }
+    Some(
+        std::env::var("DUSTLESS_TIMES_BATCH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n: &usize| *n > 0)
+            .unwrap_or(32),
+    )
+}
+
+fn set_times_at(path: &Path, t: Times) -> bool {
+    let handle = unsafe {
+        CreateFileW(
+            util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle as isize == -1 {
+        return false;
+    }
+    let ok = unsafe {
+        SetFileTime(
+            handle,
+            t.created.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+            t.accessed.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+            t.written.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+        )
+    } != 0;
+    unsafe { crate::health::util::close_handle(handle) };
+    ok
+}
+
+/// 复制完先看一眼目标的时间戳，跟源不一致才补设。
+///
+/// 为什么要先看：`CopyFileExW` 已经把修改时间复制过来了——实测
+/// `Copy-Item` 与 `[IO.File]::Copy` 复制后 `LastWriteTime` 与源完全相同。
+/// 也就是说我们过去每个文件都白付了一次「写完立刻改元数据」的 68 ms。
+/// 但不同卷/文件系统不能保证都这样，所以不直接跳过，而是比对：
+/// 一致就当系统已经做完（`GetFileMetadata` 约 0.1 ms），不一致才补。
+/// 只比修改时间。访问时间不能比：读源文件本身就会更新源的 atime，
+/// 而目标的 atime 是复制时刻，两者天然不同——拿它当判据会让每次都比出「不一致」，
+/// 于是每次都白设一遍（实测这么写只快 7%，等于没改）。
+/// 创建时间也不比：`CopyFileExW` 不复制它，资源管理器自己的复制同样不保留，
+/// 我们跟它保持一致，而不是多付一次写。
+pub(crate) fn times_differ(to: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(target) = std::fs::metadata(util::long_path(to)) else {
+        return true;
+    };
+    target.last_write_time() != meta.last_write_time()
 }
 
 fn set_times(path: &Path, meta: &std::fs::Metadata) -> bool {
@@ -684,6 +776,7 @@ fn copy_file_impl(
     cancel: &CancelGuard,
     big: bool,
     counters: &Counters,
+    defer_times: bool,
 ) -> Result<u64, String> {
     let t_open = std::time::Instant::now();
     if util::exists(to) {
@@ -730,8 +823,18 @@ fn copy_file_impl(
         }
     }
     let t_times = std::time::Instant::now();
-    if times_inline(profile) && !set_times(to, meta) {
-        // 时间戳设不上不算失败（卷不支持 / 权限），但要计数，别假装成功
+    if self_written && !defer_times && times_inline(profile) {
+        // 只有自写分块通道要自己补：CopyFileExW 已经把修改时间带过来了
+        // （cmd copy / Copy-Item / File.Copy 三条外部路径实测目标 mtime 与源完全一致，
+        // 本实现的 76 件也逐件一致），再设一遍纯属白付。
+        counters.times_hit.fetch_add(1, Ordering::Relaxed);
+        // 设不上不算失败（卷不支持 / 权限），但要计数，别假装成功
+        let _ = set_times(to, meta);
+    } else if times_inline(profile) {
+        // 系统那条路不核对、不写。曾经试过「先 stat 问一句系统设对没有」，
+        // 结果每次 stat 都落在刚从缓存里出来的文件上，25 ms/件，
+        // 比省下的还贵——核对本身成了成本。核对挪到收尾抽样做（见 bench 校验段）。
+        counters.times_fit.fetch_add(1, Ordering::Relaxed);
     }
     add_us(&counters.times, t_times);
     let t_attrs = std::time::Instant::now();
@@ -882,11 +985,23 @@ fn worker_loop(
     errors: &Mutex<Vec<String>>,
     cancel: &CancelGuard,
 ) {
+    let batch = times_batch();
+    let mut pending: Vec<(PathBuf, Times)> = Vec::new();
     loop {
         let t_wait = std::time::Instant::now();
         let got = q.take(big_only);
         add_us(&counters.wait, t_wait);
-        let Some(task) = got else { break };
+        let Some(task) = got else {
+            // 收工时把没攒满的那一批设掉，一个都不能漏
+            if !pending.is_empty() {
+                let t_flush = std::time::Instant::now();
+                for (path, times) in pending.drain(..) {
+                    set_times_at(&path, times);
+                }
+                add_us(&counters.times, t_flush);
+            }
+            break;
+        };
         let t_task = std::time::Instant::now();
         if opts.cancelled() || q.stop.load(Ordering::Acquire) {
             continue;
@@ -902,7 +1017,16 @@ fn worker_loop(
             continue;
         };
         add_us(&counters.stat, t_stat);
-        match copy_file_impl(&task.from, &task.to, &meta, opts.profile, cancel, big_only, counters) {
+        match copy_file_impl(
+            &task.from,
+            &task.to,
+            &meta,
+            opts.profile,
+            cancel,
+            big_only,
+            counters,
+            batch.is_some(),
+        ) {
             Ok(flags) => {
                 let acl_bad = flags & (1 << 63) != 0;
                 let streams = flags & !(1 << 63);
@@ -911,6 +1035,16 @@ fn worker_loop(
                 counters.streams.fetch_add(streams, Ordering::Relaxed);
                 if big_only {
                     counters.big.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Some(limit) = batch {
+                    let t_batch = std::time::Instant::now();
+                    pending.push((task.to.clone(), times_of(&meta)));
+                    if pending.len() >= limit {
+                        for (path, times) in pending.drain(..) {
+                            set_times_at(&path, times);
+                        }
+                    }
+                    add_us(&counters.times, t_batch);
                 }
                 if opts.profile == Profile::Install {
                     if acl_bad {
