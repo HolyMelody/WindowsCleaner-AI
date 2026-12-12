@@ -8,6 +8,7 @@
 // --cancel-after N：N 秒后按停，走的是真事务（prepare + execute），不是复制函数裸跑，
 // 这样才能验证「半截暂存被清、源目录复原、journal 记 cancelled」三件事同时成立。
 
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -414,4 +415,104 @@ pub fn delete_cli(args: &[String]) {
         }
         Err(e) => println!("  失败：{e}"),
     }
+}
+
+/// 规则清理的分段基准：先纯枚举一遍（只数，不匹配不删），再按真实规则清理一遍，
+/// 最后报出「枚举 / 扫描+匹配 / 整搬 / 逐件删除」各花了多少。
+/// 存在的意义：清 4000 个文件 1.47 秒，如果不知道这 1.47 秒里枚举占多少，
+/// 就没法判断该优化扫描器还是该优化删除。
+pub fn clean_cli(args: &[String]) {
+    let pos = positional_after(args, "--bench-clean", 1);
+    let Some(dir) = pos.first() else {
+        println!("用法：--bench-clean <目录> [--mode recycle|direct]");
+        return;
+    };
+    let path = PathBuf::from(dir);
+    if !util::exists(&path) {
+        println!("不存在：{dir}");
+        return;
+    }
+    let direct = value_of(args, "--mode").is_some_and(|v| v.eq_ignore_ascii_case("direct"));
+    println!("bench-clean {dir} 档={}", if direct { "direct" } else { "recycle" });
+
+    // 第一遍：纯枚举。只数目录项，不做路径拼接、不做规则匹配、不删任何东西。
+    // 这一遍量的是「Windows 把目录列出来」本身的价格，是清理耗时的地板。
+    let mut stack = vec![path.clone()];
+    let mut enum_dirs = 0u64;
+    let mut enum_files = 0u64;
+    let mut enum_bytes = 0u64;
+    let enum_started = Instant::now();
+    while let Some(dir_now) = stack.pop() {
+        enum_dirs += 1;
+        let _ = crate::scan::for_each_entry(&dir_now, |name, attrs, size| {
+            if name.len() == 1 && name[0] == b'.' as u16 {
+                return;
+            }
+            if name.len() == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16 {
+                return;
+            }
+            if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                let mut child = dir_now.clone();
+                child.push(std::ffi::OsString::from_wide(name));
+                stack.push(child);
+            } else {
+                enum_files += 1;
+                enum_bytes += size;
+            }
+        });
+    }
+    let enum_ms = enum_started.elapsed().as_millis() as u64;
+    println!(
+        "  纯枚举 {} 目录 / {} 文件 / {}，{} ms（{:.0} 文件/秒）",
+        enum_dirs,
+        enum_files,
+        util::human(enum_bytes),
+        enum_ms,
+        enum_files as f64 / (enum_ms.max(1) as f64 / 1000.0)
+    );
+
+    // 第二遍：真实清理。规则 = 该目录下全部文件。
+    crate::file_cleanup::stages_reset();
+    let mut plan = crate::file_cleanup::CleanupPlan::default();
+    plan.add_folder(&path);
+    plan.set_direct(direct);
+    let started = Instant::now();
+    let result = plan.run_observed(&|_| {}, &|_, _| {});
+    let wall_ms = started.elapsed().as_millis() as u64;
+    let stages = crate::file_cleanup::stages_text();
+    println!("  规则清理 墙钟 {wall_ms} ms");
+    println!("  分段 {stages}");
+    println!(
+        "  错误 {} 条，剩余存在={}",
+        result.errors.len(),
+        util::exists(&path)
+    );
+    let numbers: Vec<String> = ["dirs=", "files=", "scan=", "whole=", "delete="]
+        .iter()
+        .map(|key| {
+            stages
+                .split_whitespace()
+                .find(|part| part.starts_with(key))
+                .unwrap_or(key)
+                .trim_end_matches("ms")
+                .to_string()
+        })
+        .collect();
+    let line = format!(
+        "{},{},{},{},{},{},{},{},{}\n",
+        now_text(),
+        dir,
+        if direct { "direct" } else { "recycle" },
+        enum_files,
+        enum_bytes,
+        wall_ms,
+        enum_ms,
+        numbers.join(","),
+        result.errors.len()
+    );
+    csv_append(
+        Path::new("testlogs/bench-clean.csv"),
+        "ts,dir,mode,files,bytes,wall_ms,enum_ms,dirs,files_seen,scan_ms,whole_ms,delete_ms,errors\n",
+        &line,
+    );
 }

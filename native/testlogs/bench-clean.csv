@@ -1,0 +1,9 @@
+ts,dir,mode,files,bytes,wall_ms,enum_ms,dirs,files_seen,scan_ms,whole_ms,delete_ms,errors
+2026-12-12 17:56:29Z,E:\DustlessTarget\clean4000,recycle,4000,4096000,79,6,dirs=1,files=4000,scan=48.9,whole=12.7,delete=0.0,0
+2026-12-12 17:57:17Z,E:\DustlessTarget\clean4000,direct,4000,4096000,23672,7,dirs=1,files=4000,scan=26.1,whole=0.0,delete=93518.2,0
+2026-12-12 17:57:47Z,E:\DustlessTarget\clean4000,direct,4000,4096000,22721,5,dirs=1,files=4000,scan=23.4,whole=0.0,delete=89636.8,0
+2026-12-12 18:00:53Z,E:\DustlessTarget\clean4000,direct,4000,4096000,25537,12,dirs=1,files=4000,scan=29.7,whole=0.0,delete=100843.1,0
+2026-12-12 18:01:05Z,E:\DustlessTarget\clean10,direct,10,10240,72,0,dirs=1,files=10,scan=1.8,whole=0.0,delete=46.2,0
+2026-12-12 18:01:05Z,E:\DustlessTarget\clean100,direct,100,102400,359,0,dirs=1,files=100,scan=2.1,whole=0.0,delete=238.5,0
+2026-12-12 18:01:13Z,E:\DustlessTarget\clean1000,direct,1000,1024000,5788,2,dirs=1,files=1000,scan=7.9,whole=0.0,delete=21380.3,0
+2026-12-12 18:01:49Z,E:\DustlessTarget\clean1000,recycle,1000,1024000,15500,3,dirs=1,files=1000,scan=7.8,whole=0.0,delete=56307.4,0

@@ -3,12 +3,91 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use crate::clean::CleanResult;
 
 const MAX_WORKERS: usize = 4;
+
+/// 分段计时。多线程累加，所以几项加起来会大于墙钟——口径是「谁花了多少 CPU 时间」，
+/// 不是「墙钟被谁占了多少」。要看占比就把每一项除以 墙钟 × worker 数。
+/// 只为回答一个问题：那 1.47 秒里，枚举、匹配、删除各占多少。
+#[derive(Default)]
+pub(crate) struct Stages {
+    pub dirs: AtomicU64,
+    pub files: AtomicU64,
+    pub scan_us: AtomicU64,
+    pub whole_us: AtomicU64,
+    pub whole_ok: AtomicU64,
+    pub delete_us: AtomicU64,
+    pub delete_batches: AtomicU64,
+    pub delete_items: AtomicU64,
+    pub excluded_us: AtomicU64,
+    pub syscache_us: AtomicU64,
+    pub remove_us: AtomicU64,
+    pub manifest_us: AtomicU64,
+}
+
+pub(crate) static STAGES: Stages = Stages {
+    dirs: AtomicU64::new(0),
+    files: AtomicU64::new(0),
+    scan_us: AtomicU64::new(0),
+    whole_us: AtomicU64::new(0),
+    whole_ok: AtomicU64::new(0),
+    delete_us: AtomicU64::new(0),
+    delete_batches: AtomicU64::new(0),
+    delete_items: AtomicU64::new(0),
+    excluded_us: AtomicU64::new(0),
+    syscache_us: AtomicU64::new(0),
+    remove_us: AtomicU64::new(0),
+    manifest_us: AtomicU64::new(0),
+};
+
+fn add(which: &AtomicU64, started: Instant) {
+    which.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn stages_reset() {
+    for counter in [
+        &STAGES.dirs,
+        &STAGES.files,
+        &STAGES.scan_us,
+        &STAGES.whole_us,
+        &STAGES.whole_ok,
+        &STAGES.delete_us,
+        &STAGES.delete_batches,
+        &STAGES.delete_items,
+        &STAGES.excluded_us,
+        &STAGES.syscache_us,
+        &STAGES.remove_us,
+        &STAGES.manifest_us,
+    ] {
+        counter.store(0, Ordering::Relaxed);
+    }
+}
+
+/// 一行一项，单位毫秒。给 bench 与 trace 用，别在 UI 里显示。
+pub(crate) fn stages_text() -> String {
+    let us = |counter: &AtomicU64| counter.load(Ordering::Relaxed) as f64 / 1000.0;
+    format!(
+        "dirs={} files={} scan={:.1} whole={:.1} whole_ok={} delete={:.1} batches={} items={} \
+         excluded={:.1} syscache={:.1} remove={:.1} manifest={:.1}",
+        STAGES.dirs.load(Ordering::Relaxed),
+        STAGES.files.load(Ordering::Relaxed),
+        us(&STAGES.scan_us),
+        us(&STAGES.whole_us),
+        STAGES.whole_ok.load(Ordering::Relaxed),
+        us(&STAGES.delete_us),
+        STAGES.delete_batches.load(Ordering::Relaxed),
+        STAGES.delete_items.load(Ordering::Relaxed),
+        us(&STAGES.excluded_us),
+        us(&STAGES.syscache_us),
+        us(&STAGES.remove_us),
+        us(&STAGES.manifest_us),
+    )
+}
 
 /// 交给 worker 删除时一批多少件。批越大，逐件记账里的重复开销越明显；
 /// 128 是历史实测的甜点（250 件样本上 6–8.6 ms/件），不是随便定的。
@@ -385,7 +464,13 @@ impl CleanupPlan {
                                     for (path, size) in &list {
                                         deleting(path, *size);
                                     }
+                                    let t_del = Instant::now();
                                     delete_batch(&list, &mut partial, self.direct);
+                                    add(&STAGES.delete_us, t_del);
+                                    STAGES.delete_batches.fetch_add(1, Ordering::Relaxed);
+                                    STAGES
+                                        .delete_items
+                                        .fetch_add(list.len() as u64, Ordering::Relaxed);
                                 }
                             }
                         }
@@ -468,7 +553,9 @@ impl CleanupPlan {
         let mut has_subdir = false;
         let mut flushed = false;
 
-        let scanned = crate::scan::for_each_entry(dir, |name, attrs, size| {
+        let scanned = {
+            let t_scan = Instant::now();
+            let outcome = crate::scan::for_each_entry(dir, |name, attrs, size| {
             if self.cancelled() {
                 return;
             }
@@ -520,6 +607,12 @@ impl CleanupPlan {
             }
         });
 
+            add(&STAGES.scan_us, t_scan);
+            STAGES.dirs.fetch_add(1, Ordering::Relaxed);
+            STAGES.files.fetch_add(total_files as u64, Ordering::Relaxed);
+            outcome
+        };
+
         let enum_failed = match scanned {
             Ok(()) => false,
             Err(error) => {
@@ -549,8 +642,12 @@ impl CleanupPlan {
             if trace {
                 eprintln!("[whole-try] {} files={} bytes={}", dir.display(), files.len(), bytes);
             }
-            match crate::move_engine2::purge::recycle_tree(dir, false) {
+            let t_whole = Instant::now();
+            let outcome = crate::move_engine2::purge::recycle_tree(dir, false);
+            add(&STAGES.whole_us, t_whole);
+            match outcome {
                 Ok(_) => {
+                    STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
                     moved_as_tree = true;
                     if trace {
@@ -588,22 +685,36 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
     let recycle = !direct && crate::config::recycle_enabled();
     let mut landed: Vec<(PathBuf, u64)> = Vec::new();
     for (path, size) in list {
-        if crate::config::excluded(path) {
+        let t_check = Instant::now();
+        let skip = crate::config::excluded(path);
+        add(&STAGES.excluded_us, t_check);
+        if skip {
             continue;
         }
-        if recycle && !crate::config::is_system_cache(path) {
-            if crate::recycle::bin_has_room(path, *size) == Some(false) {
-                partial.add_full();
+        if recycle {
+            let t_cache = Instant::now();
+            let cache = crate::config::is_system_cache(path);
+            add(&STAGES.syscache_us, t_cache);
+            if !cache {
+                if crate::recycle::bin_has_room(path, *size) == Some(false) {
+                    partial.add_full();
+                    continue;
+                }
+                let t_del = Instant::now();
+                let outcome = crate::recycle::delete_sized(path, *size);
+                add(&STAGES.remove_us, t_del);
+                match outcome {
+                    Ok(true) => partial.add_freed(*size), // 清单由 delete_sized 自己记
+                    Ok(false) => {}
+                    Err(error) => classify(path, &error, partial),
+                }
                 continue;
             }
-            match crate::recycle::delete_sized(path, *size) {
-                Ok(true) => partial.add_freed(*size), // 清单由 delete_sized 自己记
-                Ok(false) => {}
-                Err(error) => classify(path, &error, partial),
-            }
-            continue;
         }
-        match fs::remove_file(path) {
+        let t_del = Instant::now();
+        let outcome = fs::remove_file(path);
+        add(&STAGES.remove_us, t_del);
+        match outcome {
             Ok(()) => {
                 partial.add_freed(*size);
                 landed.push((path.clone(), *size));
@@ -611,8 +722,10 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
             Err(error) => classify(path, &error, partial),
         }
     }
+    let t_manifest = Instant::now();
     crate::manifest::record_batch(&landed);
     crate::manifest::flush();
+    add(&STAGES.manifest_us, t_manifest);
 }
 
 fn classify(path: &Path, error: &std::io::Error, partial: &mut CleanResult) {
