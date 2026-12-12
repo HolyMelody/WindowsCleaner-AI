@@ -99,6 +99,26 @@ pub struct CopyStats {
     pub gap: u64,
 }
 
+// ── 进度回调 ────────────────────────────────────────────────────────────────
+// 复制是单线程递归，所以用线程局部存回调就够，不用上锁、也不用 Send 约束。
+// 界面那边每 300ms 来读一次计数（见 mod.rs 的 progress_snapshot），
+// 这个回调只负责把数字与当前文件名写进去，不碰 UI 通道。
+thread_local! {
+    static HOOK: std::cell::RefCell<Option<Box<dyn Fn(&CopyStats, &Path)>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn set_progress_hook(f: Option<Box<dyn Fn(&CopyStats, &Path)>>) {
+    HOOK.with(|h| *h.borrow_mut() = f);
+}
+
+fn tick(stats: &CopyStats, path: &Path) {
+    HOOK.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f(stats, path);
+        }
+    });
+}
+
 pub fn filetime_of(t: std::time::SystemTime) -> u64 {
     // 1601-01-01 到 1970-01-01 是 11644473600 秒
     let secs = t
@@ -394,6 +414,7 @@ fn copy_file(from: &Path, to: &Path, meta: &std::fs::Metadata, stats: &mut CopyS
         stats.gap += 1;
     }
     set_attributes(to, util::attrs(from).unwrap_or(0));
+    tick(stats, to);
     Ok(())
 }
 

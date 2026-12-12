@@ -2328,13 +2328,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Ok(chk) = got else { return };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
+                        // 检查是慢活（数体积、查占用要几秒），期间用户可能已经点了「搬这一条」。
+                        // 这种情况只回填名字/路径/体积，不动那句提示——否则「源旁边有残留
+                        // 暂存目录」这种过时结论会盖掉「正在搬」，看着像搬失败了。
+                        let busy_now = ui.get_move2_busy();
                         ui.set_move2_sel_name(chk.name.clone().into());
                         ui.set_move2_sel_path(chk.path.clone().into());
                         ui.set_move2_sel_size(chk.size.clone().into());
                         let busy: Vec<slint::SharedString> =
                             chk.busy.iter().map(|s| s.as_str().into()).collect();
                         ui.set_move2_busy_procs(ModelRc::new(VecModel::from(busy)));
-                        ui.set_move2_hint(chk.hint.clone().into());
+                        if !busy_now {
+                            ui.set_move2_hint(chk.hint.clone().into());
+                        }
                     }
                 });
             });
@@ -2529,6 +2535,34 @@ where
     }
     ui.set_move2_busy(true);
     ui.set_move2_hint(label.into());
+    ui.set_move2_progress(0.0);
+    // 每 300ms 把引擎里那几个计数搬到界面；搬完（phase=0）自然变回 0 与空串，
+    // 进度条整条收掉，不留一行空白。
+    let poll = std::rc::Rc::new(slint::Timer::default());
+    {
+        let weak_poll = ui.as_weak();
+        let poll2 = poll.clone();
+        poll.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(300),
+            move || {
+                let Some(ui) = weak_poll.upgrade() else {
+                    poll2.stop();
+                    return;
+                };
+                let (ratio, text) = move_engine2::ui::progress();
+                ui.set_move2_progress(ratio);
+                if !text.is_empty() {
+                    ui.set_move2_progress_text(text.into());
+                }
+                if !ui.get_move2_busy() {
+                    ui.set_move2_progress(0.0);
+                    ui.set_move2_progress_text("".into());
+                    poll2.stop();
+                }
+            },
+        );
+    }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));

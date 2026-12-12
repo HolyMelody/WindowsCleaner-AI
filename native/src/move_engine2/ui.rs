@@ -237,6 +237,39 @@ pub fn onedrive_note() -> String {
 }
 
 /// 检查一条源目录：护栏、占用、体积、目标根容量一次问完。
+/// 界面每 300ms 读一次：回来的比例给墨线，文字给那行小字。
+/// phase=0 时返回 (0, "")，界面据此把进度条整条收掉。
+pub fn progress() -> (f32, String) {
+    let (phase, done, total, files, label) = super::progress_snapshot();
+    if phase == 0 {
+        return (0.0, String::new());
+    }
+    let ratio = if total > 0 {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let text = match phase {
+        1 => {
+            let mut t = if total > 0 {
+                format!("复制中 {} / {}", util::human(done), util::human(total))
+            } else {
+                format!("复制中 {}", util::human(done))
+            };
+            if files > 0 {
+                t.push_str(&format!(" · {files} 个文件"));
+            }
+            if !label.is_empty() {
+                t.push_str(&format!(" · {label}"));
+            }
+            t
+        }
+        2 => "校验中：比大小 + 首尾 4 KB，不读全量".to_string(),
+        _ => "收尾：改名、建指针、删旧副本".to_string(),
+    };
+    (ratio, text)
+}
+
 pub fn check(source: &str, root: &str) -> Check {
     let path = PathBuf::from(source);
     let name = path
@@ -251,6 +284,26 @@ pub fn check(source: &str, root: &str) -> Check {
         Some(PathBuf::from(root.trim()))
     };
     let mut hint = String::new();
+    // 上次搬被中断时，源目录已经被改名成 .<名字>.dustless-moving，
+    // 用户再点「检查」只会看到「源不存在」。这里把话说明白：东西没丢，去事务列表接着搬。
+    if !util::exists(&path) {
+        if let (Some(parent), Some(fname)) = (path.parent(), path.file_name()) {
+            let staged = parent.join(format!(".{}.dustless-moving", fname.to_string_lossy()));
+            if util::exists(&staged) {
+                return Check {
+                    ok: false,
+                    name,
+                    path: source.to_string(),
+                    size: String::new(),
+                    busy: busy_names,
+                    hint: format!(
+                        "上次搬被中断，源已改名为 {}。东西在，去下面事务列表点那一行的「接着搬」。",
+                        plain(&staged.to_string_lossy())
+                    ),
+                };
+            }
+        }
+    }
     if !hits.is_empty() {
         let list = busy_names.join("、");
         hint = format!("这些程序正占着：{list}。自己关掉再来（工具不杀进程）");

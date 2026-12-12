@@ -238,6 +238,8 @@ export component Shell inherits Window {
     in-out property <string> move2-hint: "";
     in-out property <[string]> move2-busy-procs: [];
     in-out property <bool> move2-busy: false;
+    in-out property <float> move2-progress: 0;
+    in-out property <string> move2-progress-text: "";
 
     callback move2-pick-root(string);
     callback move2-choose-root();
@@ -711,6 +713,8 @@ export component Shell inherits Window {
                     hint: root.move2-hint;
                     busy-procs: root.move2-busy-procs;
                     busy: root.move2-busy;
+            progress: root.move2-progress;
+            progress-text: root.move2-progress-text;
                     pick-root(r) => { root.move2-pick-root(r); }
                     choose-root => { root.move2-choose-root(); }
                     check-source => { root.move2-check-source(); }

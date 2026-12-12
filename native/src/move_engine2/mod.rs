@@ -118,6 +118,76 @@ impl Drop for SourceLock {
     }
 }
 
+// ── 进度：给界面读的几个数 ─────────────────────────────────────────────────
+// 复制线程只往上写，界面每 300ms 读一次，不做回压；phase=0 表示没在搬。
+//   1 复制中 / 2 校验中 / 3 收尾（改名、建指针、删旧）
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering as AtOrd};
+
+pub static P_PHASE: AtomicU8 = AtomicU8::new(0);
+pub static P_DONE: AtomicU64 = AtomicU64::new(0);
+pub static P_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static P_FILES: AtomicU64 = AtomicU64::new(0);
+static P_LABEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn p_label(text: &str) {
+    if let Ok(mut g) = P_LABEL.lock() {
+        g.clear();
+        g.push_str(text);
+    }
+}
+
+pub fn progress_snapshot() -> (u8, u64, u64, u64, String) {
+    let label = P_LABEL.lock().map(|g| g.clone()).unwrap_or_default();
+    (
+        P_PHASE.load(AtOrd::Relaxed),
+        P_DONE.load(AtOrd::Relaxed),
+        P_TOTAL.load(AtOrd::Relaxed),
+        P_FILES.load(AtOrd::Relaxed),
+        label,
+    )
+}
+
+fn p_begin(total: u64) {
+    P_TOTAL.store(total, AtOrd::Relaxed);
+    P_DONE.store(0, AtOrd::Relaxed);
+    P_FILES.store(0, AtOrd::Relaxed);
+    P_PHASE.store(1, AtOrd::Relaxed);
+    copy::set_progress_hook(Some(Box::new(move |st, path| {
+        P_DONE.store(st.bytes, AtOrd::Relaxed);
+        P_FILES.store(st.files, AtOrd::Relaxed);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        p_label(&name);
+        // 命令行自检：DUSTLESS_PROGRESS=1 时每 50 个文件打一行，用来核对进度是真在走
+        if std::env::var_os("DUSTLESS_PROGRESS").is_some() && (st.files == 1 || st.files % 50 == 0) {
+            eprintln!(
+                "progress {}/{} files={} {}",
+                util::human(st.bytes),
+                util::human(total),
+                st.files,
+                path.display()
+            );
+        }
+    })));
+}
+
+/// 不管是从哪条路退出（成功、失败、resume 跳过复制），都把进度清干净，
+/// 否则界面会一直挂着一条走到一半的墨线。
+struct ProgressGuard;
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        copy::set_progress_hook(None);
+        P_PHASE.store(0, AtOrd::Relaxed);
+        P_DONE.store(0, AtOrd::Relaxed);
+        P_TOTAL.store(0, AtOrd::Relaxed);
+        P_FILES.store(0, AtOrd::Relaxed);
+        p_label("");
+    }
+}
+
 fn rename_long(from: &Path, to: &Path) -> Result<(), String> {
     let ok = unsafe {
         MoveFileExW(
@@ -311,6 +381,7 @@ fn trace(at: &str, source: &Path, staged: &Path, dest: &Path) {
 
 /// 从 after_stage 的下一步开始跑。resume 与首次执行共用。
 fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<(), String> {
+    let _pg = ProgressGuard;
     let source = PathBuf::from(&snap.source);
     let staged = PathBuf::from(&snap.staged);
     let dest = PathBuf::from(&snap.dest);
@@ -339,6 +410,7 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         journal.append("copy_start", serde_json::json!({"dest": snap.dest_staging, "files": snap.files, "bytes": snap.bytes}))?;
         let mut stats = copy::CopyStats::default();
         let started = std::time::Instant::now();
+        p_begin(snap.bytes);
         match copy::copy_tree(&staged, &dest_staging, &mut stats) {
             Ok(()) => {
                 journal.append(
@@ -359,6 +431,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     trace("after-copy", &source, &staged, &dest);
     // 3. 校验（一遍）
     if matches!(after_stage, "plan" | "reserved" | "renamed" | "copy_start" | "copy_done") {
+        P_PHASE.store(2, AtOrd::Relaxed);
+        p_label("校验：比大小 + 首尾 4 KB");
         let started = std::time::Instant::now();
         match copy::verify_tree(&staged, &dest_staging) {
             Ok(report) => {
@@ -381,6 +455,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     trace("after-verify", &source, &staged, &dest);
     // 4. 暂存名 → 正式名
     if matches!(after_stage, "plan" | "reserved" | "renamed" | "copy_start" | "copy_done" | "verify_done") {
+        P_PHASE.store(3, AtOrd::Relaxed);
+        p_label("改名、建指针、删旧副本");
         if util::exists(&dest) {
             let e = format!("目标已存在，拒绝覆盖：{}", dest.display());
             return Err(fail(journal, snap, "rename", e));
@@ -827,12 +903,16 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     let _ = journal.append("reserved", serde_json::json!({"known_folder": folder.id}));
 
     // 复制 → 校验 → 指过去 → 通知 → 删旧
+    let _pg = ProgressGuard;
+    p_begin(plan.bytes);
     let mut stats = copy::CopyStats::default();
     let dest_staging = PathBuf::from(&plan.dest_staging);
     if let Err(e) = copy::copy_tree(&current, &dest_staging, &mut stats) {
         let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": e}));
         return Err(format!("复制失败：{e}（原目录未动）"));
     }
+    P_PHASE.store(2, AtOrd::Relaxed);
+    p_label("校验：比大小 + 首尾 4 KB");
     let _ = journal.append(
         "copy_done",
         serde_json::json!({"files": stats.files, "bytes": stats.bytes, "aсl": 0, "acl": stats.acl_copied}),
@@ -964,8 +1044,12 @@ pub fn known_back(id: &str) -> Result<String, String> {
         return Err(format!("原位已经有目录：{}，不覆盖", origin.display()));
     }
 
+    let _pg = ProgressGuard;
+    p_begin(snap.bytes);
     let mut stats = copy::CopyStats::default();
     copy::copy_tree(&dest, &origin, &mut stats).map_err(|e| format!("复制回来失败：{e}（仍指向目标盘，未动）"))?;
+    P_PHASE.store(2, AtOrd::Relaxed);
+    p_label("校验：比大小 + 首尾 4 KB");
     let _ = journal.append(
         "back_copy_done",
         serde_json::json!({"files": stats.files, "bytes": stats.bytes, "acl": stats.acl_copied}),
