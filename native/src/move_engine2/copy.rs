@@ -31,7 +31,18 @@ extern "system" {
     fn CopyFileExW(
         existing: *const u16,
         new: *const u16,
-        progress: Option<unsafe extern "system" fn(i64, i64, *mut std::ffi::c_void, u32, u32) -> i32>,
+        progress: Option<
+            unsafe extern "system" fn(
+                i64,
+                i64,
+                i64,
+                u32,
+                u32,
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+            ) -> u32,
+        >,
         data: *mut std::ffi::c_void,
         cancel: *mut i32,
         flags: u32,
@@ -508,24 +519,6 @@ struct CancelGuard {
     flag: Option<Arc<AtomicBool>>,
 }
 
-unsafe extern "system" fn copy_progress(
-    _total: i64,
-    _transferred: i64,
-    data: *mut std::ffi::c_void,
-    _stream: u32,
-    _reason: u32,
-) -> i32 {
-    if data.is_null() {
-        return 0;
-    }
-    let flag = &*(data as *const AtomicBool);
-    if flag.load(Ordering::Relaxed) {
-        PROGRESS_CANCEL
-    } else {
-        0
-    }
-}
-
 fn copy_big(from: &Path, to: &Path, cancel: &CancelGuard) -> Result<(), String> {
     let src = unsafe {
         CreateFileW(
@@ -595,6 +588,13 @@ fn copy_big(from: &Path, to: &Path, cancel: &CancelGuard) -> Result<(), String> 
     result
 }
 
+fn copy_trace(at: &str, extra: &str) {
+    if std::env::var("DUSTLESS_TRACE").is_err() {
+        return;
+    }
+    eprintln!("copy-trace {at}: {extra}");
+}
+
 fn copy_file_impl(
     from: &Path,
     to: &Path,
@@ -606,29 +606,23 @@ fn copy_file_impl(
     if util::exists(to) {
         return Err(format!("目标文件已存在，拒绝覆盖：{}", to.display()));
     }
-    if big {
+    // 取消要能查：只要外面给了取消位，就走自写分块（每 4 MB 查一次），
+    // 不把进度回调交给系统去调——那条路在取消时不好收场。
+    if big || cancel.flag.is_some() {
         copy_big(from, to, cancel)?;
     } else {
-        let flag_ptr = cancel
-            .flag
-            .as_ref()
-            .map(|f| Arc::as_ptr(f) as *mut std::ffi::c_void)
-            .unwrap_or(std::ptr::null_mut());
         let ok = unsafe {
             CopyFileExW(
                 util::wide(&util::long_path(from).to_string_lossy()).as_ptr(),
                 util::wide(&util::long_path(to).to_string_lossy()).as_ptr(),
-                if flag_ptr.is_null() { None } else { Some(copy_progress) },
-                flag_ptr,
+                None,
+                std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 0,
             )
         } != 0;
         if !ok {
             let err = std::io::Error::last_os_error();
-            if cancel.flag.as_ref().map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
-                return Err("已取消（cancel）".into());
-            }
             return Err(format!("复制失败（{err}）：{}", from.display()));
         }
     }
@@ -879,8 +873,10 @@ pub fn copy_tree_opts(src: &Path, dst: &Path, stats: &mut CopyStats, opts: &Copy
         // 生产者在当前线程：建目录、派任务
         let r = produce(src, dst, opts, &q, &counters, &mut dirs, 0);
         produce_err = r.err();
+        copy_trace("produce-out", &format!("err={:?}", produce_err));
         q.close();
     });
+    copy_trace("scope-joined", &format!("cancelled={}", opts.cancelled()));
     let _ = cancel;
 
     let mut snap = counters.snapshot(workers);

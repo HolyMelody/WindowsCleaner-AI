@@ -642,6 +642,27 @@ pub fn rollback(journal: &Journal, snap: &Snapshot) -> Result<(), String> {
         problems.push(format!("源位置仍被占用，暂存目录保留在 {}", staged.display()));
     }
 
+    // 4. 已经搬完（暂存早被删掉）的情况：数据只在目标那一份，
+    //    回退就是把它搬回源位置——不是把目标删掉了事。
+    if !util::exists(&staged) && util::exists(&dest) && !util::exists(&source) && !util::is_reparse(&dest) {
+        let mut stats = copy::CopyStats::default();
+        let opts = copy_options(copy::tree_profile(&dest));
+        match copy::copy_tree_opts(&dest, &source, &mut stats, &opts) {
+            Ok(()) => {
+                let vopts = copy::CopyOptions { legacy: false, verify: copy::Verify::Size, ..opts.clone() };
+                match copy::verify_tree_opts(&dest, &source, &vopts) {
+                    Ok(_) => {
+                        if let Err(e) = remove_tree(&dest) {
+                            problems.push(format!("搬回完成但目标没清掉（{}）：{e}", dest.display()));
+                        }
+                    }
+                    Err(e) => problems.push(format!("搬回后校验不过（保留目标）：{e}")),
+                }
+            }
+            Err(e) => problems.push(format!("从目标搬回源位置失败（目标保留）：{e}")),
+        }
+    }
+
     if problems.is_empty() {
         journal.append("rolled_back", serde_json::json!({"ok": true}))?;
         Ok(())

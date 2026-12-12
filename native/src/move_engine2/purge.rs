@@ -276,16 +276,9 @@ pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, Strin
     })
 }
 
-/// POSIX 语义删除：一次调用把整棵树从命名空间摘掉。
-/// 不支持（老文件系统 / 目录非空被拒）时返回 Err，由调用方退回并行删。
-pub fn posix_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String> {
-    let started = std::time::Instant::now();
-    let (bytes, files, dirs) = if count_first {
-        let size = util::size_of(path, 60_000);
-        (size.bytes, size.files, size.dirs)
-    } else {
-        (0, 0, 0)
-    };
+/// 单个条目的 POSIX 删除：打 DELETE 权限的句柄，再让系统按 POSIX 语义摘链。
+/// 目录必须先清空：非空目录会被 NTFS 以 ERROR_DIR_NOT_EMPTY 拒掉，所以按深度倒序走。
+fn posix_remove(path: &Path, is_dir: bool) -> Result<(), std::io::Error> {
     let handle = unsafe {
         CreateFileW(
             util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
@@ -298,7 +291,7 @@ pub fn posix_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String>
         )
     };
     if handle.is_null() || handle as isize == -1 {
-        return Err(format!("打不开目录（DELETE）：{}", std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
     #[repr(C)]
     struct Disposition {
@@ -317,23 +310,59 @@ pub fn posix_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String>
     };
     let err = std::io::Error::last_os_error();
     unsafe { util::close_handle(handle) };
+    let _ = is_dir;
     if ok == 0 {
-        return Err(format!(
-            "POSIX 删除被拒（{err}）——目录非空或文件系统不支持，退回并行删"
-        ));
+        return Err(err);
     }
-    Ok(PurgeReport {
+    Ok(())
+}
+
+fn posix_walk(dir: &Path, rep: &mut PurgeReport, depth: u32) -> Result<(), String> {
+    if depth > 128 {
+        return Err("层级超过 128，可能成环".to_string());
+    }
+    let entries = std::fs::read_dir(util::long_path(dir)).map_err(|e| format!("读目录失败（{}）：{e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("枚举目录项失败：{e}"))?;
+        let child = dir.join(entry.file_name());
+        if util::is_reparse(&child) {
+            return Err(format!("树里有重解析点，POSIX 路不管，换兜底：{}", child.display()));
+        }
+        let meta = entry.metadata().map_err(|e| format!("读属性失败（{}）：{e}", child.display()))?;
+        if meta.is_dir() {
+            posix_walk(&child, rep, depth + 1)?;
+            posix_remove(&child, true).map_err(|e| format!("删目录失败（{}）：{e}", child.display()))?;
+            rep.dirs += 1;
+        } else if meta.is_file() {
+            posix_remove(&child, false).map_err(|e| format!("删文件失败（{}）：{e}", child.display()))?;
+            rep.files += 1;
+            rep.bytes += meta.len();
+        } else {
+            return Err(format!("不支持的条目类型：{}", child.display()));
+        }
+    }
+    Ok(())
+}
+
+/// POSIX 语义删除：深度倒序逐条摘链，最后摘根目录。
+/// 任何一步被系统拒绝（老文件系统 / 非 NTFS / 权限）都返回 Err，由调用方退回并行删。
+pub fn posix_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String> {
+    let started = std::time::Instant::now();
+    let mut rep = PurgeReport {
         mode: "posix".into(),
-        files,
-        dirs,
-        bytes,
-        failed: Vec::new(),
-        recoverable: false,
-        where_to: String::new(),
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        note: "FileDispositionInfoEx + POSIX_SEMANTICS，一次摘链，簇由 NTFS 后台回收".into(),
-        one_shot: true,
-    })
+        ..Default::default()
+    };
+    if count_first {
+        let _ = count_first; // 计数在删的过程中顺带做，不再预先扫一遍
+    }
+    posix_walk(path, &mut rep, 0)?;
+    posix_remove(path, true).map_err(|e| format!("删根目录被拒（{e}）——目录非空或文件系统不支持，退回并行删"))?;
+    rep.dirs += 1;
+    rep.recoverable = false;
+    rep.where_to = String::new();
+    rep.elapsed_ms = started.elapsed().as_millis() as u64;
+    rep.note = "FileDispositionInfoEx + POSIX_SEMANTICS，深度倒序逐条摘链，簇由 NTFS 后台回收".into();
+    Ok(rep)
 }
 
 // ── 并行逐文件删（兜底）──────────────────────────────────────────────────────
