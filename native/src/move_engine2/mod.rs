@@ -22,6 +22,7 @@ pub mod known;
 pub mod link;
 pub mod purge;
 pub mod target;
+pub mod txn;
 pub mod ui;
 
 // 索引层按约定单独放在 native/src/index/。主程序还没加 `mod index;`，
@@ -1176,6 +1177,25 @@ pub fn move2_cli(args: &[String]) -> bool {
     }
     if has(args, "--bench-delete") {
         bench::delete_cli(args);
+        return true;
+    }
+    if has(args, "--txn-list") {
+        for row in txn::txn_all() {
+            println!(
+                "{} [{}] {} | {} → {} | {} | {} | resume={} rollback={} back={} undo={}",
+                row.id,
+                row.kind.text(),
+                row.name,
+                row.from,
+                row.to,
+                row.stage,
+                row.size,
+                row.can_resume,
+                row.can_rollback,
+                row.can_back,
+                row.can_undo
+            );
+        }
         return true;
     }
     if !has(args, "--move2") {
