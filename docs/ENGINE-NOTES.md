@@ -233,6 +233,9 @@ struct TxnRow { kind: App|Dir|Known, id, name, from, to, stage, detail, size,
 - **后台任务不要直接持 UI 句柄**：见 P15。
 - **不要在没有基准的情况下声称"更快"**：改动前后必须同一目录、同一开关、同一台机。
 - **不要静默覆盖/合并**：目标存在就拒绝，重解析点就拒绝（P13）。
+- **取消位只在"人按下按钮"的那一处清，绝不在引擎入口清**：引擎入口 `clear_cancel()` 会把"准备阶段（扫体积、校验空间、抢锁）按下的取消"当场吃掉，界面表现就是"点了取消没反应"。正确分工是——界面按钮清一次 → 引擎入口只查 → 复制/校验的每个条目之前再查。（本机实测踩过：640 MB / 320 文件跨盘搬，700 ms 与 2500 ms 两次取消都被入口清掉，跑完全程。）
+- **取消要能自我证明**：说"已取消：源原样未动"必须同时满足三条可验证事实——源目录属性仍是 `Directory`（不是 `ReparsePoint`）、目标目录条目数 0、暂存目录不存在。只打印一句话不算。
+- **取消粒度 = 一个条目**：复制循环与校验循环都在 `for entry` 开头查位，宁可整单失败走回滚，也不交半棵树。
 - 工程默认值：单文件大通道阈值 256 MB；worker 上限 `min(4, 核)`；进度推送 100 ms 一次；索引内存上限 200 MB / 100 万文件。
 
 ---
@@ -240,7 +243,8 @@ struct TxnRow { kind: App|Dir|Known, id, name, from, to, stage, detail, size,
 ## 九、自检与基准方法（可复用）
 
 - 自检一律走 CLI/环境变量，不靠点界面：`--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|known-back|browser-cache>`、`--health*`、`OMNI_NO_SINGLE=1`、`OMNI_NO_UAC=1`、`DUSTLESS_TRACE=1`。
-- 新增基准口子（建议）：`--bench-index <盘>`、`--bench-copy <src> <dst> --files N --profile data|install --verify size|sample|full`、`--bench-delete <dir> --mode recycle|posix`、`--cancel-after 2s`。
+- 新增基准口子（建议）：`--bench-index <盘>`、`--bench-copy <src> <dst> --files N --profile data|install --verify size|sample|full`、`--bench-delete <dir> --mode recycle|posix`。
+- **取消自检口（已实现）**：`--move2 move <源> --to <目标根> --cancel-after <毫秒>`，在无人值守时验证取消链路。判据三条一起看：stdout 出现 `已取消：源目录原样未动，目标半成品已清掉`、`journal/<id>.jsonl` 末段是 `{"stage":"failed","data":{"cancelled":true,...}}` 紧跟 `{"stage":"rolled_back","data":{"ok":true}}`、现场 `Get-Item <源>` 属性仍是 `Directory` 且目标目录条目数为 0。
 - 基准输出统一 CSV：`项目,文件数,字节,秒,文件/秒,MB/秒`，落 `testlogs/`。
 - 真实测试目录：`D:\book`（几万文件的书库），**只读**使用。
 - 记录口径：字节用 MiB，速度写 MB/s，文件数按实际枚举数，不取整。

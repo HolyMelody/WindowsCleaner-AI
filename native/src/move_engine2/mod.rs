@@ -121,13 +121,33 @@ impl Drop for SourceLock {
 // ── 进度：给界面读的几个数 ─────────────────────────────────────────────────
 // 复制线程只往上写，界面每 300ms 读一次，不做回压；phase=0 表示没在搬。
 //   1 复制中 / 2 校验中 / 3 收尾（改名、建指针、删旧）
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering as AtOrd};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering as AtOrd};
 
 pub static P_PHASE: AtomicU8 = AtomicU8::new(0);
 pub static P_DONE: AtomicU64 = AtomicU64::new(0);
 pub static P_TOTAL: AtomicU64 = AtomicU64::new(0);
 pub static P_FILES: AtomicU64 = AtomicU64::new(0);
 static P_LABEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+// ── 取消 ──────────────────────────────────────────────────────────────────
+// 只置一个全局位，复制/校验循环在每个条目之前查一次；查到就整单返回 Err，
+// 走既有的回滚路径（删暂存、把源名字改回去）。所以"取消"不会留下半个文件，
+// 也不会让源处于半搬状态。
+static CANCEL: AtomicBool = AtomicBool::new(false);
+/// 取消标记串：上层只认它，不去解析中文文案
+pub const CANCEL_MSG: &str = "move-cancelled";
+
+pub fn request_cancel() {
+    CANCEL.store(true, AtOrd::SeqCst);
+}
+
+pub fn clear_cancel() {
+    CANCEL.store(false, AtOrd::SeqCst);
+}
+
+pub fn cancel_requested() -> bool {
+    CANCEL.load(AtOrd::SeqCst)
+}
 
 fn p_label(text: &str) {
     if let Ok(mut g) = P_LABEL.lock() {
@@ -387,6 +407,17 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     let dest = PathBuf::from(&snap.dest);
     let dest_staging = PathBuf::from(&snap.dest_staging);
     trace("enter", &source, &staged, &dest);
+    // 取消位由调用方在「开跑之前」清一次（execute / cmd_move / 界面按钮），
+    // 这里只查不查完就清——否则用户在准备阶段（扫体积、校验空间）按下的取消
+    // 会被入口这一下清掉，界面上就是"点了取消没反应"。
+    if cancel_requested() {
+        let msg = tidy(CANCEL_MSG.into());
+        let _ = journal.append(
+            "failed",
+            serde_json::json!({"stage": "plan", "error": msg, "cancelled": true}),
+        );
+        return Err(msg);
+    }
 
     // 1. 源 → 暂存名（同卷 rename，O(1)）
     if after_stage == "reserved" || after_stage == "plan" {
@@ -507,10 +538,25 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
 /// 失败收尾：先记账，再回滚。回滚也失败时把两段原因一起返回——
 /// 只报「回滚没退干净」会把真正的起因（比如建指针失败）盖掉，用户没法排查。
 fn fail(journal: &Journal, snap: &Snapshot, stage: &str, error: String) -> String {
-    let _ = journal.append("failed", serde_json::json!({"stage": stage, "error": error}));
+    let cancelled = error == CANCEL_MSG;
+    let error = tidy(error);
+    let _ = journal.append(
+        "failed",
+        serde_json::json!({"stage": stage, "error": error, "cancelled": cancelled}),
+    );
     match rollback(journal, snap) {
         Ok(()) => error,
         Err(rb) => format!("{error}；回滚未能退干净：{rb}"),
+    }
+}
+
+/// 取消是"按人的意思收手"，不是出错：内部标记换成一句人话，
+/// 界面上不能出现 move-cancelled 这种字。
+fn tidy(error: String) -> String {
+    if error == CANCEL_MSG {
+        "已取消：源目录原样未动，目标半成品已清掉".to_string()
+    } else {
+        error
     }
 }
 
@@ -610,8 +656,8 @@ fn rename_or_copy(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     let mut stats = copy::CopyStats::default();
-    copy::copy_tree(from, to, &mut stats)?;
-    copy::verify_tree(from, to)?;
+    copy::copy_tree(from, to, &mut stats).map_err(tidy)?;
+    copy::verify_tree(from, to).map_err(tidy)?;
     remove_tree(from)
 }
 
@@ -680,7 +726,17 @@ fn print_plan(plan: &MovePlan) {
     println!("  说明    {}", plan.note);
 }
 
-fn cmd_move(source: &str, to: Option<&str>, dry_run: bool) {
+/// `cancel_after`：自检用。多少毫秒后自动按一次「取消」，用来在没人守着的
+/// 命令行里验证取消链路（源是否原样、目标半成品是否清掉、事务是否记 cancelled）。
+fn cmd_move(source: &str, to: Option<&str>, dry_run: bool, cancel_after: Option<u64>) {
+    clear_cancel();
+    if let Some(ms) = cancel_after {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            println!("[自检] 到点，按下取消");
+            request_cancel();
+        });
+    }
     let source_path = PathBuf::from(source);
     let target_root = to.map(PathBuf::from);
     let plan = match prepare(&source_path, target_root.as_deref()) {
@@ -711,6 +767,7 @@ fn cmd_move(source: &str, to: Option<&str>, dry_run: bool) {
 }
 
 fn cmd_resume(id: &str) {
+    clear_cancel();
     let journal = Journal::for_id(id);
     let Some(snap) = journal.snapshot() else {
         println!("找不到快照：{id}");
@@ -849,6 +906,7 @@ fn cmd_known(folder_id: &str, to: &str) {
 
 /// 默认目录搬运动作，界面和 CLI 共用：成功给一句话，失败给原因。
 pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
+    clear_cancel();
     let Some(folder) = known::find(folder_id) else {
         return Err(format!(
             "未知的默认目录：{folder_id}（可用：desktop/downloads/music/pictures/videos/documents）"
@@ -908,7 +966,10 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     let mut stats = copy::CopyStats::default();
     let dest_staging = PathBuf::from(&plan.dest_staging);
     if let Err(e) = copy::copy_tree(&current, &dest_staging, &mut stats) {
-        let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": e}));
+        let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": tidy(e.clone())}));
+        if e == CANCEL_MSG {
+            return Err(tidy(e));
+        }
         return Err(format!("复制失败：{e}（原目录未动）"));
     }
     P_PHASE.store(2, AtOrd::Relaxed);
@@ -918,8 +979,11 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
         serde_json::json!({"files": stats.files, "bytes": stats.bytes, "aсl": 0, "acl": stats.acl_copied}),
     );
     if let Err(e) = copy::verify_tree(&current, &dest_staging) {
-        let _ = journal.append("failed", serde_json::json!({"stage": "verify", "error": e}));
+        let _ = journal.append("failed", serde_json::json!({"stage": "verify", "error": tidy(e.clone())}));
         let _ = remove_tree(&dest_staging);
+        if e == CANCEL_MSG {
+            return Err(tidy(e));
+        }
         return Err(format!("校验失败：{e}（原目录未动）"));
     }
     let _ = journal.append("verify_done", serde_json::json!({"files": stats.files}));
@@ -998,6 +1062,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// 所以必须先把文件复制回来、校验过，再改指向，最后才动副本。任何一步失败都保留现状，
 /// 最坏结果也只是「还指向目标盘」，不会丢文件。
 pub fn known_back(id: &str) -> Result<String, String> {
+    clear_cancel();
     let journal = Journal::for_id(id);
     let Some(snap) = journal.snapshot() else {
         return Err(format!("找不到这条事务的快照：{id}"));
@@ -1047,7 +1112,13 @@ pub fn known_back(id: &str) -> Result<String, String> {
     let _pg = ProgressGuard;
     p_begin(snap.bytes);
     let mut stats = copy::CopyStats::default();
-    copy::copy_tree(&dest, &origin, &mut stats).map_err(|e| format!("复制回来失败：{e}（仍指向目标盘，未动）"))?;
+    copy::copy_tree(&dest, &origin, &mut stats).map_err(|e| {
+        if e == CANCEL_MSG {
+            let _ = remove_tree(&origin);
+            return tidy(e);
+        }
+        format!("复制回来失败：{e}（仍指向目标盘，未动）")
+    })?;
     P_PHASE.store(2, AtOrd::Relaxed);
     p_label("校验：比大小 + 首尾 4 KB");
     let _ = journal.append(
@@ -1112,8 +1183,13 @@ pub fn move2_cli(args: &[String]) -> bool {
             None => println!("用法：--move2 check <路径>"),
         },
         Some("move") => match rest.first() {
-            Some(path) => cmd_move(path, value_of(args, "--to").as_deref(), has(args, "--dry-run")),
-            None => println!("用法：--move2 move <源目录> [--to <目标根>] [--dry-run]"),
+            Some(path) => cmd_move(
+                path,
+                value_of(args, "--to").as_deref(),
+                has(args, "--dry-run"),
+                value_of(args, "--cancel-after").and_then(|s| s.parse::<u64>().ok()),
+            ),
+            None => println!("用法：--move2 move <源目录> [--to <目标根>] [--dry-run] [--cancel-after <毫秒>]"),
         },
         Some("resume") => match value_of(args, "--id").or_else(|| rest.first().cloned()) {
             Some(id) => cmd_resume(&id),

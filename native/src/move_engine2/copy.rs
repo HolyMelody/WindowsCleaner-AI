@@ -350,6 +350,10 @@ pub fn copy_tree(src: &Path, dst: &Path, stats: &mut CopyStats) -> Result<(), St
 
     let entries = std::fs::read_dir(util::long_path(src)).map_err(|e| format!("读源目录失败（{}）：{e}", src.display()))?;
     for entry in entries {
+        // 取消粒度 = 一个条目：查到就整单失败，由上层删掉暂存并恢复源名字。
+        if crate::move_engine2::cancel_requested() {
+            return Err(crate::move_engine2::CANCEL_MSG.into());
+        }
         let entry = entry.map_err(|e| format!("枚举目录项失败：{e}"))?;
         let name = entry.file_name();
         let from = src.join(&name);
@@ -534,6 +538,10 @@ fn verify_dir(src: &Path, dst: &Path, report: &mut VerifyReport, depth: u32) -> 
     }
     let entries = std::fs::read_dir(util::long_path(src)).map_err(|e| format!("校验时读源失败：{e}"))?;
     for entry in entries {
+        // 校验阶段也认取消：这一段在大目录上是几十秒，不能只有复制能停。
+        if crate::move_engine2::cancel_requested() {
+            return Err(crate::move_engine2::CANCEL_MSG.into());
+        }
         let entry = entry.map_err(|e| format!("校验时枚举失败：{e}"))?;
         let name = entry.file_name();
         let from = src.join(&name);

@@ -247,7 +247,7 @@ export component Shell inherits Window {
     in-out property <bool> move2-busy: false;
     in-out property <float> move2-progress: 0;
     in-out property <string> move2-progress-text: "";
-    // 搬迁页的二级页签状态：0 搬一个目录 / 1 已知文件夹 / 2 最近事务
+    // 搬迁页的二级页签状态：0 应用（老清单原样）/ 1 任意目录 / 2 个人文件夹 / 3 事务
     in-out property <int> move2-tab: 0;
 
     callback move2-pick-root(string);
@@ -260,6 +260,7 @@ export component Shell inherits Window {
     callback move2-rescan();
     callback move2-select-tab(int);
     callback move2-move-known(string);
+    callback move2-cancel();
 
     // ── 权限（标题栏右上角那颗）──
     in-out property <bool> admin: false;
@@ -729,9 +730,23 @@ export component Shell inherits Window {
                     hint: root.move2-hint;
                     busy-procs: root.move2-busy-procs;
                     busy: root.move2-busy;
-            progress: root.move2-progress;
-            progress-text: root.move2-progress-text;
-                tab: root.move2-tab;
+                    progress: root.move2-progress;
+                    progress-text: root.move2-progress-text;
+                    tab: root.move2-tab;
+                    // 老引擎（软件搬家）从它自己那一页整体搬到「应用」这一屏：
+                    // 数据仍是 move-*，只在这里换个名字挂上去，Rust 侧一行不改也能显示。
+                    apps: root.move-apps;
+                    records: root.move-records;
+                    drives: root.move-drives;
+                    app-busy: root.move-busy;
+                    app-progress: root.move-progress;
+                    app-hint: root.move-hint;
+                    app-picked: root.move-picked;
+                    app-drive: root.move-drive;
+                    app-name: root.move-name;
+                    app-path: root.move-path;
+                    app-size: root.move-size;
+                    app-moved: root.move-moved;
                     pick-root(r) => { root.move2-pick-root(r); }
                     choose-root => { root.move2-choose-root(); }
                     check-source => { root.move2-check-source(); }
@@ -742,6 +757,12 @@ export component Shell inherits Window {
                     rescan => { root.move2-rescan(); }
                     move-known(k) => { root.move2-move-known(k); }
                     select-tab(t) => { root.move2-select-tab(t); }
+                    app-pick(i) => { root.move-pick(i); }
+                    app-pick-drive(i) => { root.move-drive-index(i); }
+                    app-start => { root.move-start(); }
+                    app-undo(k) => { root.move-undo(k); }
+                    app-rescan => { root.move-rescan(); }
+                    cancel-run => { root.move2-cancel(); }
                 }
 
                 if root.page == 4 : GuizangPane {

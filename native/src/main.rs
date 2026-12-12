@@ -466,6 +466,9 @@ static ZIDU_TOOLS: std::sync::OnceLock<std::sync::Mutex<Vec<ai_tools::Tool>>> =
 static ZIDU_AI_CHECK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, bool>>> =
     std::sync::OnceLock::new();
 static ZIDU_AI_STARTED: AtomicBool = AtomicBool::new(false);
+// 正在跑的旧引擎搬迁（软件搬家）的进度句柄：界面上的「取消」要能拿到它才能置位。
+// 新引擎的取消是 move_engine2 里的一个全局位，不需要在这里持有。
+static CUR_MOVE_JOB: Mutex<Option<move_engine::Progress>> = Mutex::new(None);
 static ZIDU_MEASURED: AtomicBool = AtomicBool::new(false);
 
 static ZIDU_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
@@ -2481,7 +2484,28 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_move2_select_tab(move |tab| {
             if let Some(ui) = weak.upgrade() {
-                ui.set_move2_tab(tab.clamp(0, 2));
+                ui.set_move2_tab(tab.clamp(0, 3));
+            }
+        });
+
+        // 「取消」：只置位，不在这里等收尾。
+        // 旧引擎（软件搬家）把位放在它自己的 Progress 上，复制循环每个文件前查一次；
+        // 新引擎（目录搬迁）查的是 move_engine2 的全局位，查到就整单回滚。
+        // 所以按下去之后源不会半搬，目标半成品会被清掉，事务里留一条可续的记录。
+        let weak = ui.as_weak();
+        ui.on_move2_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_move_busy() {
+                if let Ok(slot) = CUR_MOVE_JOB.lock() {
+                    if let Some(job) = slot.as_ref() {
+                        job.cancel();
+                    }
+                }
+                ui.set_move_hint("正在取消：当前这个文件写完就停，源目录不动".into());
+            }
+            if ui.get_move2_busy() {
+                move_engine2::request_cancel();
+                ui.set_move2_progress_text("正在取消：当前这一项做完就停".into());
             }
         });
 
@@ -2759,6 +2783,9 @@ where
     if ui.get_move2_busy() {
         return;
     }
+    // 取消位每次开跑清一次：清的时机在这里（按钮按下的那一瞬），
+    // 不在引擎入口——引擎入口再清一次会把"准备阶段就按取消"吃掉。
+    move_engine2::clear_cancel();
     ui.set_move2_busy(true);
     ui.set_move2_hint(label.into());
     ui.set_move2_progress(0.0);
@@ -3162,14 +3189,25 @@ fn goto(ui: &Shell, page: i32) {
         PAGE_MOVE2 => {
             ui.set_page_name("搬迁".into());
             fill_move2(ui);
-            // 自检口子：--move-tab 2 直接落到「最近事务」，用来看二级页的排版
+            // 「应用」这一页就是把老引擎那套清单摆进来，所以进页时顺手把它喂饱，
+            // 不再要求用户先去别处点一次「扫描」。
+            if ui.get_move_drives().row_count() == 0 {
+                load_move_drives(ui);
+            }
+            if ui.get_move_apps().row_count() == 0 && !ui.get_move_busy() {
+                start_move_scan(ui.as_weak());
+            }
+            if ui.get_move_records().row_count() == 0 {
+                refresh_move_records(ui.as_weak());
+            }
+            // 自检口子：DUSTLESS_MOVE_TAB=0..3 直接落到对应二级页，用来看排版
             if let Ok(tab) = std::env::var("DUSTLESS_MOVE_TAB") {
                 if let Ok(n) = tab.parse::<i32>() {
-                    ui.set_move2_tab(n.clamp(0, 2));
+                    ui.set_move2_tab(n.clamp(0, 3));
                 }
             }
             if ui.get_move2_hint().is_empty() && ui.get_move2_sel_path().is_empty() {
-                ui.set_move2_hint("三页分工：搬一个目录 / 已知文件夹 / 最近事务——搬过的都记在「最近事务」里，可单项搬回".into());
+                ui.set_move2_hint("四页分工：应用 / 任意目录 / 个人文件夹 / 事务——搬过的都记在「事务」里，可单项搬回".into());
             }
         }
         _ => return,
@@ -3819,7 +3857,19 @@ fn start_move_scan(weak: slint::Weak<Shell>) {
                 name: item.display_name.clone().into(),
                 path: item.display_path.clone().into(),
                 size: human(item.size_bytes).into(),
-                state: if item.is_moved { "已搬移".into() } else { "".into() },
+                state: if item.is_moved {
+                    // 只写「已搬移」等于没说清搬去了哪儿。源路径此时是 junction，
+                    // 读一次链接目标就能把盘符带上；读不到就退回三个字，不编。
+                    let raw = std::fs::read_link(format!("\\\\?\\{}", item.source_path))
+                        .ok()
+                        .map(|p| p.to_string_lossy().trim_start_matches("\\\\?\\").to_string());
+                    match raw.and_then(|p| p.split('\\').next().map(|s| s.to_string())) {
+                        Some(drive) if !drive.is_empty() => format!("已搬移 · {drive}").into(),
+                        _ => "已搬移".into(),
+                    }
+                } else {
+                    "".into()
+                },
                 moved: item.is_moved,
                 src: item.source_path.clone().into(),
             })
@@ -3872,6 +3922,9 @@ fn run_move_job(
     ui.set_move_hint(format!("搬到 {drive} 中，别关窗口…").into());
 
     let progress = move_engine::Progress::default();
+    if let Ok(mut slot) = CUR_MOVE_JOB.lock() {
+        *slot = Some(progress.clone());
+    }
     let done = Arc::new(AtomicBool::new(false));
     let p2 = progress.clone();
     let done2 = done.clone();
@@ -3880,6 +3933,9 @@ fn run_move_job(
         let result = move_engine::move_software(&p2, key, src, drive, name, None);
         done2.store(true, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(move || {
+            if let Ok(mut slot) = CUR_MOVE_JOB.lock() {
+                *slot = None;
+            }
             if let Some(ui) = weak2.upgrade() {
                 ui.set_move_busy(false);
                 ui.set_move_progress(1.0);
@@ -3939,11 +3995,17 @@ fn run_undo_job(weak: slint::Weak<Shell>, key: String, source: String) {
     ui.set_move_progress(0.0);
     ui.set_move_hint("正在搬回原位…".into());
     let progress = move_engine::Progress::default();
+    if let Ok(mut slot) = CUR_MOVE_JOB.lock() {
+        *slot = Some(progress.clone());
+    }
     let p2 = progress.clone();
     let weak2 = weak.clone();
     std::thread::spawn(move || {
         let result = move_engine::undo_software_move(&p2, key, source);
         let _ = slint::invoke_from_event_loop(move || {
+            if let Ok(mut slot) = CUR_MOVE_JOB.lock() {
+                *slot = None;
+            }
             if let Some(ui) = weak2.upgrade() {
                 ui.set_move_busy(false);
                 ui.set_move_progress(1.0);

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use winreg::enums::*;
@@ -85,6 +85,10 @@ struct MoveManifest {
 pub struct Progress {
     percent: Arc<AtomicU64>,
     status: Arc<Mutex<String>>,
+    // 取消标记：界面上那颗「取消」只置这个位，真正的收尾在复制循环里做
+    // （每个文件前查一次），这样取消永远发生在两次文件操作之间，
+    // 不会留下"半个文件"这种说不清的状态。
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Progress {
@@ -97,6 +101,14 @@ impl Progress {
             .lock()
             .map(|text| text.clone())
             .unwrap_or_default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     fn emit<S: serde::Serialize>(&self, _event: &str, payload: S) -> Result<(), ()> {
@@ -609,6 +621,9 @@ fn directory_contents_equal(left: &Path, right: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 取消时抛出的标记串：上层只认它，不去解析错误文案
+const CANCELLED: &str = "move-cancelled";
+
 fn copy_directory(
     app: &Progress,
     source: &Path,
@@ -624,6 +639,10 @@ fn copy_directory(
     fs::create_dir(target)
         .map_err(|error| format!("无法创建目录 {}: {error}", target.display()))?;
     for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        // 每个条目之前查一次取消：粒度是"一个文件"，不做半个文件的中间态。
+        if app.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
         let entry = entry.map_err(|error| error.to_string())?;
         let from = entry.path();
         let to = target.join(entry.file_name());
@@ -1109,7 +1128,14 @@ pub fn move_software(
         let mut copied = 0;
         if let Err(error) = copy_directory(app, &source, &staging, total_size, &mut copied, &key) {
             let _ = fs::remove_dir_all(&staging);
+            if error == CANCELLED {
+                return Err("已取消：源目录原样未动，目标半成品已清掉".into());
+            }
             return Err(format!("复制未完成，源目录保持原样: {error}"));
+        }
+        if app.is_cancelled() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err("已取消：源目录原样未动，目标半成品已清掉".into());
         }
         if !directory_contents_equal(&source, &staging)? {
             let _ = fs::remove_dir_all(&staging);
