@@ -22,6 +22,12 @@ pub mod link;
 pub mod target;
 pub mod ui;
 
+// 索引层按约定单独放在 native/src/index/。主程序还没加 `mod index;`，
+// 这里用 path 把它拉进来；等接线方在主程序写上一行 `mod index;`，删掉下面这行即可
+// （两边同时存在会把同一份代码编两遍）。
+#[path = "../index/mod.rs"]
+pub mod index;
+
 use std::path::{Path, PathBuf};
 
 use crate::health::util;
@@ -1088,6 +1094,11 @@ pub fn known_back(id: &str) -> Result<String, String> {
 }
 
 pub fn move2_cli(args: &[String]) -> bool {
+    // 索引基准：不要求带 --move2，主程序把参数原样递过来就行
+    if has(args, "--bench-index") {
+        index::bench::run(args);
+        return true;
+    }
     if !has(args, "--move2") {
         return false;
     }
