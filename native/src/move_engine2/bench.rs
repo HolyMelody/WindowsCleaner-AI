@@ -29,7 +29,7 @@ fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a.eq_ignore_ascii_case(flag))
 }
 
-fn positional_after(args: &[String], flag: &str, take: usize) -> Vec<String> {
+pub fn positional_after(args: &[String], flag: &str, take: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut started = false;
     for a in args {
@@ -171,10 +171,11 @@ pub fn copy_cli(args: &[String]) {
         ),
         Err(e) => println!("  校验失败：{e}"),
     }
+    print_breakdown(&stats, copy_ms);
     println!("  合计 {} ms", total_ms);
 
     let line = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{:.1}\n",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{:.1},{},{},{},{},{},{},{},{}\n",
         now_text(),
         src,
         dest.display(),
@@ -190,15 +191,55 @@ pub fn copy_cli(args: &[String]) {
         verify_ms,
         total_ms,
         fps,
-        mbps
+        mbps,
+        stats.produce_us,
+        stats.wait_us / stats.workers.max(1),
+        stats.open_us / stats.workers.max(1),
+        stats.io_us / stats.workers.max(1),
+        stats.meta_us / stats.workers.max(1),
+        stats.stat_us / stats.workers.max(1),
+        stats.tick_us / stats.workers.max(1),
+        stats.finish_us
     );
     csv_append(
         Path::new("testlogs/bench-copy.csv"),
-        "ts,src,dst,engine,profile,verify,workers,files,bytes,dirs,streams,copy_ms,verify_ms,total_ms,fps,mbps\n",
+        "ts,src,dst,engine,profile,verify,workers,files,bytes,dirs,streams,copy_ms,verify_ms,total_ms,fps,mbps,produce_us,wait_us,open_us,io_us,meta_us,stat_us,tick_us,finish_us\n",
         &line,
     );
 
     let _ = std::fs::remove_dir_all(util::long_path(&dest));
+}
+
+/// 把分段计时折算成「占墙钟多少」：worker 段是累加值，除以线程数才是墙钟口径。
+fn print_breakdown(stats: &copy::CopyStats, copy_ms: u64) {
+    let wall = (copy_ms as f64).max(1.0);
+    let w = stats.workers.max(1) as f64;
+    let pct = |us: u64, divide: f64| us as f64 / 1000.0 / divide / wall * 100.0;
+    println!(
+        "  分段（占墙钟）：生产 {:.0}% · 空等 {:.0}% · 存在检查 {:.0}% · 读写 {:.0}% · 元数据 {:.0}% · 读属性 {:.0}% · 回调 {:.0}% · 收尾 {:.0}% · 时间戳收尾 {:.0}% · 任务总时长 {:.0}%",
+        pct(stats.produce_us, 1.0),
+        pct(stats.wait_us, w),
+        pct(stats.open_us, w),
+        pct(stats.io_us, w),
+        pct(stats.meta_us, w),
+        pct(stats.stat_us, w),
+        pct(stats.tick_us, w),
+        pct(stats.finish_us, 1.0),
+        pct(stats.times_all_us, 1.0),
+        pct(stats.task_us, w)
+    );
+    println!(
+        "  分段（原值，µs）：生产 {} · 空等 {} · 存在检查 {} · 读写 {} · 元数据 {} · 读属性 {} · 回调 {} · 收尾 {}（worker 项已 ÷{}）",
+        stats.produce_us,
+        stats.wait_us / stats.workers.max(1),
+        stats.open_us / stats.workers.max(1),
+        stats.io_us / stats.workers.max(1),
+        stats.meta_us / stats.workers.max(1),
+        stats.stat_us / stats.workers.max(1),
+        stats.tick_us / stats.workers.max(1),
+        stats.finish_us,
+        stats.workers.max(1)
+    );
 }
 
 /// 取消：用真事务（prepare + execute），N 秒后按停。

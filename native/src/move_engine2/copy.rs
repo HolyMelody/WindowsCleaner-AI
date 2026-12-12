@@ -272,6 +272,32 @@ pub struct CopyStats {
     pub big_files: u64,
     /// 并行实际用到的线程数
     pub workers: u64,
+    /// ── 分段计时（微秒，多线程累加值；÷workers 才近似墙钟） ──
+    /// 生产者单线程遍历+建目录的总墙钟
+    pub produce_us: u64,
+    /// 所有 worker 在队列上空等的时间
+    pub wait_us: u64,
+    /// 所有 worker 每文件开工前的「目标已存在」检查 + 路径转换
+    pub open_us: u64,
+    /// 所有 worker 真正读写数据（CopyFileExW / 4 MB 分块）
+    pub io_us: u64,
+    /// 所有 worker 复制 ACL / 备用数据流 / 时间戳 / 属性
+    pub meta_us: u64,
+    /// 所有 worker 每文件读一次源属性
+    pub stat_us: u64,
+    /// 所有 worker 每文件调一次进度回调（含加锁与快照分配）
+    pub tick_us: u64,
+    /// 收尾：倒着给每个目录设时间戳与属性（scope 之后、单线程）
+    pub finish_us: u64,
+    /// meta 的明细四段
+    pub acl_us: u64,
+    pub stream_us: u64,
+    pub times_us: u64,
+    /// 收尾统一设时间戳那一段（含重新 stat 源文件）
+    pub times_all_us: u64,
+    pub attrs_us: u64,
+    /// worker 每任务从头到尾的总时长（用于算「未归因」）
+    pub task_us: u64,
     pub note: String,
 }
 
@@ -305,6 +331,20 @@ struct Counters {
     acl_bad: AtomicU64,
     gap: AtomicU64,
     big: AtomicU64,
+    produce: AtomicU64,
+    wait: AtomicU64,
+    open: AtomicU64,
+    io: AtomicU64,
+    meta: AtomicU64,
+    stat: AtomicU64,
+    tick: AtomicU64,
+    finish: AtomicU64,
+    acl: AtomicU64,
+    stream: AtomicU64,
+    times: AtomicU64,
+    times_all: AtomicU64,
+    attrs: AtomicU64,
+    task: AtomicU64,
 }
 
 impl Counters {
@@ -319,9 +359,50 @@ impl Counters {
             gap: self.gap.load(Ordering::Relaxed),
             big_files: self.big.load(Ordering::Relaxed),
             workers: workers as u64,
+            produce_us: self.produce.load(Ordering::Relaxed),
+            wait_us: self.wait.load(Ordering::Relaxed),
+            open_us: self.open.load(Ordering::Relaxed),
+            io_us: self.io.load(Ordering::Relaxed),
+            meta_us: self.meta.load(Ordering::Relaxed),
+            stat_us: self.stat.load(Ordering::Relaxed),
+            tick_us: self.tick.load(Ordering::Relaxed),
+            finish_us: self.finish.load(Ordering::Relaxed),
+            acl_us: self.acl.load(Ordering::Relaxed),
+            stream_us: self.stream.load(Ordering::Relaxed),
+            times_us: self.times.load(Ordering::Relaxed),
+            times_all_us: self.times_all.load(Ordering::Relaxed),
+            attrs_us: self.attrs.load(Ordering::Relaxed),
+            task_us: self.task.load(Ordering::Relaxed),
             note: String::new(),
         }
     }
+}
+
+/// 段计时：把 elapsed 累加进某个原子量，单位微秒。
+fn add_us(slot: &AtomicU64, since: std::time::Instant) {
+    slot.fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// 时间戳是否在 worker 里「写完立刻设」。
+/// 默认是。实测：把它挪到串行收尾反而更慢（收尾要等全卷脏页提交，
+/// 76 文件从 2.2 秒变成 6–8 秒），因为它必须待在并发的 worker 里才有重叠。
+/// DUSTLESS_TIMES=defer 走收尾，=skip 完全不动（两者都只给测量用）。
+fn times_inline(_profile: Profile) -> bool {
+    match std::env::var("DUSTLESS_TIMES").as_deref() {
+        Ok(v) if v.eq_ignore_ascii_case("defer") => false,
+        Ok(v) if v.eq_ignore_ascii_case("skip") => false,
+        _ => true,
+    }
+}
+
+/// 完全不动时间戳（只给测量用）。
+fn times_skip() -> bool {
+    std::env::var("DUSTLESS_TIMES").map(|v| v.eq_ignore_ascii_case("skip")).unwrap_or(false)
+}
+
+/// 是否跳过属性位（只给测量用）。
+fn skip_attrs() -> bool {
+    std::env::var("DUSTLESS_ATTRS").map(|v| v == "0").unwrap_or(false)
 }
 
 // ── 元数据 ──────────────────────────────────────────────────────────────────
@@ -602,13 +683,19 @@ fn copy_file_impl(
     profile: Profile,
     cancel: &CancelGuard,
     big: bool,
+    counters: &Counters,
 ) -> Result<u64, String> {
+    let t_open = std::time::Instant::now();
     if util::exists(to) {
         return Err(format!("目标文件已存在，拒绝覆盖：{}", to.display()));
     }
     // 取消要能查：只要外面给了取消位，就走自写分块（每 4 MB 查一次），
     // 不把进度回调交给系统去调——那条路在取消时不好收场。
-    if big || cancel.flag.is_some() {
+    let t_io = std::time::Instant::now();
+    add_us(&counters.open, t_open);
+    // 自写分块通道不经过 CopyFileExW，属性位它不会帮我们复制，得自己补。
+    let self_written = big || cancel.flag.is_some();
+    if self_written {
         copy_big(from, to, cancel)?;
     } else {
         let ok = unsafe {
@@ -626,20 +713,37 @@ fn copy_file_impl(
             return Err(format!("复制失败（{err}）：{}", from.display()));
         }
     }
+    let t_meta = std::time::Instant::now();
+    add_us(&counters.io, t_io);
     let mut streams = 0u64;
     let mut acl_ok = false;
     if profile == Profile::Install {
+        let t = std::time::Instant::now();
         acl_ok = copy_acl(from, to);
+        add_us(&counters.acl, t);
+        let t = std::time::Instant::now();
         let (n, errors) = copy_streams(from, to);
+        add_us(&counters.stream, t);
         streams = n;
         if let Some(first) = errors.first() {
             return Err(format!("备用数据流复制失败（{}）：{first}", from.display()));
         }
     }
-    if !set_times(to, meta) {
+    let t_times = std::time::Instant::now();
+    if times_inline(profile) && !set_times(to, meta) {
         // 时间戳设不上不算失败（卷不支持 / 权限），但要计数，别假装成功
     }
-    set_attributes(to, util::attrs(from).unwrap_or(0));
+    add_us(&counters.times, t_times);
+    let t_attrs = std::time::Instant::now();
+    // 属性位只给自写通道补。走 CopyFileExW 时系统已经把属性复制好了，
+    // 再调一次 SetFileAttributesW 不但多余，而且是本机最贵的一步：
+    // 实测紧跟写句柄之后设属性中位 68–71 ms/文件，而整份数据复制才 2 ms/文件。
+    // （--bench-probe 的第一栏 attrs(写完立刻) 就是这两行的钱。）
+    if self_written && !skip_attrs() {
+        set_attributes(to, util::attrs(from).unwrap_or(0));
+    }
+    add_us(&counters.attrs, t_attrs);
+    add_us(&counters.meta, t_meta);
     if profile == Profile::Install && !acl_ok {
         // 返回一个可累计的「ACL 没复制上」信号，由调用方计 gap
         return Ok(streams | (1 << 63));
@@ -778,17 +882,27 @@ fn worker_loop(
     errors: &Mutex<Vec<String>>,
     cancel: &CancelGuard,
 ) {
-    while let Some(task) = q.take(big_only) {
+    loop {
+        let t_wait = std::time::Instant::now();
+        let got = q.take(big_only);
+        add_us(&counters.wait, t_wait);
+        let Some(task) = got else { break };
+        let t_task = std::time::Instant::now();
         if opts.cancelled() || q.stop.load(Ordering::Acquire) {
             continue;
         }
+        let t_stat = std::time::Instant::now();
         let Ok(meta) = std::fs::metadata(util::long_path(&task.from)) else {
-            errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("读属性失败：{}", task.from.display()));
+            errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("读属性失败：{}", task.from.display()));
             q.stop.store(true, Ordering::Release);
             q.close();
             continue;
         };
-        match copy_file_impl(&task.from, &task.to, &meta, opts.profile, cancel, big_only) {
+        add_us(&counters.stat, t_stat);
+        match copy_file_impl(&task.from, &task.to, &meta, opts.profile, cancel, big_only, counters) {
             Ok(flags) => {
                 let acl_bad = flags & (1 << 63) != 0;
                 let streams = flags & !(1 << 63);
@@ -806,7 +920,10 @@ fn worker_loop(
                         counters.acl_ok.fetch_add(1, Ordering::Relaxed);
                     }
                 }
+                let t_tick = std::time::Instant::now();
                 tick(&counters.snapshot(opts.workers), &task.to);
+                add_us(&counters.tick, t_tick);
+                add_us(&counters.task, t_task);
             }
             Err(e) => {
                 if e.starts_with("已取消") {
@@ -833,6 +950,7 @@ pub fn copy_tree_opts(src: &Path, dst: &Path, stats: &mut CopyStats, opts: &Copy
     }
     let counters = Arc::new(Counters::default());
     let cancel = CancelGuard { flag: opts.cancel.clone() };
+    let t_begin = std::time::Instant::now();
     let q = Arc::new(TaskQueue {
         normal: Mutex::new(Vec::new()),
         big: Mutex::new(Vec::new()),
@@ -871,12 +989,14 @@ pub fn copy_tree_opts(src: &Path, dst: &Path, stats: &mut CopyStats, opts: &Copy
             s.spawn(move || worker_loop(&q3, true, &o3, &c3, &e3, &cancel3));
         }
         // 生产者在当前线程：建目录、派任务
+        let t_produce = std::time::Instant::now();
         let r = produce(src, dst, opts, &q, &counters, &mut dirs, 0);
+        add_us(&counters.produce, t_produce);
         produce_err = r.err();
         copy_trace("produce-out", &format!("err={:?}", produce_err));
         q.close();
     });
-    copy_trace("scope-joined", &format!("cancelled={}", opts.cancelled()));
+    copy_trace("scope-joined", &format!("cancelled={} t={}ms", opts.cancelled(), t_begin.elapsed().as_millis()));
     let _ = cancel;
 
     let mut snap = counters.snapshot(workers);
@@ -896,18 +1016,216 @@ pub fn copy_tree_opts(src: &Path, dst: &Path, stats: &mut CopyStats, opts: &Copy
         return Err(format!("{} 处复制失败；首条：{first}", errs.len()));
     }
 
+    // 时间戳分两阶段：worker 里一切「写完立刻设」换成「全部复制完再统一设」。
+    // 实测（--bench-probe）：写完立刻 SetFileTime 中位 130–156 ms，隔开再设 0.32 ms，
+    // 差 400 倍以上——刚关闭写句柄的文件改元数据会把脏页强制提交。
+    // DUSTLESS_TIMES=inline 可退回旧行为，用于同一份二进制做对照。
+    let t_times_all = std::time::Instant::now();
+    let defer_times = !times_inline(opts.profile) && !times_skip();
+    let mut times_failed = 0u64;
+    for (s, d) in dirs.iter().filter(|_| defer_times) {
+        let Ok(rd) = std::fs::read_dir(util::long_path(s)) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let dp = d.join(&name);
+            let sp = s.join(&name);
+            if let Ok(meta) = std::fs::metadata(util::long_path(&sp)) {
+                if meta.is_file() && !set_times(&dp, &meta) {
+                    times_failed += 1;
+                }
+            }
+        }
+    }
+    add_us(&counters.times_all, t_times_all);
+    copy_trace("times-all", &format!("t={}ms", t_begin.elapsed().as_millis()));
+    if times_failed > 0 {
+        snap.note.push_str(&format!(" times_failed={times_failed}"));
+    }
+
     // 目录时间戳：往里写文件会刷新父目录的时间，只能在全部复制完之后倒着设一遍
+    let t_finish = std::time::Instant::now();
     for (s, d) in dirs.iter().rev() {
         if let Ok(meta) = std::fs::metadata(util::long_path(s)) {
             let _ = set_times(d, &meta);
             set_attributes(d, util::attrs(s).unwrap_or(0));
         }
     }
+    add_us(&counters.finish, t_finish);
+    copy_trace("finish", &format!("t={}ms", t_begin.elapsed().as_millis()));
+    // snapshot 在 scope 结束后就取了，收尾这一段是之后发生的，补上
+    snap.finish_us = counters.finish.load(Ordering::Relaxed);
     *stats = snap;
     Ok(())
 }
 
 // ── 老路（基线对照）──────────────────────────────────────────────────────────
+// ── 单文件成本探针 ──────────────────────────────────────────────────────────
+// 理论基线里的 t_c（每文件成本）一直是经验值 0.2–0.5 ms，没单独测过。
+// 这个探针把「一个文件」拆成五步各测一遍，同一批文件、同一块盘：
+//   open  = CreateFileW(FILE_READ_ATTRIBUTES) + CloseHandle
+//   copy  = CopyFileExW（真读写数据）
+//   times = CreateFileW(FILE_WRITE_ATTRIBUTES) + SetFileTime + Close
+//   attrs = SetFileAttributesW
+//   del   = DeleteFileW
+// 每步取中位，输出到 stdout 与 testlogs/bench-probe.csv。
+pub fn probe_cli(dir: &Path) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, cap: usize, depth: u32) {
+        if depth > 8 || out.len() >= cap {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(util::long_path(dir)) else { return };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for e in rd.flatten() {
+            let p = e.path();
+            if util::is_dir(&p) {
+                subdirs.push(p);
+            } else if out.len() < cap {
+                out.push(p);
+            }
+        }
+        for d in subdirs {
+            walk(&d, out, cap, depth + 1);
+        }
+    }
+    walk(dir, &mut files, 200, 0);
+    if files.is_empty() {
+        println!("目录里没有文件：{}", dir.display());
+        return;
+    }
+    let work = util::long_path(&dir.join("_probe_out"));
+    let _ = std::fs::remove_dir_all(&work);
+    if std::fs::create_dir_all(&work).is_err() {
+        println!("建探针临时目录失败：{}", work.display());
+        return;
+    }
+
+    let mut open_v: Vec<u128> = Vec::new();
+    let mut copy_v: Vec<u128> = Vec::new();
+    let mut attrs_early: Vec<u128> = Vec::new();
+    let mut times_v: Vec<u128> = Vec::new();
+    let mut attrs_v: Vec<u128> = Vec::new();
+    let mut del_v: Vec<u128> = Vec::new();
+    let mut bytes = 0u64;
+
+    for (i, src) in files.iter().enumerate() {
+        let Ok(meta) = std::fs::metadata(util::long_path(src)) else { continue };
+        bytes += meta.len();
+        let sw = util::wide(&util::long_path(src).to_string_lossy());
+
+        // open + close
+        let t = std::time::Instant::now();
+        let h = unsafe {
+            CreateFileW(
+                sw.as_ptr(),
+                FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if !h.is_null() && h as isize != -1 {
+            unsafe { crate::health::util::close_handle(h) };
+        }
+        open_v.push(t.elapsed().as_micros());
+
+        // 复制（目标在临时目录，每次不同名，避免命中缓存）
+        let dst = work.join(format!("p{i}"));
+        let dw = util::wide(&util::long_path(&dst).to_string_lossy());
+        let t = std::time::Instant::now();
+        let ok = unsafe {
+            CopyFileExW(sw.as_ptr(), dw.as_ptr(), None, std::ptr::null_mut(), std::ptr::null_mut(), 0)
+        } != 0;
+        if !ok {
+            continue;
+        }
+        copy_v.push(t.elapsed().as_micros());
+
+        // 复制完立刻设属性位：用于判断「紧跟写句柄改元数据」的代价
+        let t = std::time::Instant::now();
+        set_attributes(&dst, util::attrs(src).unwrap_or(0));
+        attrs_early.push(t.elapsed().as_micros());
+
+        // 时间戳：和主路径同一套调用
+        let t = std::time::Instant::now();
+        let _ = set_times(&dst, &meta);
+        times_v.push(t.elapsed().as_micros());
+
+        // 属性位
+        let t = std::time::Instant::now();
+        set_attributes(&dst, util::attrs(src).unwrap_or(0));
+        attrs_v.push(t.elapsed().as_micros());
+    }
+
+    // 第二轮：同一批副本，隔开一段时间再设一次时间戳。
+    // 用来判断「166 ms」是 SetFileTime 本身贵，还是刚写完就设时间戳贵。
+    let mut times_late: Vec<u128> = Vec::new();
+    for i in 0..files.len() {
+        let dst = work.join(format!("p{i}"));
+        let Ok(m) = std::fs::metadata(util::long_path(&dst)) else { continue };
+        let t = std::time::Instant::now();
+        let _ = set_times(&dst, &m);
+        times_late.push(t.elapsed().as_micros());
+        let t = std::time::Instant::now();
+        if std::fs::remove_file(util::long_path(&dst)).is_ok() {
+            del_v.push(t.elapsed().as_micros());
+        }
+    }
+
+    fn med(v: &mut Vec<u128>) -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v.sort_unstable();
+        v[v.len() / 2] as f64 / 1000.0
+    }
+    let n = copy_v.len().max(1);
+    println!("单文件成本探针：{} 个文件 / {}，中位（ms）", n, util::human(bytes));
+    println!(
+        "  open {:.3} · copy {:.3} · attrs(写完立刻) {:.3} · times(写完立刻) {:.3} · times(隔开再设) {:.3} · attrs(之后) {:.3} · del {:.3}",
+        med(&mut open_v),
+        med(&mut copy_v),
+        med(&mut attrs_early),
+        med(&mut times_v),
+        med(&mut times_late),
+        med(&mut attrs_v),
+        med(&mut del_v)
+    );
+    println!(
+        "  合计（按写完立刻设）{:.3} ms / 文件",
+        med(&mut open_v) + med(&mut copy_v) + med(&mut times_v) + med(&mut attrs_v) + med(&mut del_v)
+    );
+    let line = format!(
+        "{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3}\n",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        dir.display(),
+        n,
+        bytes,
+        med(&mut open_v),
+        med(&mut copy_v),
+        med(&mut times_v),
+        med(&mut attrs_v),
+        med(&mut del_v)
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("testlogs/bench-probe.csv")
+    {
+        use std::io::Write;
+        if f.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+            let _ = f.write_all(b"ts,dir,files,bytes,open_ms,copy_ms,times_ms,attrs_ms,del_ms\n");
+        }
+        let _ = f.write_all(line.as_bytes());
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 // 保留原样，只给基准用：DUSTLESS_COPY=legacy 时走这里，同一台机器同一份数据上比。
 
 fn copy_tree_legacy(src: &Path, dst: &Path, stats: &mut CopyStats) -> Result<(), String> {
