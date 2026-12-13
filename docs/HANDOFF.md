@@ -8,7 +8,8 @@
 ## 0. 一句话现状
 
 产品侧 P0–P5 已完成并提交，P3 的卡片已出、缺大类切换；P6（进度与剩余时间）**故意没做**，因为它需要真实长任务校准，短夹具测不出偏差。
-论文 §7.5.2 已回写本轮全部内容。release 产物仍是旧版，v0.23.1 起四次提交均未 push。
+实测侧 X1 恢复税定价已完成（`5d73180`）：交替口径把逐件删除拆成 `$I` 1.815 / 跨目录改名 2.974 / 句柄 0.600 ms，自建回收站比系统桶贵 26%，「自己做更快」被证伪。
+论文 §7.5.2 已回写产品侧；§6.4.3、§7.1、§7.8 已按 X1 回写。release 产物仍是旧版，自 v0.23.1 起均未 push。
 
 ---
 
@@ -19,12 +20,12 @@
   - `origin` = https://github.com/HolyMelody/WindowsCleaner-AI
   - `gitee` = https://gitee.com/xyh0817/WindowsCleaner-AI
   - `upstream` = https://github.com/darkmatter2048/WindowsCleaner （上游原作者，**不可署成他**）
-- 署名固定：`git -c user.name=HolyMelody -c user.email=2798425127@qq.com commit`。提交前先 `git add -A`。
+- 署名固定：`git -c user.name=HolyMelody -c user.email=2798425127@qq.com commit`。提交前**只 add 自己负责的路径**（文档线只有 `docs/**`），禁止 `git add -A` 把别人的半成品带进来。
 - "LF will be replaced by CRLF" 是正常提示，不是错误。
 - push 需要 `HTTPS_PROXY=http://127.0.0.1:7890`；调 GitHub API 需要 `NO_PROXY=api.github.com,github.com,uploads.github.com`。
 - 未 push、未发 release：v0.23.1、v0.23.2、合并、0.24.0。
 
-本轮四个提交：
+本轮五个提交：
 
 | 提交 | 内容 |
 |---|---|
@@ -32,6 +33,7 @@
 | `3cfc567` | P4 清理日志 + P5 `--ai list/scan/clean` |
 | `a037f1f` | P3 部分：五类拆成可勾卡片；修 `append_rules_for` 旧 bug |
 | `a204549` | 论文 §7.5.2 补（六）；TASKS 状态更新 |
+| `5d73180` | X1 恢复税定价：交替口径拆 `$I` / rename / 句柄；自建桶证伪；§6.4.3、§7.1、§7.8、TASKS 回写 |
 
 历史提交：`d878830`（NEXT-STEPS 标为历史）、`0535507`（新增 TASKS.md）、`17c0aed`（论文 7.5.1 LightC 对标）、`fe1591f`（扫盘第二刀）。
 
@@ -50,7 +52,7 @@ cd D:\Wu\OmniSweep\native
 
 ```powershell
 $env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-dbg'
-cargo.exe build
+cargo.exe build --offline
 # 产物 D:\Wu\_build\tgt-dbg\debug\omnisweep-native.exe
 ```
 
@@ -58,10 +60,11 @@ cargo.exe build
 
 ```powershell
 $env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-rel'
-cargo.exe build --release
+cargo.exe build --offline --release
 # 产物 D:\Wu\_build\tgt-rel\release\omnisweep-native.exe
 ```
 
+- **一律带 `--offline`**：裸 `cargo build` 会静默卡在索引更新上空转十几分钟，看起来像卡死，实际什么都没编。
 - 编译产物有 **145 条 warning**，全是既有的 unused 之类，不是本轮引入的，不要试图一次清完。
 - `cargo test`：54 passed / 0 failed / 1 ignored（P2 之后跑过，7.54 s）。
 - **已知未处理**：启动时 `ICU4X data error: No segmentation model for complex script: Chinese/Japanese` 刷屏（`--help` 也会刷几十行）；debug 启动 10–15 秒。
@@ -72,6 +75,13 @@ cargo.exe build --release
 - `.cmd` / `.bat` 必须 CRLF；`.ps1` 必须 UTF-8 BOM。
 - PowerShell 7.6.4，`&&` / `||` 可用；`;` 不按成功与否短路。
 - 跑 exe 后用 `$LASTEXITCODE` 判退出码；`& $exe ... | ConvertFrom-Json` 时要注意 stdout 里不能混人类文案。
+
+### 测量陷阱（12 月 13 日晚踩过）
+
+- **构建一律 `--offline`**：见上，裸 `cargo build` 卡索引更新，不是编译。
+- **`mix` 交替口径才是本轮的定价口径**：同一轮内五条原语对五组互不重叠的文件轮流测，差值不受时段漂移影响。隔离口径（同种操作连跑）与交替口径可差 27–48%，只能作交叉核对，不能混用（6.4.3）。
+- **桶条目会被测量本身撑大**：每删一件 +2 条（`$I`+`$R`）。本轮 E 卷桶 252,066 → 350,126 条；C 组每轮 unlink 4,000 件、桶 +8,000 条。桶规模会反过来影响删除成本，所以桶规模斜率还没测出来（G3）。
+- **编译会污染测量**：6.4.2 那次临时子树 3.15 → 7.27 s、rename 0.94–1.10 → 2.3 ms；6.4.3 的 C 组第 5/6 轮同段运行编译，整段作废。测的时候不要编、不要跑 release。
 
 ### 环境变量旋钮
 
@@ -181,6 +191,28 @@ omnisweep --ai clean --items a,b [--dry-run] [--budget-ms N]
 
 浏览器、其他两类量级一致 → 分类没串味。工具类两边都是 0，**不判"真的没有"**：可挂 14 条规则不等于有内容，也可能预算内没走完。
 
+### X1 恢复税定价（`5d73180`，12 月 13 日晚）
+
+目标：把「3.1 ms/件」与「1.4 ms 裸 API」之间那 1.7 ms 拆成可指名的单项。
+
+前两轮都不能用：A 轮夹具脏页没落盘，写通道轮间跳 2–6 倍，作废；B 轮 rename 与 unlink 相隔五分钟，时段漂移全记进差值，只保留作隔离列。第三轮改成 `mix`：一轮内五条原语对五组互不重叠的文件逐件轮流，4000 件 × 5 轮取中位。
+
+| 原语 | 每件 | 极差 | 调用 |
+|---|---|---|---|
+| 读属性 | 0.260 ms | 0.227–0.626 | `GetFileAttributesW` |
+| 开+关句柄 | 0.600 ms | 0.578–0.671 | `CreateFileW` + `CloseHandle` |
+| 写一条 `$I` | 1.815 ms | 1.560–2.494 | create + write + close |
+| 跨目录改名 | 2.974 ms | 2.639–3.569 | `MoveFileExW`，同卷 |
+| 进桶删除 | 3.582 ms | 3.273–4.667 | `DeleteFileW`（本机被改道，实际 `$I`+`$R`） |
+
+三项（句柄 + `$I` + 改名）合计 5.389 ms，比实测删除 3.582 ms 高 50%：系统复用同一句柄，不能串行相加。能写进论文的只有单项价与占实测份额（`$I` 51%、改名 83%）。
+
+自建回收站被证伪：系统桶 4.534 ms（3.704–5.135），自建 `$I`+rename 5.729 ms（4.225–8.226）贵 26%；`$I` 落盘 + `MOVEFILE_WRITE_THROUGH` 7.120 ms（6.777–7.987）贵 57%，极差从 1.95 收到 1.18——买到的是稳定，不是速度。
+
+永久删除参照线仍拿不到：三卷三 API 全部改道，每删一件桶 +2 条。桶规模斜率 `[未运行]`（C 组前四点 3.876 / 4.687 / 3.900 / 5.651 非单调，后两点被编译污染），归 G3。
+
+原始记录：`native/testlogs/bench-tax-1213-{A,B,C,D}.ndjson`。A 第 1–84 行（第一轮，作废）、B 第 1–56 行（隔离列）、C 第 1–12 行（桶梯度）、D 第 1–10 行（交替主表；flat4000 为第 2/4/6/8/10 行）。
+
 ---
 
 ## 4. 还差什么
@@ -201,15 +233,17 @@ omnisweep --ai clean --items a,b [--dry-run] [--budget-ms N]
 
 五张卡已能勾能清，但**没有大类 tab 切换**（LightC 那种横向切页），现在靠滚动看。`ui/zidu.slint` 里 `TabBtn` 组件已存在（`label` / `count` / `active` / `picked`），`tab` 属性已有 0/1/2 三个值，加第四层需要改 `tab` 的语义或在 tab 2 内部再嵌一排 chips。
 
-### 论文实测欠账（`docs/TASKS.md` 的 B 区，19 项）
+### 论文实测欠账（`docs/TASKS.md` 的 B 区，19 项，X1 已完成，剩 18 项）
 
-优先级最高的三项：
+优先级最高的三项改为：
 
-- **X1 恢复税定价**（3–4 h，本机可做，无阻塞）：同一批夹具只换删除通道（`DeleteFileW` / 自建 `$I`+rename / 临时子树），把 3.1 ms 与 1.4 ms 之间那 1.7 ms 拆成可引用单项。这是全篇最值钱的一刀。
 - **E1 基线漂移治理**（2–3 h）：写满 N GB → 删除 → 等 TRIM 60 s 的预热流程，要求同一夹具 5 次极差 ≤ 15%。不做这个，之后所有数字都不可比。
 - **X2 扫盘对手补数**：WizTree / Everything 均无 CLI，只能人工掐表，误差以秒计，可能最终判"不写数字"。
+- **G3 桶规模斜率**（2 h）：X1 的剩余两格之一。C 组前四点 3.876 / 4.687 / 3.900 / 5.651 非单调，必须上 +10 万条量级对照才有分母。
 
-其余：A2（2 万文件三档删除）、A5、A6、B2（默认线程数定案）、B3（冷缓存 full 校验，现有 0.93/1.39 s 是缓存命中不可信）、B4、C1、C2、C3、D1b（清空回收站 64,148 项，不可逆只能跑一次）、D2（回收站还原 `IFileOperation` COM）、E2（USN 增量）、E3、F2（口径清理，不修则 2.8 倍那组一直带星号）、G1（内存回归）、G2（跳过项列出占用者）、G3。
+X1 的另一格是「永久删除参照线」，阻塞在 E0（解除删除改道需提权），本轮无法做。
+
+其余：A2（2 万文件三档删除）、A5、A6、B2（默认线程数定案）、B3（冷缓存 full 校验，现有 0.93/1.39 s 是缓存命中不可信）、B4、C1、C2、C3、D1b（清空回收站 64,148 项，不可逆只能跑一次）、D2（回收站还原 `IFileOperation` COM）、E2（USN 增量）、E3、F2（口径清理，不修则 2.8 倍那组一直带星号）、G1（内存回归）、G2（跳过项列出占用者）。
 
 ### E0 未确证
 
@@ -244,29 +278,32 @@ R1（push 两个远端）、R2（发 release）都未做。release 产物 `D:\Wu
 - `omni_device_use` 通道在这台机不可用，勿反复重试。
 - `https://api.github.com/repos/.../contents/...` 经 web_fetch 返回 "Link crawl failed"；改用 `github.com/.../tree/main/...` 或 `raw.githubusercontent.com`。
 - LightC 无 CLI、扫描按硬编码白名单 → 无法用自定义夹具做速度对标，只能机制对标。
+- 自建回收站（写 `$I` + rename）不是提速手段：4000 件 5.729 ms/件，比系统桶 4.534 贵 26%；加 `MOVEFILE_WRITE_THROUGH` 后 7.120 ms，贵 57%（6.4.3）。逐件档交给系统桶。
 
 ---
 
 ## 7. 论文导航
 
-主文件 `docs/CLEANUP-SPEED.md`（164 KB，同步副本在 `C:\Users\xyh\Doubao\chats\2026-12-09\new-chat-9\论文\清理这件事.md`）。
+主文件 `docs/CLEANUP-SPEED.md`（约 168 KB，同步副本在 `C:\Users\xyh\Doubao\chats\2026-12-09\new-chat-9\论文\清理这件事.md`）。
 
 - §6.0 测试机与口径（LENOVO 82NC、i5-11300H、15.8 GB、SK Hynix NVMe 477 GB 单盘三卷、Win10 19045）
 - §6.1.1 扫盘（含"第二刀"，MFT 直读，中位 5.53 s）
-- §7.1 符号表与预测公式（含 `t_raw0`、失效条件 9/10、预测表）——**"和理论值差多少"的答案在这里，本轮未重算**
+- §7.1 符号表与预测公式（含 `t_raw0`、失效条件 9/10、预测表）——**"和理论值差多少"的答案在这里；X1 已回写 `t_r` / `t_h` / `t_i` 与 `t_s` 的口径注**
 - §7.5 外部同机基线
 - §7.5.1 LightC 机制对标（八小节）
 - §7.5.2 证据链与机器接口（本轮新增，七小节）
 - §7.8 五维表 + 任务表 A1–G3 + "什么叫这一维做完了"三条
 
-原始数字在 `native/testlogs/`：`bench-mft-1213.md`（十五节）、`winapp2-report-1213.md`、`bench-index.csv`、`bench-copy.csv`、`bench-delete.csv`、`engine-v24-report.md`。
+原始数字在 `native/testlogs/`：`bench-tax-1213-{A,B,C,D}.ndjson`（X1 五原语、隔离列、桶梯度）、`bench-mft-1213.md`（十五节）、`winapp2-report-1213.md`、`bench-index.csv`、`bench-copy.csv`、`bench-delete.csv`、`engine-v24-report.md`。
 
 关键历史数字：单目录 4000 件 79 ms（分段 scan 48.9 / 整搬 12.7 / 逐件 0）；逐件档 23.4 → 12.4 s（3.1 ms/件）；临时子树 3000 件 3.15 s；复制中位 114 ms（1.5 ms/件，比 `Copy-Item` 336 ms 快 2.9 倍）；MFT 扫盘 5.53 s（条数 −0.004%、字节 +0.87%）。
+
+X1 数字：交替口径 `$I` 1.815 / 改名 2.974 / 句柄 0.600 ms，实测 unlink 3.582；隔离列 `$I` 2.695 / rename 2.497 / unlink 4.534；自建桶 5.729 / 落盘档 7.120，均贵于系统桶 4.534。
 
 ---
 
 ## 8. 接手第一步建议
 
 1. 先读 `docs/TASKS.md`（唯一任务入口，`NEXT-STEPS.md` 已标为历史别再看），再读论文 §7.8 的五维表。
-2. 跑一次 `cargo build` 确认环境（记得先加 PATH），再 `--ai scan` 确认能出数。
-3. 从 **X1 恢复税定价** 开始：本机可做、无阻塞、3–4 h，且它是全篇论证最薄的一格。P6 放在 X1 之后，因为 P6 的校准本身就需要 X1 建立的可比基线。
+2. 跑一次 `cargo build --offline` 确认环境（记得先加 PATH），再 `--ai scan` 确认能出数。
+3. X1 已完成；下一步先做 **E1 基线漂移治理**（不做则所有数字不可比），再做 X2 / G3。P6 放在 E1 之后，因为 P6 的校准需要 E1 建立的可比基线。
