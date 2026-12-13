@@ -1375,6 +1375,75 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
+    // 规则库分类报告：--winapp2-report [--measure] [--json]
+    // 只读，不删任何东西。--measure 才会真遍历目录量体积（每类 30 秒预算）。
+    if std::env::args().any(|a| a == "--winapp2-report") {
+        let args: Vec<String> = std::env::args().collect();
+        let score = args.iter().any(|a| a == "--measure");
+        let as_json = args.iter().any(|a| a == "--json");
+        let stats = winapp2::report(score, std::time::Duration::from_secs(30));
+        let mut total_rules = 0usize;
+        let mut total_bytes = 0u64;
+        if as_json {
+            let rows: Vec<String> = stats
+                .iter()
+                .map(|s| {
+                    total_rules += s.rules;
+                    total_bytes += s.bytes;
+                    format!(
+                        "{{\"group\":{},\"name\":\"{}\",\"entries\":{},\"detected\":{},\"rules\":{},\"usable\":{},\"bytes\":{},\"safe\":{},\"optional\":{},\"caution\":{}}}",
+                        s.group, s.name, s.entries, s.detected, s.rules, s.usable, s.bytes,
+                        s.tier_counts[0], s.tier_counts[1], s.tier_counts[2]
+                    )
+                })
+                .collect();
+            println!(
+                "{{\"measured\":{},\"total_rules\":{},\"total_bytes\":{},\"groups\":[{}]}}",
+                score,
+                total_rules,
+                total_bytes,
+                rows.join(",")
+            );
+        } else {
+            println!(
+                "{:<8} {:>6} {:>6} {:>6} {:>6} {:>12} {:>10}",
+                "大类", "条目", "本机", "规则", "可挂", "可清", "安全/可选/慎"
+            );
+            for s in &stats {
+                total_rules += s.rules;
+                total_bytes += s.bytes;
+                let size = if score {
+                    format!("{:.1} MB", s.bytes as f64 / 1_048_576.0)
+                } else {
+                    "—".to_string()
+                };
+                println!(
+                    "{:<8} {:>6} {:>6} {:>6} {:>6} {:>12} {:>10}",
+                    s.name,
+                    s.entries,
+                    s.detected,
+                    s.rules,
+                    s.usable,
+                    size,
+                    format!(
+                        "{}/{}/{}",
+                        s.tier_counts[0], s.tier_counts[1], s.tier_counts[2]
+                    )
+                );
+            }
+            println!(
+                "合计 {} 条规则{}",
+                total_rules,
+                if score {
+                    format!("，{:.1} MB", total_bytes as f64 / 1_048_576.0)
+                } else {
+                    String::new()
+                }
+            );
+        }
+        return Ok(());
+    }
+
     // 自检入口：--rb-test <日志> 只清回收站，验证「量」与「清」是同一个数。
     // 放在单实例检查之前，否则主实例开着时这条命令拿不到锁、什么都不做。
     if std::env::args().any(|a| a == "--rb-test") {
@@ -1848,12 +1917,12 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_settings(&ui);
     start_breath(ui.as_weak());
 
-    // ── 玄同：两个仓库地址 ──
+    // ── 玄同：仓库地址与规则库来源 ──
     ui.on_about_open_url(|kind| {
-        let url = if kind == "upstream" {
-            "https://github.com/darkmatter2048/WindowsCleaner"
-        } else {
-            "https://github.com/HolyMelody/WindowsCleaner-AI"
+        let url = match kind.as_str() {
+            "upstream" => "https://github.com/darkmatter2048/WindowsCleaner",
+            "winapp2" => "https://github.com/MoscaDotTo/Winapp2",
+            _ => "https://github.com/HolyMelody/WindowsCleaner-AI",
         };
         shell_open(url);
     });

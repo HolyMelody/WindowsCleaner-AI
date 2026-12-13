@@ -377,6 +377,10 @@ impl CleanupPlan {
     pub(crate) fn set_cancel(&mut self, flag: Arc<AtomicBool>) {
         self.cancel = Some(flag);
     }
+    /// 真正挂上计划的规则数（不含被保护区或不存在目录挡掉的）。
+    pub(crate) fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
     fn cancelled(&self) -> bool {
         self.cancel
             .as_ref()

@@ -104,6 +104,17 @@ export component AboutPane inherits Rectangle {
             TouchArea { clicked => { root.open-url("fork"); } }
         }
 
+        Rectangle { height: 20px; }
+
+        Text { text: "清理规则库"; color: T.ink-3; font-size: 11.5px; letter-spacing: 2px; }
+        Rectangle { height: 8px; }
+        Text {
+            text: "Winapp2.ini · CC BY-SA 4.0";
+            color: T.accent;
+            font-size: 13px;
+            TouchArea { clicked => { root.open-url("winapp2"); } }
+        }
+
         Rectangle { vertical-stretch: 1; }
 
         Rectangle { height: 1px; background: T.hair; }
