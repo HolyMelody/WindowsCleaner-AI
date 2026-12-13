@@ -1,0 +1,14 @@
+{"bin_delta":2,"cpu_pct":76.4,"family":"whole","files":20000,"free_delta":1282048,"item":"A2","mode":"recycle","n":20000,"per_item_ms":0.068,"recoverable":true,"rep":1,"volume":"E:\\","wall_ms":1352.13}
+{"bin_delta":0,"cpu_pct":63.9,"family":"whole","files":20000,"free_delta":84475904,"item":"A2","mode":"posix","n":20000,"per_item_ms":0.34,"recoverable":false,"rep":1,"volume":"E:\\","wall_ms":6794.798}
+{"bin_delta":0,"cpu_pct":100.0,"family":"whole","files":20000,"free_delta":84131840,"item":"A2","mode":"legacy","n":20000,"per_item_ms":0.534,"recoverable":false,"rep":1,"volume":"E:\\","wall_ms":10687.08}
+{"bin_delta":0,"cpu_pct":100.0,"fail":0,"family":"perfile","free_delta":89694208,"item":"A2","mode":"unlink","n":20000,"ok":20000,"per_item_ms":0.449,"rep":1,"sys_ms":8983.178,"volume":"E:\\","wall_ms":8998.699}
+{"cpu_pct":75.0,"fail":0,"family":"perfile","item":"A2","mode":"posix","n":20000,"ok":20000,"per_item_ms":0.275,"rep":1,"sys_ms":5491.885,"volume":"E:\\","wall_ms":5503.491}
+{"bin_delta":2,"cpu_pct":100.0,"family":"whole","files":20000,"free_delta":-1650688,"item":"A2","mode":"recycle","n":20000,"per_item_ms":0.095,"recoverable":true,"rep":2,"volume":"E:\\","wall_ms":1906.93}
+{"bin_delta":0,"cpu_pct":100.0,"family":"whole","files":20000,"free_delta":82984960,"item":"A2","mode":"posix","n":20000,"per_item_ms":0.487,"recoverable":false,"rep":2,"volume":"E:\\","wall_ms":9739.201}
+{"bin_delta":0,"cpu_pct":100.0,"family":"whole","files":20000,"free_delta":85659648,"item":"A2","mode":"legacy","n":20000,"per_item_ms":0.365,"recoverable":false,"rep":2,"volume":"E:\\","wall_ms":7305.604}
+{"bin_delta":0,"cpu_pct":58.3,"fail":0,"family":"perfile","free_delta":89411584,"item":"A2","mode":"unlink","n":20000,"ok":20000,"per_item_ms":0.227,"rep":2,"sys_ms":4548.671,"volume":"E:\\","wall_ms":4558.327}
+{"bin_delta":2,"cpu_pct":100.0,"family":"whole","files":20000,"free_delta":-1253376,"item":"A2","mode":"recycle","n":20000,"per_item_ms":0.115,"recoverable":true,"rep":3,"volume":"E:\\","wall_ms":2294.993}
+{"bin_delta":0,"cpu_pct":66.3,"family":"whole","files":20000,"free_delta":84664320,"item":"A2","mode":"posix","n":20000,"per_item_ms":0.308,"recoverable":false,"rep":3,"volume":"E:\\","wall_ms":6156.651}
+{"bin_delta":0,"cpu_pct":81.3,"family":"whole","files":20000,"free_delta":84148224,"item":"A2","mode":"legacy","n":20000,"per_item_ms":0.278,"recoverable":false,"rep":3,"volume":"E:\\","wall_ms":5566.735}
+{"bin_delta":0,"cpu_pct":70.0,"fail":0,"family":"perfile","free_delta":84930560,"item":"A2","mode":"unlink","n":20000,"ok":20000,"per_item_ms":0.229,"rep":3,"sys_ms":4583.708,"volume":"E:\\","wall_ms":4594.001}
+{"disk":{"cpu_pct":100.0,"free_mem_mb":3009,"proc_peak_mb":11.5},"item":"A2","n":20000,"phase":"summary","reps":3}

@@ -36,6 +36,9 @@ use crate::health::util;
 
 use std::io;
 
+#[path = "bench_disk.rs"]
+mod bench_disk;
+
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDiskFreeSpaceExW(
@@ -150,6 +153,10 @@ struct Run {
 }
 
 pub(crate) fn cli(argv: &[String]) -> bool {
+    // 磁盘实测线（E1/A2/G3/B3/B4/C3）在自己模块里分派，主程序无需新增接线。
+    if bench_disk::dispatch(argv) {
+        return true;
+    }
     if !argv.iter().any(|a| a == "--bench-tax") {
         return false;
     }

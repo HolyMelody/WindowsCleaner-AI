@@ -1,0 +1,3 @@
+{"item":"G1","version":"new(5d73180)","build":"debug","scenario":"copy","peak_ws_mb":9.63,"fixture":"200x100KB","cpu_pct":100}
+{"item":"G1","version":"new(5d73180)","build":"debug","scenario":"clean4000","peak_ws_mb":10.33,"fixture":"4000x1KB","cpu_pct":100}
+{"item":"G1","version":"new(5d73180)","build":"debug","scenario":"scan","peak_ws_mb":15.39,"fixture":"--ai scan 400ms","cpu_pct":100}
