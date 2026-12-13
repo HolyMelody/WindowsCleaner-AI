@@ -1,18 +1,18 @@
-{"bin_delta":0,"cpu_pct":83.3,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.222,"rep":1,"sys_ms":222.016,"volume":"E:\\","wall_ms":222.532}
-{"bin_delta":0,"cpu_pct":80.0,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.228,"rep":1,"sys_ms":227.981,"volume":"E:\\","wall_ms":228.593}
-{"bin_delta":0,"cpu_pct":67.5,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.196,"rep":1,"sys_ms":195.835,"volume":"E:\\","wall_ms":196.291}
-{"bin_delta":0,"cpu_pct":61.3,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.184,"rep":1,"sys_ms":183.782,"volume":"E:\\","wall_ms":184.228}
-{"bin_delta":0,"cpu_pct":90.3,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.295,"rep":1,"sys_ms":294.948,"volume":"E:\\","wall_ms":296.753}
-{"bin_delta":0,"cpu_pct":45.8,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.196,"rep":2,"sys_ms":196.165,"volume":"E:\\","wall_ms":196.636}
-{"bin_delta":0,"cpu_pct":66.7,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.262,"rep":2,"sys_ms":262.376,"volume":"E:\\","wall_ms":263.029}
-{"bin_delta":0,"cpu_pct":88.8,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.263,"rep":2,"sys_ms":263.185,"volume":"E:\\","wall_ms":263.8}
-{"bin_delta":0,"cpu_pct":86.3,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.241,"rep":2,"sys_ms":241.453,"volume":"E:\\","wall_ms":241.945}
-{"bin_delta":0,"cpu_pct":55.6,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.19,"rep":2,"sys_ms":189.882,"volume":"E:\\","wall_ms":190.303}
-{"bin_delta":0,"cpu_pct":58.3,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.215,"rep":3,"sys_ms":214.758,"volume":"E:\\","wall_ms":215.42}
-{"bin_delta":0,"cpu_pct":86.3,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.257,"rep":3,"sys_ms":257.135,"volume":"E:\\","wall_ms":257.832}
-{"bin_delta":0,"cpu_pct":100.0,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.292,"rep":3,"sys_ms":292.007,"volume":"E:\\","wall_ms":293.607}
-{"bin_delta":0,"cpu_pct":78.8,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.22,"rep":3,"sys_ms":220.133,"volume":"E:\\","wall_ms":220.604}
-{"bin_delta":0,"cpu_pct":90.3,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.343,"rep":3,"sys_ms":343.332,"volume":"E:\\","wall_ms":344.051}
-{"bin_items":350150,"cpu_pct":63.8,"item":"G3","part":"slope_point","per_item_ms":0.214,"tag":"slope-a","volume":"E:\\","wall_ms":429.835}
-{"bin_items":350150,"disk":{"cpu_pct":81.3,"free_mem_mb":2025,"proc_peak_mb":10.9},"item":"G3","not_run":true,"part":"slope","per_item_ms":0.214,"why":"delete not routed to recycle bin (probe bin_delta=0), bucket size cannot affect it"}
-{"disk":{"cpu_pct":73.6,"free_mem_mb":1994,"proc_peak_mb":10.9},"item":"G3","phase":"summary"}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":83.3,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.222,"rep":1,"sys_ms":222.016,"volume":"E:\\","wall_ms":222.532}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":80.0,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.228,"rep":1,"sys_ms":227.981,"volume":"E:\\","wall_ms":228.593}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":67.5,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.196,"rep":1,"sys_ms":195.835,"volume":"E:\\","wall_ms":196.291}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":61.3,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.184,"rep":1,"sys_ms":183.782,"volume":"E:\\","wall_ms":184.228}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":90.3,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.295,"rep":1,"sys_ms":294.948,"volume":"E:\\","wall_ms":296.753}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":45.8,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.196,"rep":2,"sys_ms":196.165,"volume":"E:\\","wall_ms":196.636}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":66.7,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.262,"rep":2,"sys_ms":262.376,"volume":"E:\\","wall_ms":263.029}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":88.8,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.263,"rep":2,"sys_ms":263.185,"volume":"E:\\","wall_ms":263.8}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":86.3,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.241,"rep":2,"sys_ms":241.453,"volume":"E:\\","wall_ms":241.945}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":55.6,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.19,"rep":2,"sys_ms":189.882,"volume":"E:\\","wall_ms":190.303}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":58.3,"fail":0,"item":"G3","m":1000,"occupancy":0,"ok":1000,"part":"parent","per_item_ms":0.215,"rep":3,"sys_ms":214.758,"volume":"E:\\","wall_ms":215.42}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":86.3,"fail":0,"item":"G3","m":1000,"occupancy":1000,"ok":1000,"part":"parent","per_item_ms":0.257,"rep":3,"sys_ms":257.135,"volume":"E:\\","wall_ms":257.832}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":100.0,"fail":0,"item":"G3","m":1000,"occupancy":4000,"ok":1000,"part":"parent","per_item_ms":0.292,"rep":3,"sys_ms":292.007,"volume":"E:\\","wall_ms":293.607}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":78.8,"fail":0,"item":"G3","m":1000,"occupancy":8000,"ok":1000,"part":"parent","per_item_ms":0.22,"rep":3,"sys_ms":220.133,"volume":"E:\\","wall_ms":220.604}
+{"ctx":"ctx=perm","bin_delta":0,"cpu_pct":90.3,"fail":0,"item":"G3","m":1000,"occupancy":16000,"ok":1000,"part":"parent","per_item_ms":0.343,"rep":3,"sys_ms":343.332,"volume":"E:\\","wall_ms":344.051}
+{"ctx":"ctx=perm","bin_items":350150,"cpu_pct":63.8,"item":"G3","part":"slope_point","per_item_ms":0.214,"tag":"slope-a","volume":"E:\\","wall_ms":429.835}
+{"ctx":"ctx=perm","bin_items":350150,"disk":{"cpu_pct":81.3,"free_mem_mb":2025,"proc_peak_mb":10.9},"item":"G3","not_run":true,"part":"slope","per_item_ms":0.214,"why":"delete not routed to recycle bin (probe bin_delta=0), bucket size cannot affect it"}
+{"ctx":"ctx=perm","disk":{"cpu_pct":73.6,"free_mem_mb":1994,"proc_peak_mb":10.9},"item":"G3","phase":"summary"}

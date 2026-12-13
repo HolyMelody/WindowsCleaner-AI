@@ -1,3 +1,3 @@
-{"bytes":40960000,"copy_ms":593.1,"cpu_pct":100.0,"delete_ok":true,"delete_src_ms":153.0,"dst_vol":"C:\\","item":"C3","rep":1,"src_vol":"E:\\","total_ms":868.2,"verify_ms":122.2,"verify_ok":true,"volume":"E:\\"}
-{"bytes":40960000,"copy_ms":330.7,"cpu_pct":97.5,"delete_ok":true,"delete_src_ms":137.1,"dst_vol":"C:\\","item":"C3","rep":2,"src_vol":"E:\\","total_ms":577.9,"verify_ms":110.1,"verify_ok":true,"volume":"E:\\"}
-{"bytes":40960000,"copy_ms":397.0,"cpu_pct":100.0,"delete_ok":true,"delete_src_ms":145.8,"dst_vol":"C:\\","item":"C3","rep":3,"src_vol":"E:\\","total_ms":668.3,"verify_ms":125.5,"verify_ok":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":40960000,"copy_ms":593.1,"cpu_pct":100.0,"delete_ok":true,"delete_src_ms":153.0,"dst_vol":"C:\\","item":"C3","rep":1,"src_vol":"E:\\","total_ms":868.2,"verify_ms":122.2,"verify_ok":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":40960000,"copy_ms":330.7,"cpu_pct":97.5,"delete_ok":true,"delete_src_ms":137.1,"dst_vol":"C:\\","item":"C3","rep":2,"src_vol":"E:\\","total_ms":577.9,"verify_ms":110.1,"verify_ok":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":40960000,"copy_ms":397.0,"cpu_pct":100.0,"delete_ok":true,"delete_src_ms":145.8,"dst_vol":"C:\\","item":"C3","rep":3,"src_vol":"E:\\","total_ms":668.3,"verify_ms":125.5,"verify_ok":true,"volume":"E:\\"}

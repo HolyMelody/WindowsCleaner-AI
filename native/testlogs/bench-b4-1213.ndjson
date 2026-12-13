@@ -1,6 +1,6 @@
-{"bytes":314572800,"cpu_pct":51.4,"item":"B4","mbps":889.3,"ms":337.3,"path":"chunk4MB","rep":1,"same_size":true,"volume":"E:\\"}
-{"bytes":314572800,"cpu_pct":66.3,"item":"B4","mbps":386.0,"ms":777.2,"path":"plain64K","rep":1,"same_size":true,"volume":"E:\\"}
-{"bytes":314572800,"cpu_pct":48.8,"item":"B4","mbps":986.3,"ms":304.2,"path":"chunk4MB","rep":2,"same_size":true,"volume":"E:\\"}
-{"bytes":314572800,"cpu_pct":42.5,"item":"B4","mbps":275.3,"ms":1089.9,"path":"plain64K","rep":2,"same_size":true,"volume":"E:\\"}
-{"bytes":314572800,"cpu_pct":75.0,"item":"B4","mbps":907.6,"ms":330.6,"path":"chunk4MB","rep":3,"same_size":true,"volume":"E:\\"}
-{"bytes":314572800,"cpu_pct":77.5,"item":"B4","mbps":277.9,"ms":1079.7,"path":"plain64K","rep":3,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":51.4,"item":"B4","mbps":889.3,"ms":337.3,"path":"chunk4MB","rep":1,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":66.3,"item":"B4","mbps":386.0,"ms":777.2,"path":"plain64K","rep":1,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":48.8,"item":"B4","mbps":986.3,"ms":304.2,"path":"chunk4MB","rep":2,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":42.5,"item":"B4","mbps":275.3,"ms":1089.9,"path":"plain64K","rep":2,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":75.0,"item":"B4","mbps":907.6,"ms":330.6,"path":"chunk4MB","rep":3,"same_size":true,"volume":"E:\\"}
+{"ctx":"ctx=perm","bytes":314572800,"cpu_pct":77.5,"item":"B4","mbps":277.9,"ms":1079.7,"path":"plain64K","rep":3,"same_size":true,"volume":"E:\\"}
