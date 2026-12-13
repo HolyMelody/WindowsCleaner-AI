@@ -126,7 +126,10 @@ const TEMP_SUBTREE_MIN: usize = 128;
 /// 把这一层命中的文件先 rename 进 `dir/~dltmp-*`，再把这个子树一次送进回收站。
 /// rename 是同卷元数据操作；一次目录搬运换 N 次逐件删除。
 /// 失败时把已经挪进去的挪回原位，不留半个状态。
-fn recycle_via_temp(dir: &Path, files: &[(PathBuf, u64)]) -> Result<(u64, usize), String> {
+fn recycle_via_temp(
+    dir: &Path,
+    files: &[(PathBuf, u64)],
+) -> Result<(u64, usize, Vec<(PathBuf, u64)>), String> {
     let mut label = format!("~dltmp-{}-1", std::process::id());
     let mut temp = dir.join(&label);
     let mut bump = 1;
@@ -141,15 +144,20 @@ fn recycle_via_temp(dir: &Path, files: &[(PathBuf, u64)]) -> Result<(u64, usize)
     std::fs::create_dir(&temp).map_err(|error| format!("建临时子树失败：{error}"))?;
 
     let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+    let mut left: Vec<(PathBuf, u64)> = Vec::new();
     let mut bytes = 0u64;
     for (path, size) in files {
         let Some(name) = path.file_name() else {
+            left.push((path.clone(), *size));
             continue;
         };
         let target = temp.join(name);
         if std::fs::rename(path, &target).is_ok() {
             bytes += *size;
             moved.push((path.as_path(), target));
+        } else {
+            // 被占用的挪不动。交回去走逐件路径，让它按占用/拒绝分类，别静默漏掉。
+            left.push((path.clone(), *size));
         }
     }
     if moved.is_empty() {
@@ -157,7 +165,7 @@ fn recycle_via_temp(dir: &Path, files: &[(PathBuf, u64)]) -> Result<(u64, usize)
         return Err("没有一件能挪进临时子树".into());
     }
     match crate::move_engine2::purge::recycle_tree(&temp, false) {
-        Ok(_) => Ok((bytes, moved.len())),
+        Ok(_) => Ok((bytes, moved.len(), left)),
         Err(error) => {
             // 回滚：搬回去，原位不留缺口。
             for (origin, target) in &moved {
@@ -754,13 +762,18 @@ impl CleanupPlan {
             let outcome = recycle_via_temp(dir, &files);
             add(&STAGES.temp_us, t_temp);
             match outcome {
-                Ok((bytes, done)) => {
+                Ok((bytes, done, left)) => {
                     STAGES.temp_items.fetch_add(done as u64, Ordering::Relaxed);
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
-                    temp_moved = true;
+                    if left.is_empty() {
+                        temp_moved = true;
+                    } else {
+                        // 挪不动的交回逐件路径，让它们按占用/拒绝分类，不静默漏掉。
+                        files = left;
+                    }
                     if trace {
-                        eprintln!("[temp-ok] {} n={done}", dir.display());
+                        eprintln!("[temp-ok] {} n={done} left={}", dir.display(), files.len());
                     }
                 }
                 Err(error) => {

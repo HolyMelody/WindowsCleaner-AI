@@ -30,3 +30,4 @@ ts,dir,mode,files,bytes,wall_ms,enum_ms,dirs,files_seen,scan_ms,whole_ms,delete_
 2026-12-13 03:54:22Z,E:\DustlessTarget\p4,recycle,4000,4096000,4712,5,dirs=1,files=4000,scan=170.4,whole=0.0,delete=0.0,0
 2026-12-13 03:57:02Z,E:\DustlessTarget\p5,direct,4000,4096000,8804,5,dirs=1,files=4000,scan=70.4,whole=0.0,delete=32738.1,0
 2026-12-13 03:57:19Z,E:\DustlessTarget\p5,direct,4000,4096000,9157,6,dirs=1,files=4000,scan=86.4,whole=0.0,delete=34132.9,0
+2026-12-13 04:27:52Z,E:\DustlessTarget\p6,recycle,4000,4096000,7274,28,dirs=1,files=4000,scan=178.7,whole=0.0,delete=168.3,0
