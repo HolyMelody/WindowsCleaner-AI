@@ -294,7 +294,7 @@ pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, Strin
 
 /// 单个条目的 POSIX 删除：打 DELETE 权限的句柄，再让系统按 POSIX 语义摘链。
 /// 目录必须先清空：非空目录会被 NTFS 以 ERROR_DIR_NOT_EMPTY 拒掉，所以按深度倒序走。
-fn posix_remove(path: &Path, is_dir: bool) -> Result<(), std::io::Error> {
+pub(crate) fn posix_remove(path: &Path, is_dir: bool) -> Result<(), std::io::Error> {
     let handle = unsafe {
         CreateFileW(
             util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),

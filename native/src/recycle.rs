@@ -82,7 +82,7 @@ pub(crate) fn delete_tree(path: &Path) -> io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-fn send_to_bin(path: &Path) -> io::Result<()> {
+pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
     let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
     if from.contains(&0) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has nul"));

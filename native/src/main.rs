@@ -5,6 +5,7 @@ slint::include_modules!();
 mod ai_models;
 mod ai_tools;
 mod apps;
+mod bench_tax;
 mod clean;
 mod cleanlog;
 mod config;
@@ -1400,6 +1401,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // 主程序开着时这两条命令拿不到锁，会静默什么都不做。
     {
         let argv: Vec<String> = std::env::args().collect();
+        if bench_tax::cli(&argv) {
+            return Ok(());
+        }
         if health::health_cli(&argv) {
             return Ok(());
         }
