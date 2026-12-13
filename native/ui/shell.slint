@@ -208,6 +208,7 @@ export component Shell inherits Window {
     // ── 守静 ──
     in-out property <bool> set-recycle: true;
     in-out property <bool> set-fast-cache: true;
+    in-out property <bool> set-temp-subtree: false;
     in-out property <bool> set-manifest: true;
     in-out property <bool> set-tray: true;
     in-out property <[string]> set-exclusions: [];
@@ -310,6 +311,7 @@ export component Shell inherits Window {
     callback gz-more();
     callback set-recycle-toggle();
     callback set-fast-cache-toggle();
+    callback set-temp-subtree-toggle();
     callback set-manifest-toggle();
     callback set-tray-toggle();
     callback set-clear-cache();
@@ -800,6 +802,7 @@ export component Shell inherits Window {
                     height: content.height;
                     recycle: root.set-recycle;
                     fast-cache: root.set-fast-cache;
+                    temp-subtree: root.set-temp-subtree;
                     manifest: root.set-manifest;
                     tray-on-close: root.set-tray;
                     exclusions: root.set-exclusions;
@@ -810,6 +813,7 @@ export component Shell inherits Window {
                     reset-all => { root.set-reset-all(); }
                     toggle-recycle => { root.set-recycle-toggle(); }
                     toggle-fast-cache => { root.set-fast-cache-toggle(); }
+                    toggle-temp-subtree => { root.set-temp-subtree-toggle(); }
                     toggle-manifest => { root.set-manifest-toggle(); }
                     toggle-tray => { root.set-tray-toggle(); }
                     open-path(k) => { root.set-open-path(k); }

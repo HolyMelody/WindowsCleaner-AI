@@ -22,6 +22,10 @@ struct UserConfig {
     /// 缓存类文件直接删还是先进回收站，默认 true（直接删，快十倍）
     #[serde(default)]
     fast_cache: Option<bool>,
+    /// 大批量清理时先 rename 进临时子树再整目录删，默认 false。
+    /// 快几十倍，代价是还原后路径落在临时目录里，不是原位。
+    #[serde(default)]
+    temp_subtree: Option<bool>,
 }
 
 /// 缓存直接删：回收站对几千个小文件是笔重税，实测 84 个/秒 vs 3100 个/秒。
@@ -50,6 +54,48 @@ pub(crate) fn recycle_enabled() -> bool {
 pub(crate) fn manifest_enabled() -> bool {
     config().manifest.unwrap_or(true)
 }
+
+/// 「先挪到一起再整目录删」开关。默认关：它会把还原路径改到临时目录。
+/// DUSTLESS_TEMP_SUBTREE 留给 bench 与对照实验。
+pub(crate) fn temp_subtree_enabled() -> bool {
+    if let Some(raw) = std::env::var_os("DUSTLESS_TEMP_SUBTREE") {
+        if let Some(text) = raw.to_str() {
+            return text != "0";
+        }
+    }
+    TEMP_SUBTREE_OVERRIDE
+        .get()
+        .copied()
+        .unwrap_or_else(|| config().temp_subtree.unwrap_or(false))
+}
+
+/// 设置页刚改完、还没重启时先认这个值；config.json 是下次启动才读的缓存。
+static TEMP_SUBTREE_OVERRIDE: OnceLock<bool> = OnceLock::new();
+
+/// 设置页的开关。写盘并在本进程内立即生效。
+pub(crate) fn set_temp_subtree(on: bool) -> bool {
+    let _ = TEMP_SUBTREE_OVERRIDE.set(on);
+    set_bool_key("temp_subtree", on)
+}
+
+/// 建议文案：给「什么时候值得打开这个开关」一个可算的判据，而不是让用户猜。
+/// 3.1 ms/件 是改后逐件路径的实测中位（4000 件 12.4 s）。
+pub(crate) fn temp_subtree_advice(items: u64) -> Option<String> {
+    if temp_subtree_enabled() || items < TEMP_SUBTREE_ADVISE_ITEMS {
+        return None;
+    }
+    let seconds = items as f64 * 0.0031;
+    Some(format!(
+        "这次要逐件删 {} 项，预计 {:.0} 秒。打开「大批量走临时子树」可缩到约 {:.0} 秒，\
+         代价是还原后文件落在临时目录里，不是原位。",
+        items,
+        seconds,
+        items as f64 * 0.00035 + 1.0
+    ))
+}
+
+/// 低于这个件数不提建议：几百件也就是一两秒的事，不值得为它改还原路径。
+const TEMP_SUBTREE_ADVISE_ITEMS: u64 = 2000;
 
 /// 命中的路径一律跳过删除，用于保护用户自己的目录。
 pub(crate) fn excluded(path: &Path) -> bool {
@@ -91,6 +137,27 @@ fn config_file() -> Option<PathBuf> {
             .join("wc.dyblog.online")
             .join("config.json")
     })
+}
+
+/// 只改一个布尔键，其余键原样保留。
+pub(crate) fn set_bool_key(key: &str, value: bool) -> bool {
+    let Some(path) = config_file() else {
+        return false;
+    };
+    let mut root = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !root.is_object() {
+        root = serde_json::json!({});
+    }
+    root[key] = serde_json::json!(value);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    serde_json::to_string_pretty(&root)
+        .map(|text| std::fs::write(&path, text).is_ok())
+        .unwrap_or(false)
 }
 
 /// 只改 exclude 一个字段，其余键原样保留。

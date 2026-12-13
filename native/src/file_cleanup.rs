@@ -28,6 +28,9 @@ pub(crate) struct Stages {
     pub syscache_us: AtomicU64,
     pub remove_us: AtomicU64,
     pub manifest_us: AtomicU64,
+    /// 部分命中走临时子树时，纯 rename 的那一段。
+    pub temp_us: AtomicU64,
+    pub temp_items: AtomicU64,
 }
 
 pub(crate) static STAGES: Stages = Stages {
@@ -43,6 +46,8 @@ pub(crate) static STAGES: Stages = Stages {
     syscache_us: AtomicU64::new(0),
     remove_us: AtomicU64::new(0),
     manifest_us: AtomicU64::new(0),
+    temp_us: AtomicU64::new(0),
+    temp_items: AtomicU64::new(0),
 };
 
 fn add(which: &AtomicU64, started: Instant) {
@@ -63,6 +68,8 @@ pub(crate) fn stages_reset() {
         &STAGES.syscache_us,
         &STAGES.remove_us,
         &STAGES.manifest_us,
+        &STAGES.temp_us,
+        &STAGES.temp_items,
     ] {
         counter.store(0, Ordering::Relaxed);
     }
@@ -73,7 +80,7 @@ pub(crate) fn stages_text() -> String {
     let us = |counter: &AtomicU64| counter.load(Ordering::Relaxed) as f64 / 1000.0;
     format!(
         "dirs={} files={} scan={:.1} whole={:.1} whole_ok={} delete={:.1} batches={} items={} \
-         excluded={:.1} syscache={:.1} remove={:.1} manifest={:.1}",
+         excluded={:.1} syscache={:.1} remove={:.1} manifest={:.1} temp={:.1} temp_items={}",
         STAGES.dirs.load(Ordering::Relaxed),
         STAGES.files.load(Ordering::Relaxed),
         us(&STAGES.scan_us),
@@ -86,12 +93,17 @@ pub(crate) fn stages_text() -> String {
         us(&STAGES.syscache_us),
         us(&STAGES.remove_us),
         us(&STAGES.manifest_us),
+        us(&STAGES.temp_us),
+        STAGES.temp_items.load(Ordering::Relaxed),
     )
 }
 
 /// 交给 worker 删除时一批多少件。批越大，逐件记账里的重复开销越明显；
 /// 128 是历史实测的甜点（250 件样本上 6–8.6 ms/件），不是随便定的。
 const DELETE_CHUNK: usize = 128;
+
+/// 删除阶段的排队锁。见 delete_batch 里的说明。
+static DELETE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 调试/对照实验用：DUSTLESS_DELETE_CHUNK 可以临时改批大小，
 /// 设成很大的值就复现「攒满一个大批一起交」的旧行为。
@@ -100,6 +112,61 @@ fn delete_chunk_size() -> usize {
         .and_then(|value| value.to_str().and_then(|text| text.parse::<usize>().ok()))
         .filter(|size| *size >= 1)
         .unwrap_or(DELETE_CHUNK)
+}
+
+/// 部分命中时「先 rename 进临时子树、再一次整目录进回收站」的开关。
+/// 默认关：还原后落在临时目录里，不是原位。只有回收站大、逐件耗时才值得开。
+fn temp_subtree_on() -> bool {
+    crate::config::temp_subtree_enabled()
+}
+
+/// 少于此数不值得开临时子树：一次建目录 + 一次整目录调用本身就有固定开销。
+const TEMP_SUBTREE_MIN: usize = 128;
+
+/// 把这一层命中的文件先 rename 进 `dir/~dltmp-*`，再把这个子树一次送进回收站。
+/// rename 是同卷元数据操作；一次目录搬运换 N 次逐件删除。
+/// 失败时把已经挪进去的挪回原位，不留半个状态。
+fn recycle_via_temp(dir: &Path, files: &[(PathBuf, u64)]) -> Result<(u64, usize), String> {
+    let mut label = format!("~dltmp-{}-1", std::process::id());
+    let mut temp = dir.join(&label);
+    let mut bump = 1;
+    while temp.exists() {
+        bump += 1;
+        if bump > 50 {
+            return Err("临时子树名一直被占用".into());
+        }
+        label = format!("~dltmp-{}-{bump}", std::process::id());
+        temp = dir.join(&label);
+    }
+    std::fs::create_dir(&temp).map_err(|error| format!("建临时子树失败：{error}"))?;
+
+    let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+    let mut bytes = 0u64;
+    for (path, size) in files {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let target = temp.join(name);
+        if std::fs::rename(path, &target).is_ok() {
+            bytes += *size;
+            moved.push((path.as_path(), target));
+        }
+    }
+    if moved.is_empty() {
+        let _ = std::fs::remove_dir(&temp);
+        return Err("没有一件能挪进临时子树".into());
+    }
+    match crate::move_engine2::purge::recycle_tree(&temp, false) {
+        Ok(_) => Ok((bytes, moved.len())),
+        Err(error) => {
+            // 回滚：搬回去，原位不留缺口。
+            for (origin, target) in &moved {
+                let _ = std::fs::rename(target, origin);
+            }
+            let _ = std::fs::remove_dir(&temp);
+            Err(error)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -430,10 +497,17 @@ impl CleanupPlan {
             }),
             ready: Condvar::new(),
         };
-        let workers = std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(2)
-            .clamp(2, MAX_WORKERS);
+        // 删这一层是串行的（NTFS 与过滤器驱动层逐件排队），多开 worker 只会互相等。
+        // 实测 4 线程累计 75.5 s / 墙钟 19.1 s，摊到每件 5.1 ms；单线程裸删同刻 4.7 ms。
+        // DUSTLESS_CLEAN_WORKERS 留给对照实验。
+        let workers = std::env::var_os("DUSTLESS_CLEAN_WORKERS")
+            .and_then(|value| value.to_str().and_then(|text| text.parse::<usize>().ok()))
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|count| count.get())
+                    .unwrap_or(2)
+            })
+            .clamp(1, MAX_WORKERS);
         let mut result = CleanResult::new();
         let mut directories = Vec::new();
         std::thread::scope(|scope| {
@@ -662,7 +736,41 @@ impl CleanupPlan {
                     batch.push(Job::Files(std::mem::take(&mut files)));
                 }
             }
-        } else if !files.is_empty() {
+        }
+        // 部分命中：命中的文件先 rename 进本层临时子树，再整棵子树一次送回收站。
+        // N 次逐件删除换 N 次 rename 加一次目录搬运。代价是还原后落在临时目录里。
+        let mut temp_moved = false;
+        let hit_total = files.len();
+        if !moved_as_tree
+            && !files.is_empty()
+            && temp_subtree_on()
+            && !self.direct
+            && crate::config::recycle_enabled()
+            && !enum_failed
+            && !self.cancelled()
+            && files.len() >= TEMP_SUBTREE_MIN
+        {
+            let t_temp = Instant::now();
+            let outcome = recycle_via_temp(dir, &files);
+            add(&STAGES.temp_us, t_temp);
+            match outcome {
+                Ok((bytes, done)) => {
+                    STAGES.temp_items.fetch_add(done as u64, Ordering::Relaxed);
+                    STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
+                    result.bytes_freed = result.bytes_freed.saturating_add(bytes);
+                    temp_moved = true;
+                    if trace {
+                        eprintln!("[temp-ok] {} n={done}", dir.display());
+                    }
+                }
+                Err(error) => {
+                    if trace {
+                        eprintln!("[temp-err] {} {error}", dir.display());
+                    }
+                }
+            }
+        }
+        if !moved_as_tree && !temp_moved && !files.is_empty() {
             // 交出去要拆小批。整搬判定要求把整个目录扫完，所以这里手上可能攒了几千件；
             // 直接抛一个大 Job 会让逐件路径里的记账退化成 O(n²)，实测 4000 件一批
             // 只有 22 件/秒，拆回 128 件的水平是 176 件/秒。
@@ -674,7 +782,8 @@ impl CleanupPlan {
             }
         }
         queue.push(&mut batch);
-        moved_as_tree
+        // 本层全部搬走才算「整棵搬了」；有未命中文件时目录本身还得留着再看。
+        moved_as_tree || (temp_moved && total_files == hit_total)
     }
 }
 
@@ -682,6 +791,10 @@ impl CleanupPlan {
 /// - 直接删（缓存、系统目录）：一次系统调用一件，实测 2700 件/秒；
 /// - 走回收站：逐件送给外壳（实测 84 件/秒，批量下反而更慢，所以不批量）。
 fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool) {
+    // 删除这一层是串行的：NTFS 与过滤器驱动逐件排队，多线程同时进来只会互相等，
+    // 而且等得更久（实测 4 线程 20.5 s，1 线程 15.2 s）。所以扫描照旧并行，
+    // 删除在一批的粒度上排队——保住扫描的并行度，去掉删除的争抢。
+    let _serial = DELETE_LOCK.lock();
     let recycle = !direct && crate::config::recycle_enabled();
     let mut landed: Vec<(PathBuf, u64)> = Vec::new();
     for (path, size) in list {
@@ -692,24 +805,17 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
             continue;
         }
         if recycle {
-            let t_cache = Instant::now();
-            let cache = crate::config::is_system_cache(path);
-            add(&STAGES.syscache_us, t_cache);
-            if !cache {
-                if crate::recycle::bin_has_room(path, *size) == Some(false) {
-                    partial.add_full();
-                    continue;
-                }
-                let t_del = Instant::now();
-                let outcome = crate::recycle::delete_sized(path, *size);
-                add(&STAGES.remove_us, t_del);
-                match outcome {
-                    Ok(true) => partial.add_freed(*size), // 清单由 delete_sized 自己记
-                    Ok(false) => {}
-                    Err(error) => classify(path, &error, partial),
-                }
-                continue;
+            // 系统缓存判定、回收站配额判定都只做一遍——delete_sized 里已经做了。
+            // 之前这里先判一次、它里面再判一次，等于每件多付两次字符串匹配加一次哈希查表。
+            let t_del = Instant::now();
+            let outcome = crate::recycle::delete_sized(path, *size);
+            add(&STAGES.remove_us, t_del);
+            match outcome {
+                Ok(true) => partial.add_freed(*size), // 清单由 delete_sized 自己记
+                Ok(false) => {}
+                Err(error) => classify(path, &error, partial),
             }
+            continue;
         }
         let t_del = Instant::now();
         let outcome = fs::remove_file(path);

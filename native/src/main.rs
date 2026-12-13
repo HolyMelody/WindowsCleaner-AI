@@ -1019,6 +1019,7 @@ fn wire_zidu(ui: &Shell) {
 
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
+                let started_at = std::time::Instant::now();
                 manifest::set_source("自度");
                 let mut moved = 0u64;
                 let mut bytes = 0u64;
@@ -1050,15 +1051,25 @@ fn wire_zidu(ui: &Shell) {
                 if let Ok(mut g) = zidu_rule_sizes().lock() {
                     g.clear();
                 }
+                let spent = started_at.elapsed().as_secs();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         ui.set_zidu_busy(false);
                         ui.set_zidu_progress(1.0);
+                        // 慢到 20 秒以上才提这个建议：几百件的事不值得为它改还原路径。
+                        let advice = if spent >= 20 && !config::temp_subtree_enabled() {
+                            format!(
+                                "\n这次逐件删用了 {spent} 秒。打开「设置 · 大批量走临时子树」\
+                                 可以压到秒级——代价是还原后文件落在 ~dltmp 目录里，不是原位。"
+                            )
+                        } else {
+                            String::new()
+                        };
                         ui.set_zidu_hint(
                             if failed > 0 {
-                                format!("已清 {moved} 项 · {} · {failed} 项被拦下", human(bytes))
+                                format!("已清 {moved} 项 · {} · {failed} 项被拦下{advice}", human(bytes))
                             } else {
-                                format!("已清 {moved} 项 · {}", human(bytes))
+                                format!("已清 {moved} 项 · {}{advice}", human(bytes))
                             }
                             .into(),
                         );
@@ -3725,6 +3736,7 @@ fn load_settings(ui: &Shell) {
     ui.set_set_version(VERSION.into());
     ui.set_set_recycle(cfg_bool(&cfg, "recycle", true));
     ui.set_set_fast_cache(cfg_bool(&cfg, "fast_cache", true));
+    ui.set_set_temp_subtree(config::temp_subtree_enabled());
     ui.set_set_manifest(cfg_bool(&cfg, "manifest", true));
     ui.set_set_tray(cfg_bool(&cfg, "tray_on_close", true));
     ui.set_set_exclusions(ModelRc::new(VecModel::from(
@@ -3736,6 +3748,23 @@ fn load_settings(ui: &Shell) {
 }
 
 fn wire_settings(ui: &Shell) {
+    {
+        let weak = ui.as_weak();
+        ui.on_set_temp_subtree_toggle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let v = !ui.get_set_temp_subtree();
+            ui.set_set_temp_subtree(v);
+            config::set_temp_subtree(v);
+            ui.set_set_hint(
+                if v {
+                    "大批量走临时子树：开（下次清理生效）。还原后文件落在 ~dltmp 目录里，不是原位。"
+                } else {
+                    "大批量走临时子树：关（下次清理生效）。逐件删，还原回原位，慢一些。"
+                }
+                .into(),
+            );
+        });
+    }
     {
         let weak = ui.as_weak();
         ui.on_set_fast_cache_toggle(move || {

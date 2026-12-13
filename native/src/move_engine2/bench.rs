@@ -477,7 +477,7 @@ pub fn delete_cli(args: &[String]) {
 pub fn clean_cli(args: &[String]) {
     let pos = positional_after(args, "--bench-clean", 1);
     let Some(dir) = pos.first() else {
-        println!("用法：--bench-clean <目录> [--mode recycle|direct]");
+        println!("用法：--bench-clean <目录> [--mode recycle|direct] [--pattern <通配符>]");
         return;
     };
     let path = PathBuf::from(dir);
@@ -527,7 +527,16 @@ pub fn clean_cli(args: &[String]) {
     // 第二遍：真实清理。规则 = 该目录下全部文件。
     crate::file_cleanup::stages_reset();
     let mut plan = crate::file_cleanup::CleanupPlan::default();
-    plan.add_folder(&path);
+    match value_of(args, "--pattern") {
+        Some(pat) => plan.add_rule(
+            &path,
+            crate::file_cleanup::FileFilter::Pattern(pat.to_string()),
+            true,
+            true,
+            false,
+        ),
+        None => plan.add_folder(&path),
+    }
     plan.set_direct(direct);
     let started = Instant::now();
     let result = plan.run_observed(&|_| {}, &|_, _| {});
