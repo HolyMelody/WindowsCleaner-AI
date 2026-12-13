@@ -1244,6 +1244,10 @@ pub fn move2_cli(args: &[String]) -> bool {
         bench::clean_cli(args);
         return true;
     }
+    if has(args, "--bench-empty") {
+        bench::empty_cli(args);
+        return true;
+    }
     if has(args, "--bench-probe") {
         if let Some(dir) = bench::positional_after(args, "--bench-probe", 1).first() {
             crate::move_engine2::copy::probe_cli(std::path::Path::new(dir));

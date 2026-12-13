@@ -356,44 +356,70 @@ fn temp_cleanup(fix: &Fix) -> Result<String, String> {
 fn empty_recycle(fix: &Fix) -> Result<String, String> {
     // 只清本账户能访问的：$Recycle.Bin\<SID>。别的账户的桶不动（也没权限）。
     let _ = fix;
-    let sid = current_sid()?;
     let mut removed = 0u64;
     let mut bytes = 0u64;
     let mut skipped = 0u64;
     for letter in util::logical_drives() {
-        let root = PathBuf::from(format!("{letter}\\"));
-        if !util::is_fixed_volume(&root) {
-            continue;
-        }
-        let bin = PathBuf::from(format!("{letter}\\$Recycle.Bin\\{sid}"));
-        if !bin.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(util::long_path(&bin)).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            let size = if meta.is_dir() {
-                let mut b = util::Budget::new(10_000);
-                util::tree_size(&path, &mut b).bytes
-            } else {
-                meta.len()
-            };
-            let result = if meta.is_dir() {
-                std::fs::remove_dir_all(util::long_path(&path))
-            } else {
-                std::fs::remove_file(util::long_path(&path))
-            };
-            match result {
-                Ok(()) => {
-                    removed += 1;
-                    bytes += size;
-                }
-                Err(_) => skipped += 1,
+        match empty_recycle_in(&letter) {
+            Ok((r, s, b)) => {
+                removed += r;
+                skipped += s;
+                bytes += b;
             }
+            Err(_) => continue,
         }
-        let _ = std::fs::remove_file(util::long_path(&bin.join("desktop.ini")));
+    }
+    // 一项也没删掉却又"跳过"了一堆，说明权限或占用出了问题。
+    // 这时候报「清空回收站 0 项」等于骗人——12 月 13 日实测过：
+    // 57,000 项全被拒，文案却是「完成」。宁可失败，也不许把它说成成功。
+    if removed == 0 && skipped > 0 {
+        return Err(format!(
+            "一项也没删掉：{skipped} 项被系统拒绝。回收站可能被其他程序占用，或当前用户对回收站没有删除权限。"
+        ));
     }
     Ok(format!("清空回收站 {removed} 项，{}；{skipped} 项跳过（权限或占用）", util::human(bytes)))
+}
+
+/// 清一卷的回收站桶。返回 (删掉几项, 跳过几项, 字节)。
+/// 抽出来是为了让 `--bench-empty` 能按卷计时、按卷对照系统 API，
+/// 而产品侧走的仍是同一条代码路径。
+pub fn empty_recycle_in(letter: &str) -> Result<(u64, u64, u64), String> {
+    let sid = current_sid()?;
+    let root = PathBuf::from(format!("{letter}\\"));
+    if !util::is_fixed_volume(&root) {
+        return Err("不是固定卷".into());
+    }
+    let bin = PathBuf::from(format!("{letter}\\$Recycle.Bin\\{sid}"));
+    if !bin.is_dir() {
+        return Ok((0, 0, 0));
+    }
+    let mut removed = 0u64;
+    let mut bytes = 0u64;
+    let mut skipped = 0u64;
+    for entry in std::fs::read_dir(util::long_path(&bin)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        let size = if meta.is_dir() {
+            let mut b = util::Budget::new(10_000);
+            util::tree_size(&path, &mut b).bytes
+        } else {
+            meta.len()
+        };
+        let result = if meta.is_dir() {
+            std::fs::remove_dir_all(util::long_path(&path))
+        } else {
+            std::fs::remove_file(util::long_path(&path))
+        };
+        match result {
+            Ok(()) => {
+                removed += 1;
+                bytes += size;
+            }
+            Err(_) => skipped += 1,
+        }
+    }
+    let _ = std::fs::remove_file(util::long_path(&bin.join("desktop.ini")));
+    Ok((removed, skipped, bytes))
 }
 
 fn current_sid() -> Result<String, String> {

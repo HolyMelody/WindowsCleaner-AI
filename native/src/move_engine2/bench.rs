@@ -569,3 +569,53 @@ pub fn clean_cli(args: &[String]) {
         &line,
     );
 }
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHEmptyRecycleBinW(hwnd: isize, root: *const u16, flags: u32) -> i32;
+}
+
+/// 系统通道：SHEmptyRecycleBinW。0x1 不确认 / 0x2 不显示进度 / 0x4 静音。
+unsafe fn empty_via_shell(root: &str) -> i32 {
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    SHEmptyRecycleBinW(0, wide.as_ptr(), 0x1 | 0x2 | 0x4)
+}
+
+/// `--bench-empty <卷> [--sys]`：清一卷回收站，报墙钟与项均。
+/// 不带 `--sys` 走产品里那条路径（逐项 remove_file / remove_dir_all），
+/// 带 `--sys` 走系统的 SHEmptyRecycleBinW，用来量「系统自带」这一行。
+/// 这个动作不可逆，所以只按卷跑，一次一卷。
+pub fn empty_cli(args: &[String]) {
+    let pos = positional_after(args, "--bench-empty", 1);
+    let Some(raw) = pos.first() else {
+        println!("用法：--bench-empty <卷，如 E:> [--sys]");
+        return;
+    };
+    let letter = if raw.ends_with(':') { raw.clone() } else { format!("{raw}:") };
+    let sys = has(args, "--sys");
+    println!(
+        "bench-empty {letter} 通道={}",
+        if sys { "系统 SHEmptyRecycleBinW" } else { "本实现 逐项删" }
+    );
+    let started = Instant::now();
+    if sys {
+        let hr = unsafe { empty_via_shell(&format!("{letter}\\")) };
+        println!("  返回 {hr:#010x}（0 = S_OK，负数 = HRESULT 失败）");
+    } else {
+        match crate::health::fix::empty_recycle_in(&letter) {
+            Ok((removed, skipped, bytes)) => println!(
+                "  删 {removed} 项（跳过 {skipped}），共 {}",
+                util::human(bytes)
+            ),
+            Err(e) => println!("  失败：{e}"),
+        }
+    }
+    let ms = started.elapsed().as_millis() as u64;
+    println!("  墙钟 {ms} ms");
+    let line = format!("{},{},{},{}\n", now_text(), letter, if sys { "sys" } else { "ours" }, ms);
+    csv_append(
+        Path::new("testlogs/bench-empty.csv"),
+        "ts,volume,channel,wall_ms\n",
+        &line,
+    );
+}
