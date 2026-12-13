@@ -157,11 +157,21 @@ pub fn volume_serial(letter: char) -> Option<u32> {
 fn mft_runs(handle: *mut std::ffi::c_void, start: usize, rec_size: usize) -> Vec<(i64, i64)> {
     let mut rec = vec![0u8; rec_size];
     let mut moved = 0i64;
+    let dbg_t = std::env::var_os("OMNI_MFT_DEBUG").is_some();
+    let ta = std::time::Instant::now();
     if unsafe { SetFilePointerEx(handle, start as i64, &mut moved, FILE_BEGIN) } == 0 {
         return Vec::new();
     }
+    let tb = std::time::Instant::now();
     let mut read = 0u32;
     let ok = unsafe { ReadFile(handle, rec.as_mut_ptr(), rec_size as u32, &mut read, std::ptr::null_mut()) };
+    if dbg_t {
+        eprintln!(
+            "MFTTIME runSeekMs={:.1} runReadMs={:.1}",
+            (tb - ta).as_micros() as f64 / 1000.0,
+            tb.elapsed().as_micros() as f64 / 1000.0
+        );
+    }
     if ok == 0 || (read as usize) < rec_size || &rec[0..4] != b"FILE" {
         return Vec::new();
     }
@@ -283,7 +293,6 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
     let mut children: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
 
     let mut chunk = vec![0u8; CHUNK];
-    let mut rec = vec![0u8; rec_size];
     let mut bad = 0u64;
     let mut parsed = 0u64;
     let mut in_use = 0u64;
@@ -292,6 +301,7 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
     let t_all = std::time::Instant::now();
     let mut t_read = 0u128;
     let mut t_parse = 0u128;
+    let mut t_seek = 0u128;
     let zero_dump = want_file_names();
     let mut zeros: Vec<(u64, String)> = Vec::new();
     // 大小读成 0 且带 $ATTRIBUTE_LIST 的文件：$DATA 在扩展记录里，稍后补扫
@@ -309,6 +319,11 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
         )]
     };
 
+    // setup 段（mft_runs 等）与 chunk 之间的缝隙都单独计时，避免"无主时间"
+    let setup_us = t_all.elapsed().as_micros();
+    let mut t_between = 0u128;
+    let mut last_end = std::time::Instant::now();
+
     for (lcn, nclu) in segs {
         if budget == 0 {
             break;
@@ -323,14 +338,17 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
         }
         let mut pos = 0usize;
         while pos < seg_len && budget > 0 {
+            t_between += last_end.elapsed().as_micros();
             let want = (CHUNK.min(seg_len - pos) / rec_size) * rec_size;
             if want == 0 {
                 break;
             }
             let mut moved: i64 = 0;
+            let ts = std::time::Instant::now();
             let ok = unsafe {
                 SetFilePointerEx(handle, (seg_start + pos) as i64, &mut moved, FILE_BEGIN)
             };
+            t_seek += ts.elapsed().as_micros();
             if ok == 0 {
                 bad += 1;
                 break;
@@ -348,10 +366,12 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
             let mut off = 0usize;
             let t1 = std::time::Instant::now();
             while off + rec_size <= filled {
-                rec.copy_from_slice(&chunk[off..off + rec_size]);
-                off += rec_size;
+                // 直接在读缓冲上就地解析（fixup 也是就地改）：省掉每记录 1 KB 的拷贝，
+                // 183 万条就是 1.9 GB 的无谓 memcpy
+                let rec_end = off + rec_size;
+                off = rec_end;
                 parsed += 1;
-                match parse_record(&mut rec) {
+                match parse_record(&mut chunk[rec_end - rec_size..rec_end]) {
                     Some(p) => {
                         if !p.in_use {
                             continue;
@@ -383,6 +403,7 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
                 }
             }
             t_parse += t1.elapsed().as_micros();
+            last_end = std::time::Instant::now();
             pos += filled;
             budget = budget.saturating_sub(filled);
             if filled < want {
@@ -399,9 +420,12 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
     }
     if dbg {
         eprintln!(
-            "MFTTIME readMs={:.1} parseMs={:.1} loopMs={} parsed={parsed}",
+            "MFTTIME readMs={:.1} parseMs={:.1} seekMs={:.1} setupMs={:.1} betweenMs={:.1} loopMs={} parsed={parsed}",
             t_read as f64 / 1000.0,
             t_parse as f64 / 1000.0,
+            t_seek as f64 / 1000.0,
+            setup_us as f64 / 1000.0,
+            t_between as f64 / 1000.0,
             t_all.elapsed().as_millis()
         );
     }
@@ -573,6 +597,8 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
     // 临时诊断：字节对不上时看少在哪（OMNI_MFT_DEBUG=1）
     if dbg {
         eprintln!("MFTTIME pathMs={} paths={}", t_path.elapsed().as_millis(), paths.len());
+    }
+    if std::env::var_os("OMNI_MFT_DEBUG2").is_some() {
         let mut top: Vec<(u64, String, u64)> = dirs
             .iter()
             .filter(|(_, d)| d.parent == root_frn)
@@ -588,7 +614,7 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
             }
         }
     }
-    if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
+    if std::env::var_os("OMNI_MFT_DEBUG2").is_some() {
         let mut unreach: Vec<(u64, u64, String)> = dirs
             .iter()
             .filter(|(k, _)| !paths.contains_key(k))
@@ -632,6 +658,7 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
         path_bytes += p.len() as u64 + 56;
     }
     let mut names_budget_note = String::new();
+    let t_bypath = std::time::Instant::now();
     if path_bytes > 200 * 1024 * 1024 {
         idx.by_path = Default::default();
         names_budget_note = format!("路径表 {:0.1} MB 超过预算，只保留内存内聚合，dir_size 退回遍历", path_bytes as f64 / 1e6);
@@ -644,9 +671,18 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
         }
     }
 
+    if dbg {
+        eprintln!(
+            "MFTTIME byPathMs={} byPathN={} alistMs=see-above",
+            t_bypath.elapsed().as_millis(),
+            idx.by_path.len()
+        );
+    }
+
     let total_bytes = dirs.get(&root_frn).map(|d| d.subtree).unwrap_or(0);
     let total_files = files.len() as u64;
     let dir_count = reachable;
+    let t_tail = std::time::Instant::now();
 
     idx.dirs = dirs;
     idx.files = files;
@@ -668,6 +704,17 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
         },
         ..Default::default()
     };
+    if dbg {
+        eprintln!(
+            "MFTTIME totalMs={} tailMs={} dirs={} files={} entries={} bytes={}",
+            t_all.elapsed().as_millis(),
+            t_tail.elapsed().as_millis(),
+            dir_count,
+            total_files,
+            dir_count + total_files,
+            total_bytes
+        );
+    }
     Ok(idx)
 }
 

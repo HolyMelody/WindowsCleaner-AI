@@ -157,9 +157,13 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
     let mut idx: VolumeIndex;
 
     let serial = mft::volume_serial(letter).unwrap_or(0);
+    let t_rv = Instant::now();
     match mft::read_volume(letter, &root) {
         Ok(mut data) => {
             let mft_ms = started.elapsed().as_millis() as u64;
+            if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
+                eprintln!("MFTTIME outer_readVolumeMs={}", t_rv.elapsed().as_millis());
+            }
             data.stats.elapsed_ms = mft_ms;
             idx = data;
             idx.letter = letter;
@@ -167,10 +171,14 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
             idx.mode = Mode::Mft;
             idx.serial = serial;
             // USN 只能从「读完 MFT 的那一刻」开始记，否则中间的变化会丢
+            let t_usn = Instant::now();
             if let Some(mark) = usn::begin(letter) {
                 idx.journal = Some(mark);
             } else {
                 note.push_str("USN 日志不可用（无管理员或卷没开日志），增量刷新只能靠重读；");
+            }
+            if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
+                eprintln!("MFTTIME outer_usnBeginMs={}", t_usn.elapsed().as_millis());
             }
         }
         Err(why) => {
@@ -190,6 +198,9 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
     idx.stats.note = note;
     idx.stats.incremental = false;
     idx.stats.mem_bytes = estimate_mem(&idx);
+    if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
+        eprintln!("MFTTIME outer_totalMs={}", started.elapsed().as_millis());
+    }
     let stats = idx.stats.clone();
     with_state(|m| {
         m.insert(letter, idx);
