@@ -388,6 +388,13 @@ fn all_options() -> Vec<CleanOption> {
         CleanOption::RecycleBin,
         CleanOption::RestorePoints,
         CleanOption::Hibernation,
+        // Winapp2 的五个大类只在「规则库」页出现：首页那行「可清」不带它们，
+        // 否则每次开工都要多解析五遍 1.4 MB 的 INI。
+        CleanOption::Winapp2Windows,
+        CleanOption::Winapp2Browser,
+        CleanOption::Winapp2Apps,
+        CleanOption::Winapp2Tools,
+        CleanOption::Winapp2Other,
     ] {
         if !v.contains(&extra) {
             v.push(extra);
@@ -397,10 +404,19 @@ fn all_options() -> Vec<CleanOption> {
 }
 
 /// 默认勾选：常规缓存推荐清；回收站、模型、聊天缓存默认不动。
+/// Winapp2 的五个分类也默认不勾——它们是细分卡，「全部」已经在列表里了，
+/// 两处同开会让同一批文件被算两次、报出双倍体积。
 fn default_checked(o: CleanOption) -> bool {
     !matches!(
         o,
-        CleanOption::RecycleBin | CleanOption::AiModels | CleanOption::TencentCache
+        CleanOption::RecycleBin
+            | CleanOption::AiModels
+            | CleanOption::TencentCache
+            | CleanOption::Winapp2Windows
+            | CleanOption::Winapp2Browser
+            | CleanOption::Winapp2Apps
+            | CleanOption::Winapp2Tools
+            | CleanOption::Winapp2Other
     )
 }
 
@@ -522,6 +538,11 @@ fn rule_desc(o: CleanOption) -> &'static str {
         CleanOption::AiTools => "AI 客户端的缓存、日志、更新包，不碰会话与登录态",
         CleanOption::DevCaches => "npm / pip / cargo 等开发工具的缓存，重装依赖会变慢一次",
         CleanOption::Winapp2 => "Winapp2.ini 里定义的应用规则，按文件里的条目走",
+        CleanOption::Winapp2Windows => "规则库里的 Windows 类（LangSecRef 3024），系统缓存与日志",
+        CleanOption::Winapp2Browser => "规则库里的浏览器类，命中最多的一类，通常也是体积最大的一类",
+        CleanOption::Winapp2Apps => "规则库里的应用类：游戏、通讯、办公软件的缓存",
+        CleanOption::Winapp2Tools => "规则库里的工具类：压缩、驱动、运行库的临时文件",
+        CleanOption::Winapp2Other => "规则库里的其他类：没有分类字段、按 Section 归来的条目",
         CleanOption::AppsCache => "常见桌面应用的缓存目录，不碰用户数据",
         CleanOption::StoreCache => "微软商店应用的缓存",
         CleanOption::AiModels => "本地模型权重。删了要重新下载，默认不勾",
@@ -1401,7 +1422,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         match verb {
             "list" => {
-                let items: Vec<serde_json::Value> = clean::quick_options()
+                let items: Vec<serde_json::Value> = all_options()
                     .iter()
                     .map(|option| {
                         serde_json::json!({
@@ -1474,13 +1495,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     std::process::exit(2);
                 }
                 let dry_run = args.iter().any(|a| a == "--dry-run");
+                let dry_budget = flag("--budget-ms")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(400);
                 if dry_run {
                     let rows: Vec<serde_json::Value> = options
                         .iter()
                         .map(|option| {
                             let bytes = clean::measure_within(
                                 *option,
-                                std::time::Duration::from_millis(400),
+                                std::time::Duration::from_millis(dry_budget),
                             );
                             serde_json::json!({
                                 "id": option_id(*option),

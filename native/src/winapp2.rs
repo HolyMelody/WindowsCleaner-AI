@@ -312,8 +312,22 @@ const WINAPP2_INI: &str = include_str!("../resources/Winapp2.ini");
 
 /// Add detected file rules before the shared cleanup traversal starts.
 pub(crate) fn append_file_rules(plan: &mut CleanupPlan) -> Vec<(String, String)> {
+    append_file_rules_group(plan, None)
+}
+
+/// 只挂五大类里的一类（`None` = 全类）。规则库是一个 1.4 MB 的 INI，
+/// 每类各解一次是这一步唯一的成本；界面按类勾选时必须能只挂一类。
+pub(crate) fn append_file_rules_group(
+    plan: &mut CleanupPlan,
+    group: Option<usize>,
+) -> Vec<(String, String)> {
     let mut registry_keys = Vec::new();
     for entry in parse_and_detect(WINAPP2_INI) {
+        if let Some(want) = group {
+            if group_of(&entry) != want {
+                continue;
+            }
+        }
         for key in &entry.file_keys {
             add_file_key(key, plan);
         }

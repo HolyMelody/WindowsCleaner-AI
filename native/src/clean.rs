@@ -37,6 +37,14 @@ pub enum CleanOption {
     AiTools,
     TencentCache,
     Winapp2,
+    // Winapp2 的五个大类：`Winapp2` 是「全部」，这五个各清一类。
+    // 规则库那 1,130 条命中里，浏览器类占 2.1 GB、工具类只有几十 KB，
+    // 全压在一个开关上时用户只能整块吞下。
+    Winapp2Windows,
+    Winapp2Browser,
+    Winapp2Apps,
+    Winapp2Tools,
+    Winapp2Other,
     MspFiles,
     RecycleBin,
     LogFilesC,
@@ -336,14 +344,43 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
         CleanOption::TencentCache => crate::tencent::append_rules(plan),
         // 回收站不挂文件夹规则：它不是普通目录，见 clean_recycle_bins 的说明。
         CleanOption::RecycleBin => {}
-        CleanOption::RestorePoints | CleanOption::Hibernation | CleanOption::Winapp2 => {}
+        CleanOption::RestorePoints
+        | CleanOption::Hibernation
+        | CleanOption::Winapp2
+        | CleanOption::Winapp2Windows
+        | CleanOption::Winapp2Browser
+        | CleanOption::Winapp2Apps
+        | CleanOption::Winapp2Tools
+        | CleanOption::Winapp2Other => {}
     }
 }
 
 /// 只把某一项的规则挂到计划上，不执行。供"导出诊断包"统计体积用。
+///
+/// Winapp2 系必须在这里单独接一手：它们的规则不经过 `add_option_rules`，
+/// 而是由 `winapp2` 模块按类挂载。早前漏了这一手，导致界面量「Winapp2 规则」
+/// 永远是 0——体积不可见，等于用户没法判断该不该勾。
 pub(crate) fn append_rules_for(plan: &mut CleanupPlan, option: CleanOption) {
     let mut sink = CleanResult::new();
-    add_option_rules(plan, option, &mut sink);
+    match winapp2_group(option) {
+        Some(group) => {
+            let _ = crate::winapp2::append_file_rules_group(plan, group);
+        }
+        None => add_option_rules(plan, option, &mut sink),
+    }
+}
+
+/// `None` = 不是 Winapp2 系；`Some(None)` = 全类；`Some(Some(i))` = 五大类里的第 i 类。
+fn winapp2_group(option: CleanOption) -> Option<Option<usize>> {
+    match option {
+        CleanOption::Winapp2 => Some(None),
+        CleanOption::Winapp2Windows => Some(Some(0)),
+        CleanOption::Winapp2Browser => Some(Some(1)),
+        CleanOption::Winapp2Apps => Some(Some(2)),
+        CleanOption::Winapp2Tools => Some(Some(3)),
+        CleanOption::Winapp2Other => Some(Some(4)),
+        _ => None,
+    }
 }
 
 pub(crate) fn run_clean_options(options: &[CleanOption]) -> CleanResult {
@@ -377,10 +414,12 @@ pub(crate) fn run_clean_options_with(
             continue;
         }
         seen.push(*option);
-        if *option == CleanOption::Winapp2 {
-            registry_keys = crate::winapp2::append_file_rules(&mut plan);
-        } else {
-            add_option_rules(&mut plan, *option, &mut result);
+        match winapp2_group(*option) {
+            // 命中多类时累加：勾「全部」又勾「浏览器」不应该把前一批注册表项冲掉。
+            Some(group) => {
+                registry_keys.extend(crate::winapp2::append_file_rules_group(&mut plan, group))
+            }
+            None => add_option_rules(&mut plan, *option, &mut result),
         }
     }
     result.merge(match &progress {
@@ -471,6 +510,11 @@ impl CleanOption {
             CleanOption::AiTools => "AI 客户端缓存",
             CleanOption::DevCaches => "开发工具缓存",
             CleanOption::Winapp2 => "Winapp2 规则",
+            CleanOption::Winapp2Windows => "规则 · Windows",
+            CleanOption::Winapp2Browser => "规则 · 浏览器",
+            CleanOption::Winapp2Apps => "规则 · 应用",
+            CleanOption::Winapp2Tools => "规则 · 工具",
+            CleanOption::Winapp2Other => "规则 · 其他",
             CleanOption::AppsCache => "应用缓存",
             CleanOption::StoreCache => "商店缓存",
             CleanOption::AiModels => "本地模型",
