@@ -360,6 +360,7 @@ pub(crate) fn run_clean_options_with(
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> CleanResult {
     let _run = CLEAN_RUN.lock().unwrap_or_else(|error| error.into_inner());
+    let started = crate::cleanlog::epoch_secs();
     let before = measure_c_free().ok();
     let mut result = CleanResult::new();
     let mut plan = CleanupPlan::default();
@@ -418,6 +419,13 @@ pub(crate) fn run_clean_options_with(
     } else {
         result.bytes_freed = result.bytes_freed.saturating_add(off_c_freed);
     }
+    // 日志是证据链，不是可选项：落了盘才算这次清理有据可查。
+    // 失败也不能影响清理结果——flush 内部吞掉所有错误，只返回 None。
+    let failed = result.skipped_locked
+        + result.skipped_denied
+        + result.skipped_full
+        + result.errors.len() as u64;
+    crate::cleanlog::flush(started, result.bytes_freed, failed);
     result
 }
 

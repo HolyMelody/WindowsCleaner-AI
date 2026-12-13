@@ -739,6 +739,15 @@ impl CleanupPlan {
                     if trace {
                         eprintln!("[whole-ok] {}", dir.display());
                     }
+                    // 整目录一次搬走时回收站只写一条 $I，日志也只记一条：
+                    // 粒度必须和「怎么删的」一致，否则日志会说一万个文件而系统只记一个。
+                    crate::cleanlog::add_batch(vec![journal_item(
+                        dir,
+                        bytes,
+                        "tree",
+                        true,
+                        format!("{} 个文件整目录搬运", files.len()),
+                    )]);
                 }
                 Err(error) => {
                     // 快路失败（权限、回收站不可写）：退回逐个处理，不丢文件。
@@ -770,6 +779,13 @@ impl CleanupPlan {
                     STAGES.temp_items.fetch_add(done as u64, Ordering::Relaxed);
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
+                    crate::cleanlog::add_batch(vec![journal_item(
+                        dir,
+                        bytes,
+                        "temp-tree",
+                        true,
+                        format!("{done} 个文件经临时子树搬运，还原后落在 ~dltmp"),
+                    )]);
                     if left.is_empty() {
                         temp_moved = true;
                     } else {
@@ -813,7 +829,10 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
     // 删除在一批的粒度上排队——保住扫描的并行度，去掉删除的争抢。
     let _serial = DELETE_LOCK.lock();
     let recycle = !direct && crate::config::recycle_enabled();
+    let channel: &'static str = if recycle { "recycle" } else { "direct" };
     let mut landed: Vec<(PathBuf, u64)> = Vec::new();
+    // 日志先攒在局部 Vec 里，整批结束才锁一次全局表。逐件写盘会把 3.1 ms/件 变成几十毫秒。
+    let mut journal: Vec<crate::cleanlog::Item> = Vec::with_capacity(list.len());
     for (path, size) in list {
         let t_check = Instant::now();
         let skip = crate::config::excluded(path);
@@ -828,9 +847,17 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
             let outcome = crate::recycle::delete_sized(path, *size);
             add(&STAGES.remove_us, t_del);
             match outcome {
-                Ok(true) => partial.add_freed(*size), // 清单由 delete_sized 自己记
-                Ok(false) => {}
-                Err(error) => classify(path, &error, partial),
+                Ok(true) => {
+                    partial.add_freed(*size); // 清单由 delete_sized 自己记
+                    journal.push(journal_item(path, *size, channel, true, String::new()));
+                }
+                Ok(false) => {
+                    journal.push(journal_item(path, *size, channel, false, "未删除".into()));
+                }
+                Err(error) => {
+                    journal.push(journal_item(path, *size, channel, false, error.to_string()));
+                    classify(path, &error, partial);
+                }
             }
             continue;
         }
@@ -841,14 +868,53 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
             Ok(()) => {
                 partial.add_freed(*size);
                 landed.push((path.clone(), *size));
+                journal.push(journal_item(path, *size, channel, true, String::new()));
             }
-            Err(error) => classify(path, &error, partial),
+            Err(error) => {
+                journal.push(journal_item(path, *size, channel, false, error.to_string()));
+                classify(path, &error, partial);
+            }
         }
     }
+    crate::cleanlog::add_batch(journal);
     let t_manifest = Instant::now();
     crate::manifest::record_batch(&landed);
     crate::manifest::flush();
     add(&STAGES.manifest_us, t_manifest);
+}
+
+fn journal_item(
+    path: &Path,
+    size: u64,
+    channel: &'static str,
+    ok: bool,
+    reason: String,
+) -> crate::cleanlog::Item {
+    crate::cleanlog::Item {
+        path: friendly_path(path),
+        size,
+        channel,
+        ok,
+        reason,
+    }
+}
+
+/// 记账用人类可读的路径：去掉 `\\?\` 前缀、UNC 还原成 `\\server`、盘符大写。
+/// canonicalize 出来的小写长路径写进日志，用户拿它去资源管理器里搜是搜不到的。
+fn friendly_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    let mut rest = if let Some(text) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{text}")
+    } else if let Some(text) = text.strip_prefix(r"\\?\") {
+        text.to_string()
+    } else {
+        text
+    };
+    if rest.len() >= 2 && rest.as_bytes()[1] == b':' {
+        let upper = rest[..1].to_uppercase();
+        rest.replace_range(0..1, &upper);
+    }
+    rest
 }
 
 fn classify(path: &Path, error: &std::io::Error, partial: &mut CleanResult) {

@@ -6,6 +6,7 @@ mod ai_models;
 mod ai_tools;
 mod apps;
 mod clean;
+mod cleanlog;
 mod config;
 mod custom_paths;
 mod dev;
@@ -1362,6 +1363,17 @@ pub(crate) fn request_page(page: i32) {
     });
 }
 
+fn option_id(option: CleanOption) -> String {
+    serde_json::to_value(option)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn parse_option(name: &str) -> Option<CleanOption> {
+    serde_json::from_value::<CleanOption>(serde_json::Value::String(name.to_string())).ok()
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // 体检 / 搬迁 2 的命令行入口。同样要放在单实例检查之前：
     // 主程序开着时这两条命令拿不到锁，会静默什么都不做。
@@ -1373,6 +1385,141 @@ fn main() -> Result<(), slint::PlatformError> {
         if health::move2_cli(&argv) {
             return Ok(());
         }
+    }
+
+    // ── AI 接口：机器可读、固定退出码、能报预计时间 ──
+    // 退出码约定：0 成功 / 2 参数错 / 3 部分失败（有占用或拒绝）/ 4 需要提权。
+    // 只输出 JSON 到 stdout，不输出人类寒暄——调用方是程序，不是人。
+    if let Some(position) = std::env::args().position(|a| a == "--ai") {
+        let args: Vec<String> = std::env::args().collect();
+        let verb = args.get(position + 1).map(String::as_str).unwrap_or("list");
+        let flag = |name: &str| -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .and_then(|p| args.get(p + 1))
+                .cloned()
+        };
+        match verb {
+            "list" => {
+                let items: Vec<serde_json::Value> = clean::quick_options()
+                    .iter()
+                    .map(|option| {
+                        serde_json::json!({
+                            "id": option_id(*option),
+                            "label": option.label(),
+                            "danger": option.danger(),
+                            "permanent": option.permanent(),
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "tool": "dustless",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "verbs": ["list", "scan", "clean"],
+                        "items": items,
+                    })
+                );
+            }
+            "scan" => {
+                let budget = flag("--budget-ms")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(400);
+                let mut rows = Vec::new();
+                let mut total = 0u64;
+                for option in clean::quick_options() {
+                    let bytes = clean::measure_within(
+                        *option,
+                        std::time::Duration::from_millis(budget),
+                    );
+                    total += bytes;
+                    // 件数这时还不知道，按 64 KB 中位估。预测一律标低置信并写明依据，
+                    // 不把实验室系数伪装成实测值（论文 7.7 的条件二）。
+                    let est_files = bytes / 65_536;
+                    rows.push(serde_json::json!({
+                        "id": option_id(*option),
+                        "label": option.label(),
+                        "bytes": bytes,
+                        "est_files": est_files,
+                        "predicted_ms": (est_files as f64 * 3.1).round() as u64,
+                        "confidence": "low",
+                        "basis": "3.1 ms/件（逐件进回收站，4000 件实测中位）",
+                    }));
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "scan",
+                        "total_bytes": total,
+                        "budget_ms": budget,
+                        "items": rows,
+                    })
+                );
+            }
+            "clean" => {
+                let list = flag("--items").unwrap_or_default();
+                let mut options = Vec::new();
+                for name in list.split(',').filter(|part| !part.is_empty()) {
+                    match parse_option(name) {
+                        Some(option) => options.push(option),
+                        None => {
+                            eprintln!("{{\"error\":\"unknown item: {name}\"}}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                if options.is_empty() {
+                    eprintln!("{{\"error\":\"--items is empty\"}}");
+                    std::process::exit(2);
+                }
+                let dry_run = args.iter().any(|a| a == "--dry-run");
+                if dry_run {
+                    let rows: Vec<serde_json::Value> = options
+                        .iter()
+                        .map(|option| {
+                            let bytes = clean::measure_within(
+                                *option,
+                                std::time::Duration::from_millis(400),
+                            );
+                            serde_json::json!({
+                                "id": option_id(*option),
+                                "would_free": bytes,
+                            })
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({"event": "dry-run", "items": rows})
+                    );
+                    return Ok(());
+                }
+                let started = std::time::Instant::now();
+                let result = clean::run(&options);
+                let failed = result.skipped_locked
+                    + result.skipped_denied
+                    + result.skipped_full
+                    + result.errors.len() as u64;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "done",
+                        "freed_bytes": result.bytes_freed,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                        "errors": result.errors.len(),
+                        "skipped_locked": result.skipped_locked,
+                        "skipped_denied": result.skipped_denied,
+                        "skipped_full": result.skipped_full,
+                    })
+                );
+                std::process::exit(if failed > 0 { 3 } else { 0 });
+            }
+            _ => {
+                eprintln!("{{\"error\":\"unknown verb: {verb}\",\"verbs\":[\"list\",\"scan\",\"clean\"]}}");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
     }
 
     // 规则库分类报告：--winapp2-report [--measure] [--json]
@@ -1440,6 +1587,56 @@ fn main() -> Result<(), slint::PlatformError> {
                     String::new()
                 }
             );
+        }
+        return Ok(());
+    }
+
+    // 清理日志自检：--cleanlog-test <目录> 把该目录整个清掉，并落一份日志。
+    // 只用于验证「删除 → 记账 → 落盘」这条链，目标目录由调用方给，不碰系统缓存。
+    if let Some(position) = std::env::args().position(|a| a == "--cleanlog-test") {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(target) = args.get(position + 1) else {
+            println!("用法: --cleanlog-test <目录>");
+            return Ok(());
+        };
+        let started = cleanlog::epoch_secs();
+        let pattern = args
+            .iter()
+            .position(|a| a == "--pattern")
+            .and_then(|p| args.get(p + 1))
+            .cloned();
+        let mut plan = file_cleanup::CleanupPlan::default();
+        match pattern {
+            // 给 pattern 时走「部分命中」：目录里没命中的文件必须原样留着，
+            // 这条路径用逐件删除，正好验证 recycle / direct 两种通道的记账。
+            Some(pattern) => plan.add_rule(
+                std::path::Path::new(target),
+                file_cleanup::FileFilter::Pattern(pattern),
+                true,
+                false,
+                false,
+            ),
+            None => plan.add_folder(std::path::Path::new(target)),
+        }
+        let result = plan.run();
+        let failed = result.skipped_locked
+            + result.skipped_denied
+            + result.skipped_full
+            + result.errors.len() as u64;
+        let items = cleanlog::len();
+        match cleanlog::flush(started, result.bytes_freed, failed) {
+            Some(path) => println!(
+                "日志 {} freed={} errors={} items={}",
+                path.display(),
+                result.bytes_freed,
+                result.errors.len(),
+                items
+            ),
+            None => println!(
+                "日志未落盘 freed={} errors={}",
+                result.bytes_freed,
+                result.errors.len()
+            ),
         }
         return Ok(());
     }
