@@ -75,6 +75,8 @@ cargo.exe build --offline --release
 
 **回收站烟测失败，禁止据此宣称删除可还原**：`product-recycle-2026-12-14-5d5057dbe2884589a66376df9a7d7543.ndjson` 记录显式删除 API 报 `moved=1`，但 binΔ=0，测试源文件已消失。该烟测使用的 COM 实现随后已从代码退回 `SHFileOperationW + FOF_ALLOWUNDO`，这只恢复到既有实现，未证明在 `ctx=perm` 下不会静默永久删除。`symlink_metadata` 仅检查源路径状态，也不能证明落入回收站。未建立无损恢复验证前，不再运行删除烟测；默认删除的可还原保证仍未验收。
 
+**P6 清理长任务烟测未通过**：`native/testlogs/product-progress-2026-12-14.ndjson` 记录 6,000 项全部失败，首个错误为 `SHFileOperationW` 返回系统错误 124，完成数为 0，不能用于 ETA 校准。修复回收路径后再用新 root 复测，命令为 `& 'D:\Wu\_build\tgt-dbg\debug\omnisweep-native.exe' --product-check progress --root 'E:\DustlessTarget\product-check-progress-next' --out 'native\testlogs\product-progress-<date>-ctx-<bin-or-perm>.ndjson'`；执行前先记录 ctx 与盘况。
+
 ### PowerShell 陷阱（踩过，会静默出错）
 
 - `Get-Content -Raw` 拿到的 CRLF 字符串，`.Replace()` 跨行**会静默失效**。跨行改文件一律用 Edit 工具。
