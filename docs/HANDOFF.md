@@ -55,15 +55,17 @@ cd D:\Wu\OmniSweep\native
 **debug（增量 50–110 s）**
 
 ```powershell
+$env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-dbg'
 cargo.exe build --offline
-# 共用仓库本地缓存 native\target；产物 native\target\debug\omnisweep-native.exe
+# 产物 D:\Wu\_build\tgt-dbg\debug\omnisweep-native.exe
 ```
 
 **release（全量约 16 分钟）**
 
 ```powershell
+$env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-rel'
 cargo.exe build --offline --release
-# 与 debug 共用 native\target，release 产物 native\target\release\omnisweep-native.exe
+# 产物 D:\Wu\_build\tgt-rel\release\omnisweep-native.exe
 ```
 
 - **一律带 `--offline`**：裸 `cargo build` 会静默卡在索引更新上空转十几分钟，看起来像卡死，实际什么都没编。
