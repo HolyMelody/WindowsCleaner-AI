@@ -528,20 +528,14 @@ pub fn parallel_delete(path: &Path, cancel: Option<Arc<AtomicBool>>) -> Result<P
     })
 }
 
-/// 统一入口：按语义选路，快路失败自动退到并行删（并把这个事实写进 note）。
+/// 统一入口：按语义选路。可恢复删除失败时返回错误，保留源路径。
 pub fn delete_tree(path: &Path, mode: Mode, cancel: Option<Arc<AtomicBool>>) -> Result<PurgeReport, String> {
     if !util::exists(path) {
         return Err(format!("不存在：{}", path.display()));
     }
     let mut notes: Vec<String> = Vec::new();
     let report = match mode {
-        Mode::Recycle => match recycle_tree(path, true) {
-            Ok(r) => r,
-            Err(e) => {
-                notes.push(e);
-                parallel_delete(path, cancel)?
-            }
-        },
+        Mode::Recycle => recycle_tree(path, true).map_err(|e| format!("回收失败，源文件保留：{e}"))?,
         Mode::Posix => match posix_tree(path, true) {
             Ok(r) => r,
             Err(e) => {
