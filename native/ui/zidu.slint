@@ -126,6 +126,7 @@ export component ZiduPane inherits Rectangle {
     in property <[CleanRow]> ai-rows: [];
     in property <[CleanRow]> rules: [];
     in property <bool> busy: false;
+    in property <int> rule-total: 0;
     in property <float> progress: 0;
     in property <string> hint: "";
     in property <string> total: "—";
@@ -134,6 +135,8 @@ export component ZiduPane inherits Rectangle {
     in-out property <bool> pattern-on: false;
     in-out property <string> pattern-text: "";
     in-out property <int> tab: 0;
+    // 规则库内部的分类筛选：0 全部，1 Windows，2 浏览器，3 应用，4 工具，5 其他。
+    in-out property <int> rule-cat: 0;
 
     callback add-dir();
     callback add-file();
@@ -146,6 +149,7 @@ export component ZiduPane inherits Rectangle {
     callback scan();
     callback run();
     callback import-ai();
+    callback pick-cat(int);
 
     VerticalLayout {
         x: 40px;
@@ -192,7 +196,7 @@ export component ZiduPane inherits Rectangle {
             spacing: 4px;
             TabBtn { label: "我的路径"; count: root.paths.length; active: root.tab == 0; picked => { root.tab = 0; } }
             TabBtn { label: "AI 专清"; count: root.ai-rows.length; active: root.tab == 1; picked => { root.tab = 1; } }
-            TabBtn { label: "规则库"; count: root.rules.length; active: root.tab == 2; picked => { root.tab = 2; } }
+            TabBtn { label: "规则库"; count: root.rule-total; active: root.tab == 2; picked => { root.tab = 2; } }
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.hint;
@@ -484,6 +488,23 @@ export component ZiduPane inherits Rectangle {
                 Text { text: "谨慎"; color: #9A6520; font-size: 11px; vertical-alignment: center; }
                 Text { text: "危险"; color: #A6402C; font-size: 11px; vertical-alignment: center; }
             }
+
+            // 规则库第二层：Winapp2 五个大类。切到哪一类只留哪一类的卡，
+            // 勾选与体积都按 key 走，不因筛选而串位。
+            Rectangle { height: 1px; background: T.hair; }
+            HorizontalLayout {
+                width: parent.width;
+                height: 40px;
+                spacing: 2px;
+                TabBtn { height: 38px; label: "全部"; active: root.rule-cat == 0; picked => { root.rule-cat = 0; root.pick-cat(0); } }
+                TabBtn { height: 38px; label: "Windows"; active: root.rule-cat == 1; picked => { root.rule-cat = 1; root.pick-cat(1); } }
+                TabBtn { height: 38px; label: "浏览器"; active: root.rule-cat == 2; picked => { root.rule-cat = 2; root.pick-cat(2); } }
+                TabBtn { height: 38px; label: "应用"; active: root.rule-cat == 3; picked => { root.rule-cat = 3; root.pick-cat(3); } }
+                TabBtn { height: 38px; label: "工具"; active: root.rule-cat == 4; picked => { root.rule-cat = 4; root.pick-cat(4); } }
+                TabBtn { height: 38px; label: "其他"; active: root.rule-cat == 5; picked => { root.rule-cat = 5; root.pick-cat(5); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Rectangle { height: 1px; background: T.hair; }
 
             Rectangle {
                 vertical-stretch: 1;

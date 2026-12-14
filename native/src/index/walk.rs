@@ -109,17 +109,17 @@ fn read_dir_into(
     queue: &Queue,
     reparse: &AtomicU64,
 ) -> Result<u32, u32> {
-    let pattern = format!("{}\\*", util::long_path(dir).to_string_lossy());
-    let wide = util::wide(&pattern);
+    let pattern = util::long_path(&dir.join("*"));
+    let wide = util::wide(&pattern.to_string_lossy());
     let mut data = Box::new(Win32FindData::default());
     let mut handle = unsafe {
         FindFirstFileExW(
             wide.as_ptr(),
             FIND_EX_INFO_BASIC,
             &mut *data,
-            FIND_FIRST_EX_LARGE_FETCH,
-            std::ptr::null_mut(),
             0,
+            std::ptr::null_mut(),
+            FIND_FIRST_EX_LARGE_FETCH,
         )
     };
     if handle.is_null() || handle as isize == -1 {

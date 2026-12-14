@@ -3,12 +3,53 @@
 // 之前每个文件都 invoke_from_event_loop 回主线程刷模型，几万个文件就是几万次排队，
 // 主线程一直处理这些消息，五秒收不到窗口消息，Windows 就把窗口标成「未响应」。
 // 现在删文件这条热路径只动原子量，一次内存写，不跨线程调度。
+//
+// 剩余时间按 7.7 的三条做：单位成本取最近一段的滑动中位、对外只报区间、
+// 中位相邻两次变化超过 2 倍就退回「正在估算」；阶段切换/总量重设会清空窗口。
+// 采样挂在 tick 上，每 16 件才锁一次窗口，热路径仍然是两次原子加。
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-#[derive(Default)]
+// 每 16 件采一次：本机 release 进桶约 60 ms/件，64 件一个点会让 8 秒窗口只剩 2 个点，
+// 中位算不出来，界面长期停在「正在估算」。16 件约 1 秒一个点，12 秒窗口有 12 个点。
+const SAMPLE_EVERY: u64 = 16;
+const MAX_POINTS: usize = 64;
+const MIN_POINTS: usize = 3;
+const MIN_SPAN: Duration = Duration::from_millis(750);
+const WINDOW_SECS: f64 = 12.0;
+const HOLD_AFTER_JUMP: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+struct RatePoint {
+    at: Instant,
+    items: u64,
+    bytes: u64,
+}
+
+struct RateState {
+    points: VecDeque<RatePoint>,
+    stage: u64,
+    last_median: Option<f64>,
+    last_items: u64,
+    hold_until: Option<Instant>,
+}
+
+impl RateState {
+    fn new() -> Self {
+        Self {
+            points: VecDeque::new(),
+            stage: 0,
+            last_median: None,
+            last_items: 0,
+            hold_until: None,
+        }
+    }
+}
+
 pub struct Progress {
     total_bytes: AtomicU64,
     done_bytes: AtomicU64,
@@ -17,6 +58,8 @@ pub struct Progress {
     current: Mutex<String>,
     stage: Mutex<String>,
     cancelled: AtomicBool,
+    stage_seq: AtomicU64,
+    rate: Mutex<RateState>,
 }
 
 pub struct Snapshot {
@@ -28,6 +71,27 @@ pub struct Snapshot {
     pub stage: String,
     /// 0..1；总量未知时返回 None，界面画不确定进度
     pub frac: Option<f32>,
+    /// 剩余秒数区间（慢端、快端）；还在估算或样本不足时为 None
+    pub eta_low: Option<u32>,
+    pub eta_high: Option<u32>,
+    /// 样本不足或速率突变，界面应显示「正在估算」而不是数字
+    pub estimating: bool,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            total_bytes: AtomicU64::new(0),
+            done_bytes: AtomicU64::new(0),
+            total_items: AtomicU64::new(0),
+            done_items: AtomicU64::new(0),
+            current: Mutex::new(String::new()),
+            stage: Mutex::new(String::new()),
+            cancelled: AtomicBool::new(false),
+            stage_seq: AtomicU64::new(0),
+            rate: Mutex::new(RateState::new()),
+        }
+    }
 }
 
 impl Progress {
@@ -37,10 +101,12 @@ impl Progress {
 
     pub fn set_total(&self, bytes: u64) {
         self.total_bytes.store(bytes, Ordering::Relaxed);
+        self.reset_rate();
     }
 
     pub fn set_total_items(&self, items: u64) {
         self.total_items.store(items, Ordering::Relaxed);
+        self.reset_rate();
     }
 
     pub fn set_stage(&self, text: &str) {
@@ -48,14 +114,32 @@ impl Progress {
             guard.clear();
             guard.push_str(text);
         }
+        self.reset_rate();
     }
 
-    /// 删掉一件：热路径，只做两次原子加，名字每 64 件写一次。
+    /// 阶段或分母变了，旧样本作废：扫描的单价不能记到删除头上。
+    fn reset_rate(&self) {
+        self.stage_seq.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut rate) = self.rate.lock() {
+            rate.points.clear();
+            rate.last_median = None;
+            rate.last_items = 0;
+            rate.hold_until = None;
+        }
+    }
+
+    /// 删掉一件：热路径，只做两次原子加，名字与速率每 64 件写一次。
     /// 名字对界面没有精度价值（每 300ms 才读一次），但每件都拼一次字符串、
     /// 抢一次 Mutex，在两万个小文件上就是两万次分配——比删除本身还贵。
     pub fn tick(&self, path: &Path, bytes: u64) {
-        self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
-        let done = self.done_items.fetch_add(1, Ordering::Relaxed);
+        let bytes_now = self
+            .done_bytes
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        let done = self.done_items.fetch_add(1, Ordering::Relaxed) + 1;
+        if done % SAMPLE_EVERY == 0 {
+            self.sample(done, bytes_now);
+        }
         if done % 64 == 0 {
             if let Ok(mut guard) = self.current.lock() {
                 guard.clear();
@@ -66,11 +150,51 @@ impl Progress {
 
     /// 整项完成（自定路径按条、AI 专清按工具、规则按项）。
     pub fn finish_item(&self, bytes: u64, label: &str) {
-        self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
-        self.done_items.fetch_add(1, Ordering::Relaxed);
+        let bytes_now = self
+            .done_bytes
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        let done = self.done_items.fetch_add(1, Ordering::Relaxed) + 1;
+        self.sample(done, bytes_now);
         if let Ok(mut guard) = self.current.lock() {
             guard.clear();
             guard.push_str(label);
+        }
+    }
+
+    fn sample(&self, items: u64, bytes: u64) {
+        self.sample_at(Instant::now(), items, bytes);
+    }
+
+    /// 采样点由调用方给时间，单测可以喂合成时间轴，不必真睡。
+    fn sample_at(&self, at: Instant, items: u64, bytes: u64) {
+        let seq = self.stage_seq.load(Ordering::Relaxed);
+        let Ok(mut rate) = self.rate.lock() else {
+            return;
+        };
+        if rate.stage != seq {
+            rate.points.clear();
+            rate.stage = seq;
+            rate.last_median = None;
+            rate.last_items = 0;
+            rate.hold_until = None;
+        }
+        if let Some(last) = rate.points.back() {
+            if at.saturating_duration_since(last.at) < Duration::from_millis(40) {
+                return;
+            }
+        }
+        rate.points.push_back(RatePoint { at, items, bytes });
+        while rate.points.len() > MAX_POINTS {
+            rate.points.pop_front();
+        }
+        // 按时间窗裁掉旧点，但至少留两个，否则一次长时间停顿会把窗口清空。
+        while rate.points.len() > 2 {
+            let Some(front) = rate.points.front() else { break };
+            if at.saturating_duration_since(front.at).as_secs_f64() <= WINDOW_SECS {
+                break;
+            }
+            rate.points.pop_front();
         }
     }
 
@@ -85,35 +209,156 @@ impl Progress {
     pub fn snapshot(&self) -> Snapshot {
         let total_bytes = self.total_bytes.load(Ordering::Relaxed);
         let done_bytes = self.done_bytes.load(Ordering::Relaxed);
+        let total_items = self.total_items.load(Ordering::Relaxed);
+        let done_items = self.done_items.load(Ordering::Relaxed);
         let frac = if total_bytes > 0 {
             Some((done_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0))
+        } else if total_items > 0 {
+            Some((done_items as f32 / total_items as f32).clamp(0.0, 1.0))
         } else {
             None
         };
+        let (eta_low, eta_high, estimating) =
+            self.eta(done_bytes, done_items, total_bytes, total_items);
         Snapshot {
             total_bytes,
             done_bytes,
-            total_items: self.total_items.load(Ordering::Relaxed),
-            done_items: self.done_items.load(Ordering::Relaxed),
+            total_items,
+            done_items,
             current: self.current.lock().map(|s| s.clone()).unwrap_or_default(),
             stage: self.stage.lock().map(|s| s.clone()).unwrap_or_default(),
             frac,
+            eta_low,
+            eta_high,
+            estimating,
         }
+    }
+
+    /// 剩余时间：用最近 12 秒内的分段速度取中位，区间取 25/75 分位。
+    /// 优先按件（删除成本与体积无关），只有件数分母不可信时才退回字节。
+    fn eta(
+        &self,
+        done_bytes: u64,
+        done_items: u64,
+        total_bytes: u64,
+        total_items: u64,
+    ) -> (Option<u32>, Option<u32>, bool) {
+        // 已知计数达到分母时可以直接报告完成，不依赖速率窗口。
+        if total_items > 0 && done_items >= total_items {
+            return (Some(0), Some(0), false);
+        }
+        if total_items == 0 && total_bytes > 0 && done_bytes >= total_bytes {
+            return (Some(0), Some(0), false);
+        }
+        let Ok(mut rate) = self.rate.lock() else {
+            return (None, None, true);
+        };
+        if rate.points.len() < MIN_POINTS {
+            return (None, None, true);
+        }
+        let Some(first) = rate.points.front().copied() else {
+            return (None, None, true);
+        };
+        let Some(last) = rate.points.back().copied() else {
+            return (None, None, true);
+        };
+        if last.at.saturating_duration_since(first.at) < MIN_SPAN {
+            return (None, None, true);
+        }
+        if let Some(hold) = rate.hold_until {
+            if Instant::now() < hold {
+                return (None, None, true);
+            }
+            rate.hold_until = None;
+        }
+
+        // 一旦提供了件数分母，就保持件数口径，即使当前已到末尾。
+        // bytes 仅用于调用方没有提供有效件数分母的任务。
+        let use_items = total_items > 0;
+        let (total, done) = if use_items {
+            (total_items as f64, done_items as f64)
+        } else if total_bytes > 0 {
+            (total_bytes as f64, done_bytes as f64)
+        } else {
+            return (None, None, true);
+        };
+        if done >= total {
+            return (Some(0), Some(0), false);
+        }
+
+        let points: Vec<RatePoint> = rate.points.iter().copied().collect();
+        let mut speeds: Vec<f64> = Vec::with_capacity(points.len().saturating_sub(1));
+        for pair in points.windows(2) {
+            let dt = pair[1].at.saturating_duration_since(pair[0].at).as_secs_f64();
+            if dt <= 0.0 {
+                continue;
+            }
+            let dv = if use_items {
+                pair[1].items.saturating_sub(pair[0].items) as f64
+            } else {
+                pair[1].bytes.saturating_sub(pair[0].bytes) as f64
+            };
+            if dv > 0.0 {
+                speeds.push(dv / dt);
+            }
+        }
+        if speeds.len() < 2 {
+            return (None, None, true);
+        }
+        speeds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = median_sorted(&speeds);
+        if rate.last_items != last.items {
+            let jumped = rate
+                .last_median
+                .map(|prev| median / prev > 2.0 || median / prev < 0.5)
+                .unwrap_or(false);
+            rate.last_median = Some(median);
+            rate.last_items = last.items;
+            if jumped {
+                rate.hold_until = Some(Instant::now() + HOLD_AFTER_JUMP);
+                return (None, None, true);
+            }
+        }
+        let q1 = percentile_sorted(&speeds, 0.25).max(1e-9);
+        let q3 = percentile_sorted(&speeds, 0.75).max(1e-9);
+        let rem = total - done;
+        let low = clamp_secs(rem / q3);
+        let high = clamp_secs(rem / q1);
+        (Some(low.min(high)), Some(low.max(high)), false)
     }
 }
 
+fn median_sorted(values: &[f64]) -> f64 {
+    let n = values.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if n % 2 == 1 {
+        values[n / 2]
+    } else {
+        (values[n / 2 - 1] + values[n / 2]) / 2.0
+    }
+}
+
+fn percentile_sorted(values: &[f64], p: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let idx = ((values.len() - 1) as f64 * p.clamp(0.0, 1.0)).round() as usize;
+    values[idx.min(values.len() - 1)]
+}
+
+fn clamp_secs(secs: f64) -> u32 {
+    secs.clamp(0.0, 86_400.0).round() as u32
+}
+
 impl Snapshot {
-    /// 剩余秒数：拿「已完成的字节 / 已耗时」估，样本太少就不给。
-    pub fn eta_secs(&self, elapsed_secs: f32) -> Option<u32> {
-        if elapsed_secs < 1.0 || self.done_bytes < 2 * 1024 * 1024 || self.total_bytes == 0 {
-            return None;
+    /// 兼容旧调用（--progress-test / 日志）：给稳定区间的中点。
+    pub fn eta_secs(&self, _elapsed_secs: f32) -> Option<u32> {
+        if let (Some(low), Some(high)) = (self.eta_low, self.eta_high) {
+            return Some((low / 2).saturating_add(high / 2));
         }
-        let rate = self.done_bytes as f32 / elapsed_secs;
-        if rate <= 0.0 {
-            return None;
-        }
-        let left = self.total_bytes.saturating_sub(self.done_bytes) as f32 / rate;
-        Some(left.max(0.0).min(3600.0) as u32)
+        None
     }
 }
 
@@ -154,5 +399,77 @@ mod tests {
         assert!(p.snapshot().frac.is_none());
         p.set_total(100);
         assert!(p.snapshot().frac.is_some());
+    }
+
+    #[test]
+    fn frac_uses_item_counts_when_byte_total_is_unknown() {
+        let p = Progress::new();
+        p.set_total_items(10);
+        for _ in 0..3 {
+            p.tick(Path::new(r"D:a"), 0);
+        }
+        assert_eq!(p.snapshot().frac, Some(0.3));
+    }
+
+    #[test]
+    fn completed_item_total_has_zero_eta_without_rate_samples() {
+        let p = Progress::new();
+        p.set_total_items(2);
+        p.tick(Path::new(r"D:a"), 0);
+        p.tick(Path::new(r"D:\c"), 0);
+        let snap = p.snapshot();
+        assert_eq!(snap.eta_low, Some(0));
+        assert_eq!(snap.eta_high, Some(0));
+        assert!(!snap.estimating);
+    }
+
+    #[test]
+    fn eta_secs_does_not_bypass_estimating_state() {
+        let snap = Snapshot {
+            total_bytes: 10 * 1024 * 1024,
+            done_bytes: 3 * 1024 * 1024,
+            total_items: 0,
+            done_items: 0,
+            current: String::new(),
+            stage: String::new(),
+            frac: Some(0.3),
+            eta_low: None,
+            eta_high: None,
+            estimating: true,
+        };
+        assert_eq!(snap.eta_secs(30.0), None);
+    }
+
+    #[test]
+    fn eta_waits_for_enough_samples_then_gives_interval() {
+        let p = Progress::new();
+        p.set_total_items(1000);
+        p.set_total(1000);
+        let t0 = Instant::now();
+        // 每 500 ms 完成 100 件 = 200 件/秒；剩 700 件，约 3.5 秒。
+        p.sample_at(t0, 100, 100);
+        assert!(p.snapshot().estimating);
+        p.sample_at(t0 + Duration::from_millis(500), 200, 200);
+        p.sample_at(t0 + Duration::from_millis(1000), 300, 300);
+        p.sample_at(t0 + Duration::from_millis(1500), 400, 400);
+        let snap = p.snapshot();
+        assert!(!snap.estimating, "four stable samples should estimate");
+        let low = snap.eta_low.expect("low eta");
+        let high = snap.eta_high.expect("high eta");
+        assert!(low <= high);
+        assert!((2..=5).contains(&low), "low eta {low} out of range");
+    }
+
+    #[test]
+    fn stage_reset_drops_old_samples() {
+        let p = Progress::new();
+        p.set_total_items(1000);
+        let t0 = Instant::now();
+        p.sample_at(t0, 100, 100);
+        p.sample_at(t0 + Duration::from_millis(500), 200, 200);
+        p.sample_at(t0 + Duration::from_millis(1000), 300, 300);
+        assert!(!p.snapshot().estimating);
+        p.set_stage("删除");
+        assert!(p.snapshot().estimating);
     }
 }

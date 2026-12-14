@@ -67,22 +67,14 @@ impl CleanOption {
         )
     }
 
-    /// 删除目标是 `%WINDIR%` / `%ProgramData%` / 整盘这类回收站接不住的位置。
-    /// 这一类删了就是删了，界面必须如实标注，撤销清单也要把它们分开记。
+    /// 按实际删除通道标注可还原性，系统目录名称本身不代表永久删除。
     pub(crate) fn is_permanent(self) -> bool {
-        matches!(
-            self,
-            CleanOption::WindowsTemp
-                | CleanOption::SystemLogs
-                | CleanOption::SoftwareDistribution
-                | CleanOption::DeliveryOptimization
-                | CleanOption::Defender
-                | CleanOption::WerReports
-                | CleanOption::NvidiaDebugLogs
-                | CleanOption::RecycleBin
-                | CleanOption::SystemLeftovers
-                | CleanOption::Prefetch
-        )
+        crate::config::fast_cache()
+            || !crate::config::recycle_enabled()
+            || matches!(
+                self,
+                CleanOption::RecycleBin | CleanOption::RestorePoints | CleanOption::Hibernation
+            )
     }
 }
 
@@ -132,6 +124,194 @@ impl CleanResult {
         self.skipped_denied += other.skipped_denied;
         self.skipped_full += other.skipped_full;
     }
+}
+
+// ── 占用者可见：RestartManager ─────────────────────────────
+// 被占用而跳过的文件只报「N 项被拦下」等于没告诉用户该关谁。这里把样本路径
+// 交给 RestartManager，换回持有它们的进程，按 exe 名去重后报给界面。
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RmUniqueProcess {
+    process_id: u32,
+    start_low: u32,
+    start_high: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RmProcessInfo {
+    process: RmUniqueProcess,
+    app_name: [u16; 256],
+    service_name: [u16; 64],
+    app_type: i32,
+    app_status: u32,
+    ts_session_id: u32,
+    restartable: i32,
+}
+
+#[link(name = "rstrtmgr")]
+extern "system" {
+    fn RmStartSession(session: *mut u32, flags: u32, key: *mut u16) -> u32;
+    fn RmRegisterResources(
+        session: u32,
+        n_files: u32,
+        files: *const *const u16,
+        n_apps: u32,
+        apps: *const *const u16,
+        n_services: u32,
+        services: *const *const u16,
+    ) -> u32;
+    fn RmGetList(
+        session: u32,
+        needed: *mut u32,
+        count: *mut u32,
+        info: *mut RmProcessInfo,
+        reasons: *mut u32,
+    ) -> u32;
+    fn RmEndSession(session: u32) -> u32;
+}
+
+const ERROR_MORE_DATA: u32 = 234;
+
+fn process_exe(pid: u32) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            handle: *mut std::ffi::c_void,
+            flags: u32,
+            buf: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 260];
+    let mut size = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&buf[..size as usize]);
+    path.rsplit('\\').next().map(|name| name.to_string())
+}
+
+fn wide_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn owners_of(files: &[String]) -> Vec<String> {
+    let mut wide: Vec<Vec<u16>> = files
+        .iter()
+        .map(|f| f.encode_utf16().chain(std::iter::once(0)).collect())
+        .collect();
+    let pointers: Vec<*const u16> = wide.iter_mut().map(|f| f.as_ptr()).collect();
+
+    let mut session = 0u32;
+    let mut key = [0u16; 33];
+    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != 0 {
+        return Vec::new();
+    }
+    let registered = unsafe {
+        RmRegisterResources(
+            session,
+            pointers.len() as u32,
+            pointers.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if registered != 0 {
+        unsafe { RmEndSession(session) };
+        return Vec::new();
+    }
+
+    let mut needed = 0u32;
+    let mut count = 0u32;
+    let mut reasons = 0u32;
+    let code = unsafe {
+        RmGetList(
+            session,
+            &mut needed,
+            &mut count,
+            std::ptr::null_mut(),
+            &mut reasons,
+        )
+    };
+    if code != 0 && code != ERROR_MORE_DATA {
+        unsafe { RmEndSession(session) };
+        return Vec::new();
+    }
+    if needed == 0 {
+        unsafe { RmEndSession(session) };
+        return Vec::new();
+    }
+
+    let empty = RmProcessInfo {
+        process: RmUniqueProcess {
+            process_id: 0,
+            start_low: 0,
+            start_high: 0,
+        },
+        app_name: [0; 256],
+        service_name: [0; 64],
+        app_type: 0,
+        app_status: 0,
+        ts_session_id: 0,
+        restartable: 0,
+    };
+    let mut infos = vec![empty; needed as usize];
+    let mut count = needed;
+    let code = unsafe {
+        RmGetList(
+            session,
+            &mut needed,
+            &mut count,
+            infos.as_mut_ptr(),
+            &mut reasons,
+        )
+    };
+    unsafe { RmEndSession(session) };
+    if code != 0 {
+        return Vec::new();
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    for info in infos.iter().take(count as usize) {
+        let pid = info.process.process_id;
+        let name = process_exe(pid)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| {
+                let app = wide_string(&info.app_name);
+                if app.is_empty() {
+                    format!("PID {pid}")
+                } else {
+                    app
+                }
+            });
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    names.truncate(3);
+    names
+}
+
+/// 上一轮清理里被占用的条目现在被哪些进程持有。查不到就返回空，界面不编进程名。
+pub(crate) fn locked_owners() -> Vec<String> {
+    let files = crate::file_cleanup::locked_sample();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    owners_of(&files)
 }
 
 fn is_windows_update_active() -> bool {
@@ -397,11 +577,12 @@ pub(crate) fn run_clean_options_with(
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> CleanResult {
     let _run = CLEAN_RUN.lock().unwrap_or_else(|error| error.into_inner());
+    crate::file_cleanup::clear_locked_sample();
     let started = crate::cleanlog::epoch_secs();
     let before = measure_c_free().ok();
     let mut result = CleanResult::new();
     let mut plan = CleanupPlan::default();
-    // 缓存/临时文件走直接删；回收站留给用户在「自度」里自己指定的路径
+    // 默认走回收站，缓存直接删除需要用户显式启用。
     plan.set_direct(crate::config::fast_cache());
     if let Some(flag) = cancel {
         plan.set_cancel(flag);

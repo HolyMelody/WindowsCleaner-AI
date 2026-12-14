@@ -84,6 +84,8 @@ pub struct CleanResult {
     pub moved: u64,
     pub bytes: u64,
     pub failed: Vec<(String, String)>,
+    /// 被其他进程占用而没删掉的条数；进程名由 RestartManager 另查。
+    pub locked: u64,
 }
 
 // ── A1 配置存储 ─────────────────────────────────────────
@@ -340,6 +342,9 @@ pub fn clean_with(
     let mut result = CleanResult::default();
 
     for cp in paths {
+        if progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+            break;
+        }
         if let Err(reason) = validate_path(cp) {
             result.failed.push((cp.path.clone(), reason));
             continue;
@@ -384,15 +389,24 @@ pub fn clean_with(
                             p.finish_item(bytes, &cp.path);
                         }
                     }
-                    Err(error) => result
-                        .failed
-                        .push((cp.path.clone(), format!("回收站拒绝：{error}"))),
+                    Err(error) => {
+                        if crate::recycle::is_locked(&error) {
+                            crate::file_cleanup::record_locked(&root);
+                            result.locked += 1;
+                        }
+                        result
+                            .failed
+                            .push((cp.path.clone(), format!("回收站拒绝：{error}")));
+                    }
                 }
             } else {
                 // 只搬命中通配符的文件，目录骨架留着。
                 let mut targets = Vec::new();
                 collect_matches(&root, cp, &mut targets, &mut result.failed);
                 for (path, size) in targets {
+                    if progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+                        return Ok(result);
+                    }
                     if crate::recycle::bin_has_room(&path, size) == Some(false) {
                         result
                             .failed
@@ -408,9 +422,15 @@ pub fn clean_with(
                                 p.tick(&path, size);
                             }
                         }
-                        Err(error) => result
-                            .failed
-                            .push((path.display().to_string(), format!("回收站拒绝：{error}"))),
+                        Err(error) => {
+                            if crate::recycle::is_locked(&error) {
+                                crate::file_cleanup::record_locked(&path);
+                                result.locked += 1;
+                            }
+                            result
+                                .failed
+                                .push((path.display().to_string(), format!("回收站拒绝：{error}")));
+                        }
                     }
                 }
             }
@@ -441,9 +461,15 @@ pub fn clean_with(
                         p.finish_item(size, &cp.path);
                     }
                 }
-                Err(error) => result
-                    .failed
-                    .push((cp.path.clone(), format!("回收站拒绝：{error}"))),
+                Err(error) => {
+                    if crate::recycle::is_locked(&error) {
+                        crate::file_cleanup::record_locked(&root);
+                        result.locked += 1;
+                    }
+                    result
+                        .failed
+                        .push((cp.path.clone(), format!("回收站拒绝：{error}")));
+                }
             }
         } else {
             result
@@ -576,10 +602,10 @@ pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
     if code == 0 && op.f_any_operations_aborted == 0 {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("SHFileOperationW 返回 {code}"),
-        ))
+        // 保留原始码：调用方要靠 32/33 判「被占用」、靠 0x7C01 判「桶满」。
+        // 用 Other + 字符串会把这两个分支一起弄丢。
+        let raw = if code != 0 { code } else { 1 };
+        Err(io::Error::from_raw_os_error(raw))
     }
 }
 

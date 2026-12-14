@@ -12,6 +12,82 @@ use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use std::sync::OnceLock;
+
+struct ContextTag {
+    ctx: &'static str,
+    volume: String,
+    probe: serde_json::Value,
+}
+
+static CONTEXT: OnceLock<ContextTag> = OnceLock::new();
+
+/// 标签只能来自本进程的 remove_file 探针，--ctx 是校验条件。
+pub(crate) fn establish_context(root: &Path, argv: &[String]) -> Result<(), String> {
+    if CONTEXT.get().is_some() {
+        return Ok(());
+    }
+    let expected = flag(argv, "--ctx");
+    if expected.is_some_and(|v| v != "bin" && v != "perm") {
+        return Err("--ctx 只接受 bin 或 perm".into());
+    }
+    let volume = volume_root(root);
+    let probe_dir = root.join(format!("probe-ctx-{}-{}", stamp(), std::process::id()));
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&probe_dir).map_err(|e| format!("创建独立探针目录失败：{e}"))?;
+    let files = build_flat(&probe_dir, 40, 1024, "p", true).map_err(|e| e.to_string())?;
+    let bin_pre = bin_items(&volume);
+    let free_pre = free_bytes(&volume);
+    let cpu = cpu_pct();
+    let (ok, fail, sys_ms) = remove_each(&files);
+    let bin_post = bin_items(&volume);
+    let free_post = free_bytes(&volume);
+    let delta = bin_post as i64 - bin_pre as i64;
+    let ctx = match (ok, fail, delta) {
+        (40, 0, 80) => "bin",
+        (40, 0, 0) => "perm",
+        _ => return Err(format!("上下文无法定性，ok={ok} fail={fail} bin_delta={delta}，保留 {}", probe_dir.display())),
+    };
+    if expected.is_some_and(|v| v != ctx) {
+        return Err(format!("--ctx 与同进程探针不符，要求 {}，实测 {ctx}，bin_delta={delta}", expected.unwrap()));
+    }
+    let probe = serde_json::json!({
+        "phase": "context_probe", "timestamp": stamp(), "ok": ok, "fail": fail,
+        "n": 40, "sys_ms": sys_ms, "per_item_ms": sys_ms / ok as f64,
+        "bin_pre": bin_pre, "bin_post": bin_post, "bin_delta": delta,
+        "free_pre": free_pre, "free_post": free_post,
+        "free_delta": free_post as i64 - free_pre as i64,
+        "cpu_pct": cpu, "probe_path": probe_dir,
+    });
+    println!("context ctx={ctx} bin_delta={delta} {:.6} ms/item", sys_ms / ok as f64);
+    CONTEXT.set(ContextTag { ctx, volume, probe }).map_err(|_| "上下文已设置".to_string())
+}
+
+pub(crate) fn context_probe() -> serde_json::Value {
+    CONTEXT.get().expect("先跑上下文探针").probe.clone()
+}
+
+/// 手工写 ctx 前缀，避免 serde_json 的键排序把它移到后面。
+pub(crate) fn tagged_line(value: &serde_json::Value) -> String {
+    let tag = CONTEXT.get().expect("先跑上下文探针");
+    let mut row = value.as_object().cloned().expect("NDJSON 记录应为对象");
+    row.entry("timestamp").or_insert_with(|| serde_json::json!(stamp()));
+    row.insert("build".into(), serde_json::json!(if cfg!(debug_assertions) { "debug" } else { "release" }));
+    row.insert("volume".into(), serde_json::json!(tag.volume));
+    let baseline = row.get("bin_pre").cloned().unwrap_or_else(|| tag.probe["bin_post"].clone());
+    let baseline_source = if row.contains_key("bin_pre") { "before_run" } else { "context_probe" };
+    row.entry("bin_baseline").or_insert(baseline);
+    row.entry("bin_baseline_source").or_insert_with(|| serde_json::json!(baseline_source));
+    let free = row.get("free_pre").and_then(|v| v.as_u64()).unwrap_or_else(|| free_bytes(&tag.volume));
+    row.entry("free_gb").or_insert_with(|| serde_json::json!(free as f64 / 1_073_741_824.0));
+    row.entry("cpu_pct").or_insert_with(|| serde_json::json!(cpu_pct()));
+    // per_item 与写入的原始 sys_ms / ok 保持同一精度。
+    if let (Some(sys), Some(ok)) = (row.get("sys_ms").and_then(|v| v.as_f64()), row.get("ok").and_then(|v| v.as_u64())) {
+        row.insert("per_item_ms".into(), if ok > 0 { serde_json::json!(sys / ok as f64) } else { serde_json::Value::Null });
+    }
+    let body = serde_json::Value::Object(row).to_string();
+    format!("{{\"ctx\":\"{}\",{}\n", tag.ctx, &body[1..])
+}
 
 use crate::health::util;
 use crate::move_engine2::copy::{self, CopyOptions, Profile, Verify};
@@ -194,6 +270,10 @@ fn cpu_pct() -> f64 {
     }
 }
 
+pub(crate) fn sample_cpu_pct() -> f64 {
+    cpu_pct()
+}
+
 fn free_mem_mb() -> u64 {
     let mut m = MemStatusEx {
         len: std::mem::size_of::<MemStatusEx>() as u32,
@@ -303,13 +383,15 @@ impl Sink {
             let _ = std::fs::create_dir_all(parent);
         }
         let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
+            .create_new(true)
+            .write(true)
             .open(path)?;
-        Ok(Sink { f })
+        let mut sink = Sink { f };
+        sink.write(&context_probe());
+        Ok(sink)
     }
     fn write(&mut self, v: &serde_json::Value) {
-        let line = format!("{}\n", v);
+        let line = tagged_line(v);
         let _ = self.f.write_all(line.as_bytes());
         let _ = self.f.flush();
     }
@@ -485,6 +567,14 @@ fn cleanup_posix(path: &Path) {
 
 /// 返回 true 表示已处理（主程序据此提前退出）。
 pub fn dispatch(argv: &[String]) -> bool {
+    if !["--bench-e1", "--bench-a2", "--bench-g3", "--bench-b3", "--bench-b4", "--bench-c3"].iter().any(|f| has(argv, f)) {
+        return false;
+    }
+    let probe_root = PathBuf::from(flag(argv, "--root").or_else(|| flag(argv, "--src")).unwrap_or(r"E:\DustlessTarget"));
+    if let Err(error) = establish_context(&probe_root, argv) {
+        eprintln!("测量中止：{error}");
+        return true;
+    }
     if has(argv, "--bench-e1") {
         e1(argv);
         return true;
@@ -514,9 +604,8 @@ pub fn dispatch(argv: &[String]) -> bool {
 
 // ── E1 基线漂移 ──────────────────────────────────────────────────────────
 
-/// 退化流程：写满到稳态 → 等 settle 秒 → 同一夹具连续 reps 次测删除。
-/// 原流程「写满 → 删除 → 等 TRIM」在本机缺中间一环：删除全进桶、块不释放、TRIM 不触发。
-/// 本函数把「删除后可用空间没有回升、桶条目 +2N」直接记下来，作为该退化的证据。
+/// 流程：填盘 → 同上下文 remove_file → 等待 60 秒 → 连续五轮。
+/// 是否释放块以 free/bin 原始变化为准，不从标签推断 TRIM 是否发生。
 fn e1(argv: &[String]) {
     let root = PathBuf::from(flag(argv, "--root").unwrap_or(r"E:\DustlessTarget\e1"));
     let fill_gb = flag_f64(argv, "--fill-gb", 3.0);
@@ -541,8 +630,10 @@ fn e1(argv: &[String]) {
         out.display()
     );
 
-    // 预热：写满到稳态。这一步不删，所以块一直占着——正是退化流程的前提。
-    let fill_dir = root.join("fill");
+    // 每次使用新目录，保留先前夹具和失败文件，不做 POSIX 收尾。
+    let run_root = root.join(format!("run-{}-{}", stamp(), std::process::id()));
+    std::fs::create_dir(&run_root).expect("创建独立 E1 目录失败");
+    let fill_dir = run_root.join("fill");
     let free_before_fill = free_bytes(&volume);
     let files_needed = if fill_gb <= 0.0 {
         0u64
@@ -577,6 +668,21 @@ fn e1(argv: &[String]) {
         "disk": disk_tag(),
     }));
 
+    let bin_before_delete = bin_items(&volume);
+    let free_before_delete = free_bytes(&volume);
+    let (fill_ok, fill_fail, fill_delete_ms) = remove_each(&fill_paths);
+    let free_after_delete = free_bytes(&volume);
+    let bin_after_delete = bin_items(&volume);
+    sink.write(&serde_json::json!({
+        "phase": "preheat_delete", "item": "E1", "ok": fill_ok, "fail": fill_fail,
+        "sys_ms": fill_delete_ms, "n": fill_paths.len(),
+        "bin_pre": bin_before_delete, "bin_post": bin_after_delete,
+        "bin_delta": bin_after_delete as i64 - bin_before_delete as i64,
+        "free_pre": free_before_delete, "free_post": free_after_delete,
+        "free_delta": free_after_delete as i64 - free_before_delete as i64,
+        "settle_s": settle, "run_root": run_root,
+    }));
+
     if settle > 0 {
         println!("settle {settle}s ...");
         std::thread::sleep(std::time::Duration::from_secs(settle));
@@ -585,8 +691,10 @@ fn e1(argv: &[String]) {
     let mut per_items = Vec::new();
     let mut rerouted = false;
     let mut reclaimed = false;
+    let mut all_bin_proven = reps == 5;
+    let mut all_perm_proven = reps == 5;
     for rep in 1..=reps {
-        let base = root.join("fx").join(format!("r{rep}"));
+        let base = run_root.join("fx").join(format!("r{rep}"));
         let free_pre = free_bytes(&volume);
         let bin_pre = bin_items(&volume);
         let files = build_flat(&base, n, 1024, "f", true).expect("建夹具失败");
@@ -600,6 +708,8 @@ fn e1(argv: &[String]) {
         let per_item = if ok > 0 { sys_ms / ok as f64 } else { 0.0 };
         let bin_delta = bin_post as i64 - bin_pre as i64;
         let free_delta = free_post as i64 - free_built as i64;
+        all_bin_proven &= ok == n && fail == 0 && bin_delta == 2 * ok as i64;
+        all_perm_proven &= ok == n && fail == 0 && bin_delta == 0;
         if bin_delta > 0 {
             rerouted = true;
         }
@@ -624,6 +734,7 @@ fn e1(argv: &[String]) {
             "per_item_ms": round3(per_item),
             "free_pre": free_pre, "free_built": free_built, "free_post": free_post,
             "free_delta_after_delete": free_delta,
+            "bin_pre": bin_pre, "bin_post": bin_post,
             "bin_delta": bin_delta,
             "cpu_pct": round1(cpu0), "volume": &volume,
         }));
@@ -635,33 +746,18 @@ fn e1(argv: &[String]) {
         "E1 汇总：{reps} 次 sys_ms 中位 {:.0}，极差 {:.1}%（判据 ≤15%）",
         med, rng
     );
-    if rerouted {
-        println!(
-            "E1 前提：删除被改道进回收站（binΔ>0）{}。",
-            if reclaimed {
-                "但可用空间仍回升，需复核"
-            } else {
-                "，块未释放、TRIM 不触发，退化口径成立"
-            }
-        );
-    } else if reclaimed {
-        println!(
-            "E1 前提不成立：本次上下文删除为真删除（binΔ=0、freeΔ>0，块已释放），6.4.1 的改道未复现；退化口径只需应对 TRIM 时机，无需绕过『块不释放』。"
-        );
-    } else {
-        println!("E1 前提：binΔ=0 且 freeΔ≤0，无法判定删除去向，见 NDJSON 原始字段。");
-    }
+    println!("E1 每轮产品口径证明={all_bin_proven}，永久删除对照证明={all_perm_proven}。TRIM 未直接测量，预热删除释放情况见原始记录。");
     sink.write(&serde_json::json!({
         "phase": "summary", "item": "E1", "reps": reps,
         "median_sys_ms": round3(med), "range_pct": round1(rng),
-        "criterion_pct": 15.0, "pass": rng <= 15.0,
+        "criterion_pct": 15.0, "pass": rng <= 15.0 && all_bin_proven && n == 4000 && settle >= 60 && fill_fail == 0 && fill_ok > 0,
+        "all_bin_proven": all_bin_proven, "all_perm_proven": all_perm_proven,
+        "trim_observed": false, "settle_s": settle, "run_root": run_root,
         "rerouted": rerouted, "free_reclaimed": reclaimed,
         "disk": disk_tag(),
     }));
 
-    cleanup_posix(&fill_dir);
-    cleanup_posix(&root.join("fx"));
-    println!("cleanup done，free now {}", free_bytes(&volume));
+    println!("夹具保留于 {}，free now {}", run_root.display(), free_bytes(&volume));
 }
 
 // ── A2 两万文件三档删除 ──────────────────────────────────────────────────
@@ -741,6 +837,9 @@ fn a2(argv: &[String]) {
                         "per_item_ms": round3(per), "recoverable": r.recoverable,
                         "free_delta": free_post as i64 - free_pre as i64,
                         "bin_delta": bin_post as i64 - bin_pre as i64,
+                        "bin_pre": bin_pre, "bin_post": bin_post,
+                        "ok": r.files, "sys_ms": wall_ms,
+                        "timing_basis": "whole_directory_wall",
                         "cpu_pct": round1(cpu0), "volume": &volume,
                     }));
                 }
@@ -778,6 +877,7 @@ fn a2(argv: &[String]) {
                 "per_item_ms": round3(per),
                 "free_delta": free_post as i64 - free_pre as i64,
                 "bin_delta": bin_post as i64 - bin_pre as i64,
+                "bin_pre": bin_pre, "bin_post": bin_post,
                 "cpu_pct": round1(cpu0), "volume": &volume,
             }));
         }
@@ -972,7 +1072,7 @@ fn g3(argv: &[String]) {
         let bin0 = bin_items(volume);
         let cpu0 = cpu_pct();
         let t = Instant::now();
-        let (ok, _fail, sys_ms) = remove_each(&files);
+        let (ok, fail, sys_ms) = remove_each(&files);
         let wall_ms = t.elapsed().as_secs_f64() * 1e3;
         let per = if ok > 0 { sys_ms / ok as f64 } else { 0.0 };
         let bin1 = bin_items(volume);
@@ -983,6 +1083,8 @@ fn g3(argv: &[String]) {
         sink.write(&serde_json::json!({
             "item": "G3", "part": "slope_point", "tag": tag,
             "bin_items": bin1, "per_item_ms": round3(per), "wall_ms": round3(wall_ms),
+            "ok": ok, "fail": fail, "sys_ms": sys_ms,
+            "bin_pre": bin0, "bin_post": bin1, "bin_delta": bin1 as i64 - bin0 as i64,
             "cpu_pct": round1(cpu0), "volume": volume,
         }));
         cleanup_posix(&dir);
@@ -992,8 +1094,7 @@ fn g3(argv: &[String]) {
     let bin_a = bin_items(&volume);
     let per_a = ms_per_2k(&root, &volume, "slope-a", &mut sink);
 
-    // 先探一刀：本上下文逐件删除到底进不进桶。不进桶，则桶规模不是这条路径的变量，
-    // 斜率在结构上为 0，不必也无从灌 10 万条（灌了也不影响逐件真删）。
+    // 本上下文不进桶时只记录该上下文，不能外推产品路径的桶规模效应。
     let probe_dir = root.join("fx").join("probe");
     let _ = std::fs::remove_dir_all(util::long_path(&probe_dir));
     let mut probe_delta = 0i64;
@@ -1006,11 +1107,12 @@ fn g3(argv: &[String]) {
 
     if probe_delta == 0 {
         println!(
-            "  桶斜率：本上下文逐件删除不进桶（探针 binΔ=0，当前 bin={bin_a}），桶规模不是这条路径的变量；按 G3 设计需 ≥10 万条梯度，此处判 N/A 并记 [未运行]。"
+            "  桶斜率 [未运行]：本上下文探针 binΔ=0，当前 bin={bin_a}，缺 ctx=bin 下 ≥10 万条梯度，无法判断产品路径斜率。下一条命令 --bench-g3 --ctx bin --inflate 50000。"
         );
         sink.write(&serde_json::json!({
             "item": "G3", "part": "slope", "not_run": true,
-            "why": "delete not routed to recycle bin (probe bin_delta=0), bucket size cannot affect it",
+            "why": "current context probe bin_delta=0; product-context slope remains unmeasured",
+            "next_command": "omnisweep-native.exe --bench-g3 --ctx bin --inflate 50000 --out testlogs/bench-g3-new-ctx-bin.ndjson",
             "bin_items": bin_a, "per_item_ms": per_a.map(round3),
             "disk": disk_tag(),
         }));
@@ -1228,9 +1330,9 @@ fn b4(argv: &[String]) {
 fn c3(argv: &[String]) {
     let src_root = PathBuf::from(flag(argv, "--src").unwrap_or(r"E:\DustlessTarget\c3\src"));
     let dst_root = PathBuf::from(flag(argv, "--dst").unwrap_or(r"C:\Users\xyh\AppData\Local\Temp\phanthy-codeo\c3dst"));
-    let n = flag_usize(argv, "--n", 400);
-    let size_kb = flag_usize(argv, "--size-kb", 100);
-    let reps = flag_usize(argv, "--reps", 3);
+    let n = flag_usize(argv, "--n", 4000);
+    let size_kb = flag_usize(argv, "--size-kb", 1);
+    let reps = flag_usize(argv, "--reps", 5);
     let out = PathBuf::from(
         flag(argv, "--out")
             .map(str::to_string)

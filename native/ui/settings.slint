@@ -6,7 +6,7 @@ export component SettingsPane inherits Rectangle {
     background: transparent;
 
     in-out property <bool> recycle: true;
-    in-out property <bool> fast-cache: true;
+    in-out property <bool> fast-cache: false;
     in-out property <bool> temp-subtree: false;
     in-out property <bool> manifest: true;
     in-out property <bool> tray-on-close: true;
@@ -58,14 +58,14 @@ export component SettingsPane inherits Rectangle {
 
         Rectangle { height: 26px; }
 
-        // 缓存直接删
+        // 缓存永久删除
         HorizontalLayout {
             height: 70px;
             VerticalLayout {
                 alignment: center;
                 spacing: 5px;
-                Text { text: "缓存直接删"; color: T.ink; font-size: 14px; }
-                Text { text: "不进回收站，快十几倍；只影响缓存与临时文件"; color: T.ink-3; font-size: 12px; }
+                Text { text: "缓存永久删除"; color: T.ink; font-size: 14px; }
+                Text { text: "跳过回收站且无法从中还原；重启后生效"; color: T.ink-3; font-size: 12px; }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {

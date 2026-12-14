@@ -177,8 +177,10 @@ export component Shell inherits Window {
     in-out property <string> zidu-hint: "";
     in-out property <string> zidu-total: "";
     in-out property <int> zidu-count: 0;
+    in-out property <int> zidu-rule-total: 0;
     in-out property <bool> zidu-pattern-on: false;
     in-out property <int> zidu-tab: 0;
+    in-out property <int> zidu-rule-cat: 0;
     in-out property <string> zidu-pattern-text: "";
 
     // ── 徙 ──
@@ -300,6 +302,7 @@ export component Shell inherits Window {
     callback zidu-remove(int);
     callback zidu-scan();
     callback zidu-run();
+    callback zidu-pick-cat(int);
     callback move-pick(int);
     callback move-drive-index(int);
     callback move-start();
@@ -682,8 +685,10 @@ export component Shell inherits Window {
                     paths: root.zidu-paths;
                     ai-rows: root.zidu-ai-rows;
                     rules: root.zidu-rules;
+                    rule-total: root.zidu-rule-total;
                     busy: root.zidu-busy;
                     tab <=> root.zidu-tab;
+                    rule-cat <=> root.zidu-rule-cat;
                     progress: root.zidu-progress;
                     hint: root.zidu-hint;
                     total: root.zidu-total;
@@ -701,6 +706,7 @@ export component Shell inherits Window {
                     scan => { root.zidu-scan(); }
                     run => { root.zidu-run(); }
                     import-ai => { root.zidu-import-ai(); }
+                    pick-cat(c) => { root.zidu-pick-cat(c); }
                 }
 
                 if root.page == 3 : MovePane {

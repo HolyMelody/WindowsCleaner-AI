@@ -21,6 +21,7 @@ mod move_engine;
 mod move_engine2;
 mod paths;
 mod progress;
+mod product_check;
 mod recycle;
 mod scan;
 mod system_leftover;
@@ -310,24 +311,63 @@ fn start_pump(
     weak: slint::Weak<Shell>,
     progress: Arc<progress::Progress>,
     done: Arc<AtomicBool>,
-    apply: impl Fn(&Shell, &progress::Snapshot, u32) + 'static,
+    apply: impl Fn(&Shell, &progress::Snapshot) + 'static,
 ) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
-    let t0 = Instant::now();
     let timer_in = timer.clone();
     let apply = Rc::new(apply);
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         let finished = done.load(Ordering::SeqCst);
         let snap = progress.snapshot();
-        let eta = snap.eta_secs(t0.elapsed().as_secs_f32()).unwrap_or(0);
         if let Some(ui) = weak.upgrade() {
-            apply(&ui, &snap, eta);
+            apply(&ui, &snap);
         }
         if finished {
             timer_in.stop();
         }
     });
     timer
+}
+
+/// 机器接口：一事件一行，写完立即 flush，管道读端才能实时收到。
+fn emit_json_line(value: serde_json::Value) {
+    use std::io::Write;
+    println!("{value}");
+    let _ = std::io::stdout().flush();
+}
+
+fn progress_json(snap: &progress::Snapshot, elapsed_ms: u128) -> serde_json::Value {
+    serde_json::json!({
+        "event": "progress",
+        "t_ms": elapsed_ms,
+        "stage": snap.stage,
+        "current": snap.current,
+        "done_items": snap.done_items,
+        "total_items": snap.total_items,
+        "done_bytes": snap.done_bytes,
+        "total_bytes": snap.total_bytes,
+        "frac": snap.frac,
+        "estimating": snap.estimating,
+        "eta_low_s": snap.eta_low,
+        "eta_high_s": snap.eta_high,
+    })
+}
+
+/// 剩余时间文案：有区间报区间，样本不足或速率突变只报「正在估算」。
+fn eta_text(snap: &progress::Snapshot) -> String {
+    if snap.estimating {
+        return " · 正在估算".to_string();
+    }
+    match (snap.eta_low, snap.eta_high) {
+        (Some(low), Some(high)) if high > 0 => {
+            if low == high {
+                format!(" · 约剩 {high} 秒")
+            } else {
+                format!(" · 约剩 {low}–{high} 秒")
+            }
+        }
+        _ => String::new(),
+    }
 }
 fn apply_gauge(ui: &Shell, frac: f32, spin: f32) {
     let f = gauge::frame(ui.get_home_mode(), frac, spin);
@@ -426,6 +466,18 @@ fn read_only(o: CleanOption) -> bool {
     matches!(o, CleanOption::RestorePoints | CleanOption::Hibernation)
 }
 
+/// Winapp2 卡片所属大类：1 Windows / 2 浏览器 / 3 应用 / 4 工具 / 5 其他；0 表示非 Winapp2。
+fn winapp2_cat(o: CleanOption) -> i32 {
+    match o {
+        CleanOption::Winapp2Windows => 1,
+        CleanOption::Winapp2Browser => 2,
+        CleanOption::Winapp2Apps => 3,
+        CleanOption::Winapp2Tools => 4,
+        CleanOption::Winapp2Other => 5,
+        _ => 0,
+    }
+}
+
 /// 规则卡片的分级：0 推荐（绿）、1 可选、2 谨慎（黄）、3 危险（红）。
 /// 「推荐」= 默认勾选又确实只是缓存垃圾；「谨慎」= 默认勾但删了有代价（要重下、要重登）。
 fn rule_tier(o: CleanOption) -> i32 {
@@ -488,6 +540,8 @@ static ZIDU_AI_STARTED: AtomicBool = AtomicBool::new(false);
 // 新引擎的取消是 move_engine2 里的一个全局位，不需要在这里持有。
 static CUR_MOVE_JOB: Mutex<Option<move_engine::Progress>> = Mutex::new(None);
 static ZIDU_MEASURED: AtomicBool = AtomicBool::new(false);
+/// 规则库第二层筛选：0 全部，1 Windows，2 浏览器，3 应用，4 工具，5 其他。
+static ZIDU_RULE_CAT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 static ZIDU_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
     std::sync::OnceLock::new();
@@ -619,16 +673,22 @@ fn fill_zidu(ui: &Shell) {
     let rule_checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
     let rule_sizes = zidu_rule_sizes().lock().map(|g| g.clone()).unwrap_or_default();
     let mut rule_total = 0u64;
-    let rules: Vec<CleanRow> = all_options()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| {
-            let on = *rule_checks.get(&(i as i32)).unwrap_or(&default_checked(*o));
-            let b = rule_sizes.get(&(i as i32)).copied().unwrap_or(0);
-            if on {
-                rule_total = rule_total.saturating_add(b);
+    let cat = ZIDU_RULE_CAT.load(Ordering::Relaxed);
+    let all = all_options();
+    ui.set_zidu_rule_total(all.len() as i32);
+    let mut rules: Vec<CleanRow> = Vec::new();
+    for (i, o) in all.iter().enumerate() {
+        let on = *rule_checks.get(&(i as i32)).unwrap_or(&default_checked(*o));
+        let b = rule_sizes.get(&(i as i32)).copied().unwrap_or(0);
+        if on {
+            rule_total = rule_total.saturating_add(b);
+            if !read_only(*o) {
+                checked_n += 1;
             }
-            CleanRow {
+        }
+        // 筛选只影响展示；勾选状态与体积按 all_options 的下标存取，换类不串位。
+        if cat == 0 || winapp2_cat(*o) == cat {
+            rules.push(CleanRow {
                 title: o.label().into(),
                 size: if b > 0 { human(b).into() } else { "—".into() },
                 note: rule_desc(*o).into(),
@@ -637,10 +697,9 @@ fn fill_zidu(ui: &Shell) {
                 tier: rule_tier(*o),
                 key: i as i32,
                 bytes: b as f32,
-            }
-        })
-        .collect();
-    checked_n += rules.iter().filter(|r| r.checked && !r.danger).count() as i32;
+            });
+        }
+    }
     ui.set_zidu_count(checked_n);
     ui.set_zidu_rules(ModelRc::new(VecModel::from(rules)));
 
@@ -827,6 +886,16 @@ fn wire_zidu(ui: &Shell) {
         });
     }
 
+    // 规则库大类切换：只改展示，不动勾选状态与体积数。
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_pick_cat(move |cat| {
+            let Some(ui) = weak.upgrade() else { return };
+            ZIDU_RULE_CAT.store(cat.clamp(0, 5), Ordering::Relaxed);
+            fill_zidu(&ui);
+        });
+    }
+
     // 勾选 / 取消
     {
         let weak = ui.as_weak();
@@ -859,7 +928,11 @@ fn wire_zidu(ui: &Shell) {
         ui.on_zidu_toggle_rule(move |idx| {
             let Some(ui) = weak.upgrade() else { return };
             let all = all_options();
-            let key = idx as i32;
+            // 筛选后行号不再等于 all_options 下标，必须读模型里的 key。
+            let Some(row) = ui.get_zidu_rules().row_data(idx as usize) else {
+                return;
+            };
+            let key = row.key;
             if all.get(key as usize).is_some_and(|o| read_only(*o)) {
                 return;
             }
@@ -1005,8 +1078,18 @@ fn wire_zidu(ui: &Shell) {
                     .sum()
             };
             let ai_bytes: u64 = tools.iter().map(|t| t.bytes).sum();
-            let total = path_bytes.saturating_add(ai_bytes);
-            let items = paths.len() + tools.len() + rules.len();
+            // 规则卡的体积也要进分母，否则同时勾路径和规则时进度会提前走满。
+            let rule_bytes: u64 = {
+                let sizes = zidu_rule_sizes().lock().map(|g| g.clone()).unwrap_or_default();
+                rules
+                    .iter()
+                    .filter_map(|o| all.iter().position(|x| x == o))
+                    .map(|i| sizes.get(&(i as i32)).copied().unwrap_or(0))
+                    .sum()
+            };
+            let total = path_bytes
+                .saturating_add(ai_bytes)
+                .saturating_add(rule_bytes);
 
             ui.set_zidu_busy(true);
             ui.set_zidu_progress(0.0);
@@ -1014,12 +1097,14 @@ fn wire_zidu(ui: &Shell) {
 
             let p = progress::Progress::new();
             p.set_total(total);
-            p.set_total_items(items as u64);
+            // 配置条数与逐文件 tick 的单位不同，不能用作件数分母。
+            p.set_total_items(0);
+            p.set_stage("删除");
             let done = Arc::new(AtomicBool::new(false));
             {
                 let p2 = p.clone();
                 let d2 = done.clone();
-                start_pump(ui.as_weak(), p2, d2, |ui, snap, eta| {
+                start_pump(ui.as_weak(), p2, d2, |ui, snap| {
                     ui.set_zidu_progress(snap.frac.unwrap_or(0.0));
                     ui.set_zidu_hint(
                         format!(
@@ -1029,11 +1114,7 @@ fn wire_zidu(ui: &Shell) {
                             } else {
                                 snap.current.clone()
                             },
-                            if eta > 0 {
-                                format!(" · 约剩 {eta} 秒")
-                            } else {
-                                String::new()
-                            }
+                            eta_text(snap)
                         )
                         .into(),
                     );
@@ -1044,15 +1125,25 @@ fn wire_zidu(ui: &Shell) {
             std::thread::spawn(move || {
                 let started_at = std::time::Instant::now();
                 manifest::set_source("自度");
+                file_cleanup::clear_locked_sample();
                 let mut moved = 0u64;
                 let mut bytes = 0u64;
                 let mut failed = 0usize;
+                let mut locked = 0u64;
+                // 规则先跑：clean::run_with 会重置占用样本，之后跑自定路径才能把
+                // 两边的占用者都留在同一份样本里。
+                if !rules.is_empty() {
+                    let r = clean::run_with(&rules, p.clone());
+                    failed += r.errors.len();
+                    locked += r.skipped_locked;
+                }
                 if !paths.is_empty() {
                     match custom_paths::clean_with(&paths, Some(p.clone())) {
                         Ok(r) => {
                             moved += r.moved;
                             bytes = bytes.saturating_add(r.bytes);
                             failed += r.failed.len();
+                            locked += r.locked;
                         }
                         Err(_) => failed += 1,
                     }
@@ -1063,10 +1154,14 @@ fn wire_zidu(ui: &Shell) {
                     bytes = bytes.saturating_add(b);
                     failed += f.len();
                 }
-                if !rules.is_empty() {
-                    let r = clean::run_with(&rules, p.clone());
-                    failed += r.errors.len();
-                }
+                // 自定路径/工具走的不是 clean::run，收尾必须自己把清单落到盘上。
+                manifest::flush();
+                // RestartManager 放在 worker 里查，不让收尾那一下卡界面。
+                let owners = if locked > 0 {
+                    clean::locked_owners()
+                } else {
+                    Vec::new()
+                };
                 done.store(true, Ordering::SeqCst);
                 if let Ok(mut g) = zidu_sizes().lock() {
                     g.clear();
@@ -1088,11 +1183,25 @@ fn wire_zidu(ui: &Shell) {
                         } else {
                             String::new()
                         };
-                        ui.set_zidu_hint(
-                            if failed > 0 {
-                                format!("已清 {moved} 项 · {} · {failed} 项被拦下{advice}", human(bytes))
+                        let blocked = if locked > 0 {
+                            if owners.is_empty() {
+                                format!("{locked} 项被占用（查不到进程名）")
                             } else {
+                                format!("{locked} 项被 {} 占用", owners.join("、"))
+                            }
+                        } else if failed > 0 {
+                            format!("{failed} 项被拦下")
+                        } else {
+                            String::new()
+                        };
+                        ui.set_zidu_hint(
+                            if blocked.is_empty() {
                                 format!("已清 {moved} 项 · {}{advice}", human(bytes))
+                            } else {
+                                format!(
+                                    "已清 {moved} 项 · {} · {blocked}{advice}",
+                                    human(bytes)
+                                )
                             }
                             .into(),
                         );
@@ -1397,6 +1506,159 @@ fn parse_option(name: &str) -> Option<CleanOption> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = product_check::cli(&args) {
+        std::process::exit(code);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--restore-i") {
+        let Some(raw) = args.get(pos + 1).filter(|p| !p.starts_with("--")) else {
+            emit_json_line(serde_json::json!({"event": "restore", "ok": false, "error": "missing path"}));
+            std::process::exit(2);
+        };
+        match undo::restore_record(std::path::Path::new(raw)) {
+            Ok((path, bytes)) => {
+                emit_json_line(serde_json::json!({"event": "restore", "ok": true, "path": path, "bytes": bytes}));
+                return Ok(());
+            }
+            Err(error) => {
+                emit_json_line(serde_json::json!({"event": "restore", "ok": false, "error": error}));
+                std::process::exit(3);
+            }
+        }
+    }
+    // 自检入口：--zidu-add <dir> / --zidu-scan / --zidu-clean 走一遍自定路径
+    if std::env::args().any(|a| a == "--zidu-add") {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(pos) = args.iter().position(|a| a == "--zidu-add") {
+            if let Some(dir) = args.get(pos + 1) {
+                let mut list = custom_paths::load();
+                let cp = custom_paths::CustomPath::new(dir.clone(), "dir");
+                match custom_paths::validate_path(&cp) {
+                    Ok(()) => {
+                        list.push(cp);
+                        let _ = custom_paths::save(&list);
+                        println!("zidu-add ok {} total={}", dir, list.len());
+                    }
+                    Err(e) => println!("zidu-add reject {e}"),
+                }
+                return Ok(());
+            }
+        }
+    }
+    if std::env::args().any(|a| a == "--zidu-scan") {
+        let list = custom_paths::load();
+        let r = custom_paths::scan(&list, Duration::from_secs(60));
+        println!(
+            "zidu-scan paths={} items={} bytes={} skipped={:?}",
+            list.len(),
+            r.items.len(),
+            r.total_bytes,
+            r.skipped
+        );
+        for it in r.items.iter().take(12) {
+            println!("  {} {}", it.bytes, it.path);
+        }
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--zidu-clean") {
+        let args: Vec<String> = std::env::args().collect();
+        let show_progress = args.iter().any(|a| a == "--progress");
+        let list = custom_paths::load();
+        manifest::set_source("自度");
+        file_cleanup::clear_locked_sample();
+        // 先量一遍给分母：校准脚本要拿 done/total 判 30% 那一刻。
+        let report = if show_progress {
+            Some(custom_paths::scan(&list, Duration::from_secs(60)))
+        } else {
+            None
+        };
+        let started = Instant::now();
+        let bus = progress::Progress::new();
+        if let Some(report) = &report {
+            bus.set_total(report.total_bytes);
+            // 整目录回收是一次动作，通配路径才逐文件计数。
+            let actions = if report.skipped.is_empty() {
+                list.iter().zip(&report.items).map(|(cp, item)| {
+                    if cp.kind == "dir" && cp.patterns.is_empty() { 1 } else { item.files }
+                }).sum()
+            } else { 0 };
+            bus.set_total_items(actions);
+            bus.set_stage("删除");
+        }
+        let writer = if show_progress {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_writer = stop.clone();
+            let bus_writer = bus.clone();
+            Some((
+                std::thread::spawn(move || {
+                    while !stop_writer.load(Ordering::SeqCst) {
+                        emit_json_line(progress_json(
+                            &bus_writer.snapshot(),
+                            started.elapsed().as_millis(),
+                        ));
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }),
+                stop,
+            ))
+        } else {
+            None
+        };
+        let progress = if show_progress {
+            Some(bus.clone())
+        } else {
+            None
+        };
+        let outcome = custom_paths::clean_with(&list, progress);
+        manifest::flush();
+        if let Some((writer, stop)) = writer {
+            stop.store(true, Ordering::SeqCst);
+            let _ = writer.join();
+        }
+        match outcome {
+            Ok(r) => {
+                let owners = if r.locked > 0 {
+                    clean::locked_owners()
+                } else {
+                    Vec::new()
+                };
+                if show_progress {
+                    let scanned = report
+                        .as_ref()
+                        .map(|s| (s.total_bytes, s.total_files))
+                        .unwrap_or((0, 0));
+                    emit_json_line(serde_json::json!({
+                        "event": "done",
+                        "t_ms": started.elapsed().as_millis() as u64,
+                        "moved": r.moved,
+                        "bytes": r.bytes,
+                        "failed": r.failed.len(),
+                        "locked": r.locked,
+                        "locked_owners": owners,
+                        "scanned_bytes": scanned.0,
+                        "scanned_files": scanned.1,
+                    }));
+                } else {
+                    println!(
+                        "zidu-clean moved={} bytes={} locked={} locked_owners={:?} failed={:?}",
+                        r.moved,
+                        r.bytes,
+                        r.locked,
+                        owners,
+                        r.failed
+                    );
+                }
+            }
+            Err(e) => {
+                if show_progress {
+                    emit_json_line(serde_json::json!({"event": "error", "error": e}));
+                } else {
+                    println!("zidu-clean error {e}");
+                }
+            }
+        }
+        return Ok(());
+    }
     // 体检 / 搬迁 2 的命令行入口。同样要放在单实例检查之前：
     // 主程序开着时这两条命令拿不到锁，会静默什么都不做。
     {
@@ -1522,28 +1784,59 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     return Ok(());
                 }
+                let show_progress = args.iter().any(|a| a == "--progress");
                 let started = std::time::Instant::now();
-                let result = clean::run(&options);
+                let result = if show_progress {
+                    // 分母只能先预算一遍；量不完就按已清字节走，NDJSON 里标明这是下限。
+                    let bus = progress::Progress::new();
+                    let total = clean::measure_options(
+                        &options,
+                        std::time::Duration::from_millis(dry_budget),
+                    );
+                    bus.set_total(total);
+                    bus.set_stage("删除");
+                    let stop = std::sync::Arc::new(AtomicBool::new(false));
+                    let stop_writer = stop.clone();
+                    let bus_writer = bus.clone();
+                    let writer = std::thread::spawn(move || {
+                        while !stop_writer.load(Ordering::SeqCst) {
+                            emit_json_line(progress_json(
+                                &bus_writer.snapshot(),
+                                started.elapsed().as_millis(),
+                            ));
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                    });
+                    let result = clean::run_with(&options, bus);
+                    stop.store(true, Ordering::SeqCst);
+                    let _ = writer.join();
+                    result
+                } else {
+                    clean::run(&options)
+                };
                 let failed = result.skipped_locked
                     + result.skipped_denied
                     + result.skipped_full
                     + result.errors.len() as u64;
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "event": "done",
-                        "freed_bytes": result.bytes_freed,
-                        "elapsed_ms": started.elapsed().as_millis() as u64,
-                        "errors": result.errors.len(),
-                        "skipped_locked": result.skipped_locked,
-                        "skipped_denied": result.skipped_denied,
-                        "skipped_full": result.skipped_full,
-                    })
-                );
+                emit_json_line(serde_json::json!({
+                    "event": "done",
+                    "freed_bytes": result.bytes_freed,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "errors": result.errors.len(),
+                    "skipped_locked": result.skipped_locked,
+                    "locked_owners": if result.skipped_locked > 0 {
+                        clean::locked_owners()
+                    } else {
+                        Vec::new()
+                    },
+                    "skipped_denied": result.skipped_denied,
+                    "skipped_full": result.skipped_full,
+                    "total_is_lower_bound": show_progress,
+                }));
                 std::process::exit(if failed > 0 { 3 } else { 0 });
             }
             _ => {
-                eprintln!("{{\"error\":\"unknown verb: {verb}\",\"verbs\":[\"list\",\"scan\",\"clean\"]}}");
+                emit_json_line(serde_json::json!({"error": format!("unknown verb {verb}"), "verbs": ["list", "scan", "clean"]}));
                 std::process::exit(2);
             }
         }
@@ -1938,13 +2231,13 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let p = progress::Progress::new();
             p.set_total(total);
-            p.set_total_items(opts.len() as u64);
+            p.set_total_items(0);
 
             let done = Arc::new(AtomicBool::new(false));
             let weak_pump = ui.as_weak();
             let p2 = p.clone();
             let d2 = done.clone();
-            start_pump(weak_pump, p2, d2, |ui, snap, eta| {
+            start_pump(weak_pump, p2, d2, |ui, snap| {
                 // 分母取 max(估算, 已清)：总量本来就是预算估算，估少了不能让它倒灌
                 let denom = snap.total_bytes.max(snap.done_bytes);
                 let frac = if denom > 0 {
@@ -1953,21 +2246,26 @@ fn main() -> Result<(), slint::PlatformError> {
                     0.0
                 };
                 ui.set_home_progress(frac);
-                // 剩多少按兆给：秒数这东西在小文件堆里外推不准，越给越离谱
-                let denom_b = snap.total_bytes.max(snap.done_bytes);
-                let left_b = denom_b.saturating_sub(snap.done_bytes);
                 // human(0) 给空串，前面就只剩「已清 · 约剩」，补一个 0 MB
                 let done_txt = if snap.done_bytes == 0 {
                     "0 MB".to_string()
                 } else {
                     human(snap.done_bytes)
                 };
-                ui.set_home_progress_text(format!(
-                    "已清 {} · 约剩 {}",
-                    done_txt,
-                    human(left_b.max(1024 * 1024))
-                )
-                .into());
+                // 有校准区间就报秒数；没有就退回按兆的粗口径，不编时间。
+                let rest = if snap.estimating {
+                    "正在估算".to_string()
+                } else if let (Some(low), Some(high)) = (snap.eta_low, snap.eta_high) {
+                    if low == high {
+                        format!("约剩 {high} 秒")
+                    } else {
+                        format!("约剩 {low}–{high} 秒")
+                    }
+                } else {
+                    let left_b = denom.saturating_sub(snap.done_bytes);
+                    format!("约剩 {}", human(left_b.max(1024 * 1024)))
+                };
+                ui.set_home_progress_text(format!("已清 {} · {rest}", done_txt).into());
                 ui.set_home_progress_item(snap.current.clone().into());
                 ui.set_home_item_w(text_width_px(&snap.current).into());
             });
@@ -2135,6 +2433,16 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // 截图/排障入口：DUSTLESS_RULE_CAT=0..5 直接落到规则库对应分类。
+    if let Ok(raw) = std::env::var("DUSTLESS_RULE_CAT") {
+        if let Ok(n) = raw.parse::<i32>() {
+            let n = n.clamp(0, 5);
+            ZIDU_RULE_CAT.store(n, Ordering::Relaxed);
+            ui.set_zidu_rule_cat(n);
+            ui.set_zidu_tab(2);
+        }
+    }
+
     wire_disk(&ui);
     wire_zidu(&ui);
     wire_move(&ui);
@@ -2180,7 +2488,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let opts = [CleanOption::Prefetch, CleanOption::Thumbnails];
         let measured = clean::measure_options(&opts, Duration::from_millis(1500));
         bus.set_total(measured);
-        bus.set_total_items(opts.len() as u64);
+        bus.set_total_items(0);
         println!("measured={measured}");
         let r = clean::run_with(&opts, bus);
         done.store(true, AOrd::SeqCst);
@@ -2265,54 +2573,6 @@ fn main() -> Result<(), slint::PlatformError> {
             list.len(),
             started.elapsed().as_millis()
         );
-        return Ok(());
-    }
-    // 自检入口：--zidu-add <dir> / --zidu-scan / --zidu-clean 走一遍自定路径
-    if std::env::args().any(|a| a == "--zidu-add") {
-        let args: Vec<String> = std::env::args().collect();
-        if let Some(pos) = args.iter().position(|a| a == "--zidu-add") {
-            if let Some(dir) = args.get(pos + 1) {
-                let mut list = custom_paths::load();
-                let cp = custom_paths::CustomPath::new(dir.clone(), "dir");
-                match custom_paths::validate_path(&cp) {
-                    Ok(()) => {
-                        list.push(cp);
-                        let _ = custom_paths::save(&list);
-                        println!("zidu-add ok {} total={}", dir, list.len());
-                    }
-                    Err(e) => println!("zidu-add reject {e}"),
-                }
-                return Ok(());
-            }
-        }
-    }
-    if std::env::args().any(|a| a == "--zidu-scan") {
-        let list = custom_paths::load();
-        let r = custom_paths::scan(&list, Duration::from_secs(60));
-        println!(
-            "zidu-scan paths={} items={} bytes={} skipped={:?}",
-            list.len(),
-            r.items.len(),
-            r.total_bytes,
-            r.skipped
-        );
-        for it in r.items.iter().take(12) {
-            println!("  {} {}", it.bytes, it.path);
-        }
-        return Ok(());
-    }
-    if std::env::args().any(|a| a == "--zidu-clean") {
-        let list = custom_paths::load();
-        manifest::set_source("自度");
-        match custom_paths::clean(&list) {
-            Ok(r) => println!(
-                "zidu-clean moved={} bytes={} failed={:?}",
-                r.moved,
-                r.bytes,
-                r.failed
-            ),
-            Err(e) => println!("zidu-clean error {e}"),
-        }
         return Ok(());
     }
     // 自检入口：--mode N 直接看第 N 种太极读法
@@ -3674,19 +3934,26 @@ fn summary(r: &CleanResult) -> String {
     if !r.errors.is_empty() {
         s.push_str(&format!(" · {} 项被跳过", r.errors.len()));
     }
-    if r.skipped_locked + r.skipped_denied > 0 {
-        s.push_str(&format!(
-            " · 占用中 {} / 无权限 {}",
-            r.skipped_locked, r.skipped_denied
-        ));
-        // 明确给出下一步，而不是让用户看着一堆数字发愣
-        if r.skipped_denied > 0 {
-            s.push_str(if clean::is_elevated() {
-                "（已是管理员，剩下的属系统自保护）"
-            } else {
-                "（点右上角「提权」可再清一批）"
-            });
+    if r.skipped_locked > 0 {
+        let owners = clean::locked_owners();
+        if owners.is_empty() {
+            s.push_str(&format!(" · {} 项被占用（查不到进程名）", r.skipped_locked));
+        } else {
+            s.push_str(&format!(
+                " · {} 项被 {} 占用",
+                r.skipped_locked,
+                owners.join("、")
+            ));
         }
+    }
+    if r.skipped_denied > 0 {
+        s.push_str(&format!(" · 无权限 {}", r.skipped_denied));
+        // 明确给出下一步，而不是让用户看着一堆数字发愣
+        s.push_str(if clean::is_elevated() {
+            "（已是管理员，剩下的属系统自保护）"
+        } else {
+            "（点右上角「提权」可再清一批）"
+        });
     }
     if r.skipped_full > 0 {
         s.push_str(&format!(" · 回收站装不下 {}", r.skipped_full));
@@ -3750,12 +4017,12 @@ fn wire_disk(ui: &Shell) {
                 .sum();
             let p = progress::Progress::new();
             p.set_total(total);
-            p.set_total_items(opts.len() as u64);
+            p.set_total_items(0);
             let done = Arc::new(AtomicBool::new(false));
             {
                 let p2 = p.clone();
                 let d2 = done.clone();
-                start_pump(ui.as_weak(), p2, d2, |ui, snap, eta| {
+                start_pump(ui.as_weak(), p2, d2, |ui, snap| {
                     ui.set_disk_progress(snap.frac.unwrap_or(0.0));
                     ui.set_disk_progress_text(format!(
                         "{} / {}{}",
@@ -3765,11 +4032,7 @@ fn wire_disk(ui: &Shell) {
                         } else {
                             "?".to_string()
                         },
-                        if eta > 0 {
-                            format!(" · 约剩 {eta} 秒")
-                        } else {
-                            String::new()
-                        }
+                        eta_text(snap)
                     )
                     .into());
                     ui.set_disk_current(snap.current.clone().into());
@@ -4029,7 +4292,7 @@ fn load_settings(ui: &Shell) {
     let cfg = read_cfg();
     ui.set_set_version(VERSION.into());
     ui.set_set_recycle(cfg_bool(&cfg, "recycle", true));
-    ui.set_set_fast_cache(cfg_bool(&cfg, "fast_cache", true));
+    ui.set_set_fast_cache(cfg_bool(&cfg, "fast_cache", false));
     ui.set_set_temp_subtree(config::temp_subtree_enabled());
     ui.set_set_manifest(cfg_bool(&cfg, "manifest", true));
     ui.set_set_tray(cfg_bool(&cfg, "tray_on_close", true));
@@ -4067,7 +4330,7 @@ fn wire_settings(ui: &Shell) {
             ui.set_set_fast_cache(v);
             set_cfg_bool("fast_cache", v);
             ui.set_set_hint(
-                format!("缓存直接删：{}（下次清理生效）", if v { "开" } else { "关" }).into(),
+                format!("缓存永久删除：{}（重启后生效；失败时不会降级删除）", if v { "开" } else { "关" }).into(),
             );
         });
     }

@@ -11,6 +11,36 @@ use crate::clean::CleanResult;
 
 const MAX_WORKERS: usize = 4;
 
+/// 被占用而跳过的路径样本：只留前 64 条，供 RestartManager 查占用进程。
+/// 全量锁文件可能有几千条，逐条查会让收尾卡住；64 条足以覆盖常见场景。
+const LOCKED_SAMPLE_MAX: usize = 64;
+static LOCKED_SAMPLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn clear_locked_sample() {
+    if let Ok(mut guard) = LOCKED_SAMPLE.lock() {
+        guard.clear();
+    }
+}
+
+pub(crate) fn record_locked(path: &Path) {
+    if let Ok(mut guard) = LOCKED_SAMPLE.lock() {
+        if guard.len() >= LOCKED_SAMPLE_MAX {
+            return;
+        }
+        let text = friendly_path(path);
+        if !guard.iter().any(|p| p.eq_ignore_ascii_case(&text)) {
+            guard.push(text);
+        }
+    }
+}
+
+pub(crate) fn locked_sample() -> Vec<String> {
+    LOCKED_SAMPLE
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
 /// 分段计时。多线程累加，所以几项加起来会大于墙钟——口径是「谁花了多少 CPU 时间」，
 /// 不是「墙钟被谁占了多少」。要看占比就把每一项除以 墙钟 × worker 数。
 /// 只为回答一个问题：那 1.47 秒里，枚举、匹配、删除各占多少。
@@ -317,7 +347,10 @@ const PROTECTED_DIRS: &[&str] = &[
 ];
 
 fn is_protected_dir(path: &Path) -> bool {
-    let mut text = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let mut text = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     if !text.ends_with('\\') {
         text.push('\\');
     }
@@ -449,7 +482,13 @@ impl CleanupPlan {
 
     /// 同上，但预算由调用方给：进页面时逐项量体积，不能一项吃满六秒。
     pub(crate) fn measure_within(&self, budget: std::time::Duration) -> u64 {
-        fn walk(plan: &CleanupPlan, dir: &Path, total: &mut u64, depth: usize, deadline: std::time::Instant) {
+        fn walk(
+            plan: &CleanupPlan,
+            dir: &Path,
+            total: &mut u64,
+            depth: usize,
+            deadline: std::time::Instant,
+        ) {
             if depth > 24 || std::time::Instant::now() > deadline {
                 return;
             }
@@ -464,7 +503,9 @@ impl CleanupPlan {
                 if std::time::Instant::now() > deadline {
                     return;
                 }
-                let Ok(metadata) = entry.metadata() else { continue };
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
                 let path = entry.path();
                 if is_reparse_point(&metadata) {
                     continue;
@@ -613,7 +654,9 @@ impl CleanupPlan {
         let active: Vec<(&Rule, bool)> = self
             .rules
             .iter()
-            .filter(|rule| rule.root == dir_key || (rule.recursive && dir_key.starts_with(&rule.root)))
+            .filter(|rule| {
+                rule.root == dir_key || (rule.recursive && dir_key.starts_with(&rule.root))
+            })
             .map(|rule| {
                 let has_backup = dir_key
                     .strip_prefix(&rule.root)
@@ -642,60 +685,62 @@ impl CleanupPlan {
         let scanned = {
             let t_scan = Instant::now();
             let outcome = crate::scan::for_each_entry(dir, |name, attrs, size| {
-            if self.cancelled() {
-                return;
-            }
-            // NtQueryDirectoryFile 会把 "." 和 ".." 当普通目录项返回（read_dir 是替我们滤掉的）。
-            // 不滤掉的话 ".." 会被 needs_directory 判成「规则根的祖先」而一路向上爬，无限循环。
-            if name.len() == 1 && name[0] == b'.' as u16 {
-                return;
-            }
-            if name.len() == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16 {
-                return;
-            }
-            if attrs & crate::scan::ATTR_REPARSE_POINT != 0 {
-                // 重解析点不跟随，但它也是一棵树，整搬会把目标一起搬走，所以禁止整搬。
-                has_subdir = true;
-                return;
-            }
-            let mut path = dir.to_path_buf();
-            path.push(std::ffi::OsString::from_wide(name));
-
-            if attrs & crate::scan::ATTR_DIRECTORY != 0 {
-                has_subdir = true;
-                // 只有目录才需要归一化 key：判断是否还有更深的规则要下探。
-                // 文件不再付这笔开销。
-                let key = path_key(&path);
-                if self.rules.iter().any(|rule| rule.needs_directory(&key)) {
-                    batch.push(Job::Directory(path));
+                if self.cancelled() {
+                    return;
                 }
-            } else {
-                visit(&path);
-                total_files += 1;
-                if crate::config::excluded(&path) {
-                    has_excluded = true;
-                } else if active
-                    .iter()
-                    .any(|(rule, has_backup)| rule.filter.matches_name(name, *has_backup))
-                {
-                    files.push((path, size));
+                // NtQueryDirectoryFile 会把 "." 和 ".." 当普通目录项返回（read_dir 是替我们滤掉的）。
+                // 不滤掉的话 ".." 会被 needs_directory 判成「规则根的祖先」而一路向上爬，无限循环。
+                if name.len() == 1 && name[0] == b'.' as u16 {
+                    return;
                 }
-            }
+                if name.len() == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16 {
+                    return;
+                }
+                if attrs & crate::scan::ATTR_REPARSE_POINT != 0 {
+                    // 重解析点不跟随，但它也是一棵树，整搬会把目标一起搬走，所以禁止整搬。
+                    has_subdir = true;
+                    return;
+                }
+                let mut path = dir.to_path_buf();
+                path.push(std::ffi::OsString::from_wide(name));
 
-            // 旧版本每 128 件就 flush。为了判断「整目录都命中」，必须等本目录扫完；
-            // 超大目录给一个上限，超了就走逐文件，避免一次攒下几十万条路径。
-            if files.len() >= 20_000 {
-                batch.push(Job::Files(std::mem::take(&mut files)));
-                flushed = true;
-            }
-            if batch.len() >= 16 {
-                queue.push(&mut batch);
-            }
-        });
+                if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                    has_subdir = true;
+                    // 只有目录才需要归一化 key：判断是否还有更深的规则要下探。
+                    // 文件不再付这笔开销。
+                    let key = path_key(&path);
+                    if self.rules.iter().any(|rule| rule.needs_directory(&key)) {
+                        batch.push(Job::Directory(path));
+                    }
+                } else {
+                    visit(&path);
+                    total_files += 1;
+                    if crate::config::excluded(&path) {
+                        has_excluded = true;
+                    } else if active
+                        .iter()
+                        .any(|(rule, has_backup)| rule.filter.matches_name(name, *has_backup))
+                    {
+                        files.push((path, size));
+                    }
+                }
+
+                // 旧版本每 128 件就 flush。为了判断「整目录都命中」，必须等本目录扫完；
+                // 超大目录给一个上限，超了就走逐文件，避免一次攒下几十万条路径。
+                if files.len() >= 20_000 {
+                    batch.push(Job::Files(std::mem::take(&mut files)));
+                    flushed = true;
+                }
+                if batch.len() >= 16 {
+                    queue.push(&mut batch);
+                }
+            });
 
             add(&STAGES.scan_us, t_scan);
             STAGES.dirs.fetch_add(1, Ordering::Relaxed);
-            STAGES.files.fetch_add(total_files as u64, Ordering::Relaxed);
+            STAGES
+                .files
+                .fetch_add(total_files as u64, Ordering::Relaxed);
             outcome
         };
 
@@ -726,7 +771,12 @@ impl CleanupPlan {
         if whole_dir {
             let bytes: u64 = files.iter().map(|(_, size)| *size).sum();
             if trace {
-                eprintln!("[whole-try] {} files={} bytes={}", dir.display(), files.len(), bytes);
+                eprintln!(
+                    "[whole-try] {} files={} bytes={}",
+                    dir.display(),
+                    files.len(),
+                    bytes
+                );
             }
             let t_whole = Instant::now();
             let outcome = crate::move_engine2::purge::recycle_tree(dir, false);
@@ -921,6 +971,7 @@ fn classify(path: &Path, error: &std::io::Error, partial: &mut CleanResult) {
     if crate::recycle::is_bin_full(error) {
         partial.add_full();
     } else if crate::recycle::is_locked(error) {
+        record_locked(path);
         partial.add_locked();
     } else if crate::recycle::is_denied(error) {
         partial.add_denied();
@@ -1003,7 +1054,10 @@ mod bench {
             println!("{line}");
             if let Some(path) = std::env::var_os("BENCH_OUT") {
                 use std::io::Write;
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
                 {
                     let _ = writeln!(file, "{line}");
                 }
@@ -1015,7 +1069,8 @@ mod bench {
             std::env::var("DUSTLESS_WHOLE_DIR").unwrap_or_else(|_| "1(默认)".into())
         ));
         // 先探一次整目录快路本身能不能走通，答案直接写进结果，不用猜。
-        let probe = std::env::temp_dir().join(format!("dustless-bench-probe-{}", std::process::id()));
+        let probe =
+            std::env::temp_dir().join(format!("dustless-bench-probe-{}", std::process::id()));
         let _ = fs::remove_dir_all(&probe);
         fs::create_dir_all(&probe).unwrap();
         fs::write(probe.join("a.tmp"), b"0123456789").unwrap();
@@ -1028,7 +1083,8 @@ mod bench {
             Err(error) => out(format!("recycle_tree ERR {error}")),
         }
         // 再来一次更接近真实规模：4000 个文件的目录，直接调快路，看它能不能一次搬走。
-        let probe2 = std::env::temp_dir().join(format!("dustless-bench-probe2-{}", std::process::id()));
+        let probe2 =
+            std::env::temp_dir().join(format!("dustless-bench-probe2-{}", std::process::id()));
         let _ = fs::remove_dir_all(&probe2);
         fs::create_dir_all(&probe2).unwrap();
         for i in 0..4000 {
@@ -1051,10 +1107,8 @@ mod bench {
         }
 
         for direct in [true, false] {
-            let root = std::env::temp_dir().join(format!(
-                "dustless-bench-{}-{direct}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("dustless-bench-{}-{direct}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             for d in 0..40 {
                 let dir = root.join(format!("d{d}"));
@@ -1130,7 +1184,8 @@ mod bench {
 
         // 部分命中：4000 个文件里 3000 个 .tmp 命中、1000 个 .keep 不命中。
         // 整搬判定不成立，只能逐件；这一组看的是「交出去时拆成小批」有没有把那 8 倍劣化拿回来。
-        let mixed = std::env::temp_dir().join(format!("dustless-bench-mixed-{}", std::process::id()));
+        let mixed =
+            std::env::temp_dir().join(format!("dustless-bench-mixed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&mixed);
         fs::create_dir_all(&mixed).unwrap();
         for i in 0..3000 {
@@ -1262,6 +1317,8 @@ mod tests {
             false,
             false,
         );
+        // Rule traversal is isolated from Shell recycle-bin path limits.
+        plan.set_direct(true);
         let visits = Mutex::new(HashMap::<PathBuf, usize>::new());
         let result = plan.run_observed(
             &|path| {
@@ -1295,6 +1352,8 @@ mod tests {
             false,
         );
         plan.add_folder(&fixture.0.join("branch/target"));
+        // This test validates rule scope against its own disposable fixture.
+        plan.set_direct(true);
         let result = plan.run();
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.bytes_freed, 8);
@@ -1320,6 +1379,7 @@ mod tests {
             false,
             false,
         );
+        plan.set_direct(true);
         let result = plan.run();
         assert_eq!(result.bytes_freed, 0);
         // 被占用的文件现在按错误码归类，不再塞进通用 errors
@@ -1350,6 +1410,7 @@ mod tests {
             true,
             true,
         );
+        plan.set_direct(true);
         let result = plan.run();
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.bytes_freed, 12);
@@ -1417,6 +1478,8 @@ mod tests {
         plan.add_folder(&fixture.0.join("cache"));
         plan.add_folder(&junction);
         let visits = Mutex::new(Vec::new());
+        // The target assertion is about not following a junction; the fixture is direct-only.
+        plan.set_direct(true);
         let result = plan.run_observed(
             &|path| visits.lock().unwrap().push(path.to_path_buf()),
             &|_, _| {},

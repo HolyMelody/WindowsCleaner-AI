@@ -407,14 +407,22 @@ fn path_of_handle(handle: *mut c_void) -> Option<String> {
 
 /// 把变化落到索引上。任何一条认不出就返回 Err，让调用方全量重读。
 pub fn apply(letter: char, delta: Delta) -> Result<Applied, String> {
+    crate::move_engine2::index::with_state(|m| {
+        let idx = m.get_mut(&letter).ok_or("索引不在内存里")?;
+        apply_to_index(letter, idx, delta)
+    })
+}
+
+/// Apply to a private full-scan result before it is published in the shared state.
+pub(super) fn apply_to_index(
+    letter: char,
+    idx: &mut crate::move_engine2::index::VolumeIndex,
+    delta: Delta,
+) -> Result<Applied, String> {
     let handle = open_volume(letter)?;
     let result = (|| {
         let mut total_bytes = 0u64;
         let mut total_files = 0u64;
-        crate::move_engine2::index::with_state(|m| {
-            let Some(idx) = m.get_mut(&letter) else {
-                return Err("索引不在内存里".to_string());
-            };
             for item in delta.items.iter() {
                 if item.reasons & REASON_FILE_DELETE != 0 {
                     remove_entry(idx, item.frn);
@@ -492,8 +500,6 @@ pub fn apply(letter: char, delta: Delta) -> Result<Applied, String> {
             idx.stats.files = total_files;
             idx.stats.dirs = idx.dirs.len() as u64;
             idx.stats.entries = idx.stats.dirs + total_files;
-            Ok(())
-        })?;
         Ok(Applied {
             mark: delta.mark.clone(),
             records: delta.records,

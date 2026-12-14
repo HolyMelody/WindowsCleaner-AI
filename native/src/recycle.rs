@@ -33,8 +33,8 @@ pub(crate) fn is_bin_full(error: &io::Error) -> bool {
 
 const BIN_FULL_CODE: i32 = 0x7C01;
 
-/// Send one file to the recycle bin. Falls back to permanent deletion when the
-/// shell refuses (non-fixed volume, file too large for the bin, path too long).
+/// Delete one file according to the user's recycle-bin preference.
+/// A failed recycle operation is returned to the caller without deleting permanently.
 #[allow(dead_code)]
 pub(crate) fn delete(path: &Path) -> io::Result<bool> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -46,12 +46,6 @@ pub(crate) fn delete_sized(path: &Path, size: u64) -> io::Result<bool> {
     if crate::config::excluded(path) {
         return Ok(false);
     }
-    // 系统目录走直接删除：回收站对 C:\Windows、C:\ProgramData 下的文件接不住，
-    // 记进清单只会给撤销功能一个还原不了的假承诺。
-    if crate::config::is_system_cache(path) {
-        std::fs::remove_file(path)?;
-        return Ok(true);
-    }
     let recycle = crate::config::recycle_enabled();
     // 装不下的不再"永久删除"兜底：宁可这次不清，也不让撤销变成假承诺。
     if recycle {
@@ -59,37 +53,121 @@ pub(crate) fn delete_sized(path: &Path, size: u64) -> io::Result<bool> {
             return Err(io::Error::from_raw_os_error(BIN_FULL_CODE));
         }
     }
+    delete_with_policy(recycle, || send_to_bin(path), || std::fs::remove_file(path))?;
     crate::manifest::record_sized(path, size);
-    if recycle && send_to_bin(path).is_ok() {
-        return Ok(true);
-    }
-    std::fs::remove_file(path)?;
     Ok(true)
 }
 
 // 批量送回收站实测比逐件更慢（63 件/秒 vs 84 件/秒），所以这里只留逐件路径。
 
 /// Send a whole directory to the recycle bin (used by the residue cleaner).
-/// Falls back to recursive deletion when the shell refuses.
+/// Permanent recursive deletion is allowed only when the user disabled recycling.
 #[allow(dead_code)]
 pub(crate) fn delete_tree(path: &Path) -> io::Result<()> {
     if crate::config::excluded(path) {
         return Ok(());
     }
-    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
-        return Ok(());
-    }
-    std::fs::remove_dir_all(path)
+    let recycle = crate::config::recycle_enabled();
+    delete_with_policy(
+        recycle,
+        || send_to_bin(path),
+        || std::fs::remove_dir_all(path),
+    )
 }
 
-pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if from.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has nul"));
+/// Keep failed recycle-bin operations from silently falling through to permanent deletion.
+fn delete_with_policy<T>(
+    recycle: bool,
+    send_to_bin: impl FnOnce() -> io::Result<T>,
+    delete_permanently: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if recycle {
+        send_to_bin()
+    } else {
+        delete_permanently()
+    }
+}
+
+/// SHFileOperation rejects the verbatim prefix returned by canonicalize.
+/// Convert only paths whose ordinary Win32 spelling addresses the same name.
+fn shell_delete_path(path: &Path) -> io::Result<Vec<u16>> {
+    let input: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc_prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let mut from = if input.starts_with(&unc_prefix) {
+        let mut ordinary: Vec<u16> = r"\\".encode_utf16().collect();
+        ordinary.extend_from_slice(&input[unc_prefix.len()..]);
+        ordinary
+    } else if input.starts_with(&prefix) {
+        input[prefix.len()..].to_vec()
+    } else {
+        input
+    };
+    let absolute_drive = from.len() >= 3
+        && (from[0] as u8).is_ascii_alphabetic()
+        && from[0] < 128
+        && from[1] == u16::from(b':')
+        && from[2] == u16::from(b'\\');
+    let absolute_unc = from.starts_with(&[u16::from(b'\\'), u16::from(b'\\')])
+        && from
+            .get(2)
+            .is_some_and(|c| *c != u16::from(b'.') && *c != u16::from(b'?'));
+    if !absolute_drive && !absolute_unc {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "recycle path must be an absolute file-system path",
+        ));
+    }
+    if from.len() >= 260 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path exceeds SHFileOperation MAX_PATH support",
+        ));
+    }
+    if from
+        .iter()
+        .any(|c| *c == 0 || *c == u16::from(b'*') || *c == u16::from(b'?'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "recycle path contains NUL or wildcard",
+        ));
+    }
+    for part in from.split(|c| *c == u16::from(b'\\') || *c == u16::from(b'/')) {
+        if part
+            .last()
+            .is_some_and(|c| *c == u16::from(b'.') || *c == u16::from(b' '))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "recycle path has a name that Win32 would normalize",
+            ));
+        }
+        let stem: String = part
+            .iter()
+            .take_while(|c| **c != u16::from(b'.'))
+            .filter_map(|c| char::from_u32(u32::from(*c)))
+            .collect();
+        let stem = stem.to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+        if reserved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "recycle path contains a reserved Win32 device name",
+            ));
+        }
     }
     // SHFileOperation expects a double-null terminated list.
     from.push(0);
     from.push(0);
+    Ok(from)
+}
+
+pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
+    let from = shell_delete_path(path)?;
 
     let mut op = ShFileOpStructW {
         hwnd: std::ptr::null_mut(),
@@ -106,10 +184,9 @@ pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
     if code == 0 && op.f_any_operations_aborted == 0 {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("SHFileOperationW returned {code}"),
-        ))
+        // 保留原始码：classify 靠 32/33 判占用、0x7C01 判桶满，字符串会把这些分支丢掉。
+        let raw = if code != 0 { code } else { 1 };
+        Err(io::Error::from_raw_os_error(raw))
     }
 }
 /// ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process holds it open.
@@ -145,8 +222,9 @@ fn volume_root(path: &Path) -> Option<String> {
 /// 这条卷的回收站配额：优先读用户设的上限，没设就按 Windows 默认（容量的 5%，最多 10 GB）。
 /// 结论按卷缓存——原来每清一个文件就要开一次注册表、枚举一次全部卷。
 fn bin_quota_bytes(root: &str) -> Option<u64> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<u64>>>> =
-        std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Option<u64>>>,
+    > = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(hit) = guard.get(root) {
@@ -163,7 +241,11 @@ fn bin_quota_bytes(root: &str) -> Option<u64> {
 fn query_quota_bytes(root: &str) -> Option<u64> {
     let letter = root.chars().next()?;
     if let Some(mb) = configured_quota_mb(letter) {
-        return if mb == 0 { None } else { Some(mb.saturating_mul(1024 * 1024)) };
+        return if mb == 0 {
+            None
+        } else {
+            Some(mb.saturating_mul(1024 * 1024))
+        };
     }
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let total = disks
@@ -181,7 +263,8 @@ fn query_quota_bytes(root: &str) -> Option<u64> {
 
 fn configured_quota_mb(letter: char) -> Option<u64> {
     let volume = volume_guid(letter)?;
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}");
+    let key =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}");
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let k = hkcu.open_subkey(&key).ok()?;
     k.get_value::<u32, _>("MaxCapacity").ok().map(u64::from)
@@ -193,7 +276,10 @@ fn volume_guid(letter: char) -> Option<String> {
     extern "system" {
         fn GetVolumeNameForVolumeMountPointW(mount: *const u16, name: *mut u16, size: u32) -> i32;
     }
-    let mount: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+    let mount: Vec<u16> = format!("{letter}:\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut buf = [0u16; 128];
     if unsafe { GetVolumeNameForVolumeMountPointW(mount.as_ptr(), buf.as_mut_ptr(), 128) } == 0 {
         return None;
@@ -210,4 +296,79 @@ fn volume_guid(letter: char) -> Option<String> {
 pub(crate) fn bin_has_room(path: &Path, size: u64) -> Option<bool> {
     let root = volume_root(path)?;
     Some(size <= bin_quota_bytes(&root)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{delete_with_policy, shell_delete_path};
+    use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
+
+    #[test]
+    fn canonical_drive_path_is_converted_for_shell_without_loss() {
+        let wide = shell_delete_path(Path::new(r"\\?\C:\temp\还原\file.tmp")).unwrap();
+        assert_eq!(
+            String::from_utf16(&wide[..wide.len() - 2]).unwrap(),
+            r"C:\temp\还原\file.tmp"
+        );
+        assert_eq!(&wide[wide.len() - 2..], &[0, 0]);
+    }
+
+    #[test]
+    fn canonical_unc_path_is_converted_for_shell() {
+        let wide = shell_delete_path(Path::new(r"\\?\UNC\server\share\file.tmp")).unwrap();
+        assert_eq!(
+            String::from_utf16(&wide[..wide.len() - 2]).unwrap(),
+            r"\\server\share\file.tmp"
+        );
+    }
+
+    #[test]
+    fn shell_path_rejects_names_with_ambiguous_or_unsupported_conversion() {
+        for raw in [
+            r"\\?\C:\temp\name.",
+            r"\\?\C:\temp\name ",
+            r"C:\temp\*.tmp",
+            r"C:\temp\NUL.txt",
+            r"relative\file.tmp",
+            r"\\.\PhysicalDrive0",
+        ] {
+            assert!(shell_delete_path(Path::new(raw)).is_err(), "{raw}");
+        }
+        let long = format!(r"\\?\C:\temp\{}", "a".repeat(260));
+        assert!(shell_delete_path(Path::new(&long)).is_err());
+    }
+
+    #[test]
+    fn recycle_failure_does_not_fall_back_to_permanent_delete() {
+        let permanent_delete_called = Cell::new(false);
+        let result = delete_with_policy(
+            true,
+            || Err::<(), _>(io::Error::from_raw_os_error(5)),
+            || {
+                permanent_delete_called.set(true);
+                Ok(())
+            },
+        );
+
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(5));
+        assert!(!permanent_delete_called.get());
+    }
+
+    #[test]
+    fn explicit_recycle_disable_uses_permanent_delete() {
+        let recycle_called = Cell::new(false);
+        let result = delete_with_policy(
+            false,
+            || {
+                recycle_called.set(true);
+                Ok(99)
+            },
+            || Ok(7),
+        );
+
+        assert_eq!(result.unwrap(), 7);
+        assert!(!recycle_called.get());
+    }
 }

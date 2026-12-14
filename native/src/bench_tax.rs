@@ -37,7 +37,7 @@ use crate::health::util;
 use std::io;
 
 #[path = "bench_disk.rs"]
-mod bench_disk;
+pub(crate) mod bench_disk;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -145,6 +145,9 @@ struct Run {
     free_delta: i64,
     /// 回收站条目数变化：本机的删除一旦被改道，这里必然涨。
     bin_delta: i64,
+    bin_pre: u64,
+    free_pre: u64,
+    cpu_pct: f64,
     create_ms: f64,
     /// `mix` 通道：五条原语在同一轮里逐件轮流各测一次，用同一段环境给它们定价。
     lane_ms: [f64; 5],
@@ -190,6 +193,10 @@ pub(crate) fn cli(argv: &[String]) -> bool {
 
     let root = PathBuf::from(root);
     let volume = volume_root(&root);
+    if let Err(error) = bench_disk::establish_context(&root, argv) {
+        eprintln!("测量中止：{error}");
+        return true;
+    }
     let cells = match flag("--cells") {
         Some(spec) => parse_cells(&spec),
         None => default_cells(),
@@ -221,23 +228,26 @@ pub(crate) fn cli(argv: &[String]) -> bool {
     let mut lines = String::new();
     let started = Instant::now();
     // 逐条落盘：跑到一半被 Ctrl-C 也能拿到已经跑完的格子。
-    let mut sink = match std::fs::File::create(&out) {
+    let mut sink = match std::fs::OpenOptions::new().create_new(true).write(true).open(&out) {
         Ok(file) => file,
         Err(err) => {
             println!("写不了 {out}: {err}");
             return true;
         }
     };
+    let probe_line = bench_disk::tagged_line(&bench_disk::context_probe());
+    let _ = sink.write_all(probe_line.as_bytes());
+    let _ = sink.flush();
 
     // 交错：轮次在外、通道在内。同一 cell 的九条通道看到的是同一段盘况。
     for rep in 1..=reps {
         for cell in &cells {
             for channel in &channels {
                 if channel == "shfileop" && cell.n > SHFILEOP_MAX_N {
-                    let skip = format!(
-                        "{{\"skip\":true,\"cell\":\"{}\",\"channel\":\"shfileop\",\"rep\":{},\"why\":\"N={} > {}，31.9 ms/件 × N 太慢\"}}\n",
-                        cell.name, rep, cell.n, SHFILEOP_MAX_N
-                    );
+                    let skip = bench_disk::tagged_line(&serde_json::json!({
+                        "skip": true, "cell": cell.name, "channel": "shfileop", "rep": rep,
+                        "why": format!("N={} > {}，超出逐件 Shell 通道上限", cell.n, SHFILEOP_MAX_N),
+                    }));
                     lines.push_str(&skip);
                     let _ = sink.write_all(skip.as_bytes());
                     continue;
@@ -257,9 +267,10 @@ pub(crate) fn cli(argv: &[String]) -> bool {
                     run.bin_delta,
                     run.note
                 );
-                let line = format!("{}\n", to_json(&run));
+                let line = to_json(&run);
                 lines.push_str(&line);
                 let _ = sink.write_all(line.as_bytes());
+                let _ = sink.flush();
             }
         }
     }
@@ -313,6 +324,9 @@ fn run_once(
         part_b_ms: 0.0,
         free_delta: 0,
         bin_delta: 0,
+        bin_pre: 0,
+        free_pre: 0,
+        cpu_pct: 0.0,
         create_ms,
         lane_ms: [0.0; 5],
         lane_n: [0; 5],
@@ -326,6 +340,9 @@ fn run_once(
     // 桶枚举很贵（E 盘近 20 万条要一两秒），只给真会删的通道付这笔钱。
     let counts_bin = matches!(channel, "unlink" | "posix" | "shfileop" | "mix");
     let bin_before = if counts_bin { bin_items(volume) } else { 0 };
+    run.bin_pre = if counts_bin { bin_before } else { bench_disk::context_probe()["bin_post"].as_u64().unwrap_or(0) };
+    run.free_pre = free_before;
+    run.cpu_pct = bench_disk::sample_cpu_pct();
     let started = Instant::now();
 
     match channel {
@@ -721,33 +738,37 @@ fn to_json(run: &Run) -> String {
     } else {
         0.0
     };
-    serde_json::json!({
+    bench_disk::tagged_line(&serde_json::json!({
         "cell": &run.cell,
         "channel": run.channel,
         "rep": run.rep,
         "n": run.n,
         "ok": run.ok,
         "fail": run.fail,
-        "sys_ms": round3(run.sys_ms),
+        "sys_ms": run.sys_ms,
         "wall_ms": round3(run.wall_ms),
         "per_item_ms": round3(per_item),
         "part_a_ms": round3(run.part_a_ms),
         "part_b_ms": round3(run.part_b_ms),
         "free_delta": run.free_delta,
         "bin_delta": run.bin_delta,
+        "bin_baseline": run.bin_pre,
+        "bin_baseline_source": if matches!(run.channel.as_str(), "unlink" | "posix" | "shfileop" | "mix") { "before_run" } else { "context_probe" },
+        "free_gb": run.free_pre as f64 / 1_073_741_824.0,
+        "cpu_pct": run.cpu_pct,
         "create_ms": round3(run.create_ms),
         "lanes": if run.lane_n.iter().any(|n| *n > 0) {
             let names = ["stat", "openclose", "rename", "i_file", "unlink"];
             let mut obj = serde_json::Map::new();
             for (i, name) in names.iter().enumerate() {
                 let per = if run.lane_n[i] > 0 {
-                    round3(run.lane_ms[i] / run.lane_n[i] as f64)
+                    run.lane_ms[i] / run.lane_n[i] as f64
                 } else {
                     0.0
                 };
                 obj.insert(
                     name.to_string(),
-                    serde_json::json!({ "n": run.lane_n[i], "per_item_ms": per }),
+                    serde_json::json!({ "n": run.lane_n[i], "ok": run.lane_n[i], "sys_ms": run.lane_ms[i], "per_item_ms": per }),
                 );
             }
             serde_json::Value::Object(obj)
@@ -755,8 +776,7 @@ fn to_json(run: &Run) -> String {
             serde_json::Value::Null
         },
         "note": run.note,
-    })
-    .to_string()
+    }))
 }
 
 fn round3(value: f64) -> f64 {

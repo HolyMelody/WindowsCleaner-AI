@@ -157,6 +157,9 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
     let mut idx: VolumeIndex;
 
     let serial = mft::volume_serial(letter).unwrap_or(0);
+    // Take the USN mark before reading $MFT. Changes made while the full scan
+    // is in progress must be replayed onto the freshly built index.
+    let scan_mark = usn::begin(letter);
     let t_rv = Instant::now();
     match mft::read_volume(letter, &root) {
         Ok(mut data) => {
@@ -170,15 +173,8 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
             idx.root = root.clone();
             idx.mode = Mode::Mft;
             idx.serial = serial;
-            // USN 只能从「读完 MFT 的那一刻」开始记，否则中间的变化会丢
-            let t_usn = Instant::now();
-            if let Some(mark) = usn::begin(letter) {
-                idx.journal = Some(mark);
-            } else {
+            if scan_mark.is_none() {
                 note.push_str("USN 日志不可用（无管理员或卷没开日志），增量刷新只能靠重读；");
-            }
-            if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
-                eprintln!("MFTTIME outer_usnBeginMs={}", t_usn.elapsed().as_millis());
             }
         }
         Err(why) => {
@@ -188,6 +184,40 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
             idx.root = root.clone();
             idx.mode = Mode::Walk;
             idx.serial = serial;
+        }
+    }
+
+    // Replay changes that landed while MFT was being read. A journal gap or an
+    // unsupported change invalidates this snapshot, so rebuild once from a
+    // fresh baseline instead of publishing stale directory totals.
+    if idx.mode == Mode::Mft {
+        if let Some(mark) = scan_mark {
+            match usn::read_since(letter, &mark) {
+                Ok(delta) if delta.need_full => {
+                    return Err(format!(
+                        "MFT 快照期间 USN 日志断档或变更需全量重排（{}），本次索引未发布",
+                        delta.note
+                    ));
+                }
+                Ok(delta) => {
+                    if delta.records > 0 {
+                        match usn::apply_to_index(letter, &mut idx, delta.clone()) {
+                            Ok(_) => {}
+                            Err(reason) => {
+                                return Err(format!(
+                                    "MFT 快照期间 USN 重放失败（{reason}），本次索引未发布"
+                                ));
+                            }
+                        }
+                    }
+                    idx.journal = Some(delta.mark);
+                }
+                Err(reason) => {
+                    return Err(format!(
+                        "MFT 快照期间 USN 读取失败（{reason}），本次索引未发布"
+                    ));
+                }
+            }
         }
     }
 
@@ -284,6 +314,12 @@ pub fn refresh(path: &Path) -> Result<(), String> {
     };
 
     let delta = usn::read_since(letter, &mark)?;
+    // A journal gap may legitimately produce zero records. Check this before
+    // the empty-delta fast path so stale indexes cannot advance their mark.
+    if delta_requires_full_rebuild(&delta) {
+        index_volume(letter)?;
+        return Ok(());
+    }
     if delta.records == 0 {
         with_state(|m| {
             if let Some(idx) = m.get_mut(&letter) {
@@ -294,12 +330,6 @@ pub fn refresh(path: &Path) -> Result<(), String> {
         });
         return Ok(());
     }
-    // 目录改名 / 认不出的记录：重排子树比重读贵，直接全量
-    if delta.need_full {
-        index_volume(letter)?;
-        return Ok(());
-    }
-
     let applied = usn::apply(letter, delta);
     match applied {
         Ok(applied) => {
@@ -327,6 +357,10 @@ pub fn refresh(path: &Path) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn delta_requires_full_rebuild(delta: &usn::Delta) -> bool {
+    delta.need_full
 }
 
 /// 给界面用：这个卷现在有没有索引，覆盖多少。
@@ -378,5 +412,25 @@ mod tests {
         idx.dirs.insert(1, DirNode { name: "x".into(), ..Default::default() });
         idx.files.insert(2, FileNode { parent: 1, size: 3 });
         assert!(estimate_mem(&idx) > before);
+    }
+
+    #[test]
+    fn journal_gap_with_no_records_still_requires_rebuild() {
+        let delta = usn::Delta {
+            need_full: true,
+            records: 0,
+            ..Default::default()
+        };
+        assert!(delta_requires_full_rebuild(&delta));
+    }
+
+    #[test]
+    fn empty_delta_without_gap_can_advance_mark() {
+        let delta = usn::Delta {
+            need_full: false,
+            records: 0,
+            ..Default::default()
+        };
+        assert!(!delta_requires_full_rebuild(&delta));
     }
 }

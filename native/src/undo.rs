@@ -1,9 +1,315 @@
 use serde::Serialize;
 use std::collections::HashSet;
-use std::fs;
-use std::io;
+use std::ffi::c_void;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+// 回收站还原走 IFileOperation：把 $R 从回收站 MoveItem 回原路径。
+// InvokeVerb / DoIt / 自身 Move 在本机都被 ACL 拦过，只有 shell 的 COM 通道能改回父目录。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Guid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+const CLSID_FILE_OPERATION: Guid = Guid {
+    d1: 0x3ad0_5575,
+    d2: 0x8857,
+    d3: 0x4850,
+    d4: [0x92, 0x77, 0x11, 0xb8, 0x5b, 0xdb, 0x8e, 0x09],
+};
+const IID_IFILE_OPERATION: Guid = Guid {
+    d1: 0x947a_ab5f,
+    d2: 0x0a5c,
+    d3: 0x4c13,
+    d4: [0xb4, 0xd6, 0x4b, 0xf7, 0x83, 0x6f, 0xc9, 0xf8],
+};
+const IID_ISHELL_ITEM: Guid = Guid {
+    d1: 0x4382_6d1e,
+    d2: 0xe718,
+    d3: 0x42ee,
+    d4: [0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe],
+};
+
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const CLSCTX_ALL: u32 = 0x17;
+const FOF_NO_UI: u32 = 0x4 | 0x10 | 0x200 | 0x400;
+const FOF_RENAMEONCOLLISION: u32 = 0x0008;
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const FILE_SHARE_READ: u32 = 0x0001;
+const FILE_SHARE_WRITE: u32 = 0x0002;
+const FILE_SHARE_DELETE: u32 = 0x0004;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+#[repr(C)]
+struct ByHandleFileInformation {
+    attributes: u32,
+    creation_time_low: u32,
+    creation_time_high: u32,
+    last_access_time_low: u32,
+    last_access_time_high: u32,
+    last_write_time_low: u32,
+    last_write_time_high: u32,
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *const c_void, coinit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        clsid: *const Guid,
+        outer: *mut c_void,
+        clsctx: u32,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetFileInformationByHandle(handle: *mut c_void, info: *mut ByHandleFileInformation) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHCreateItemFromParsingName(
+        path: *const u16,
+        bind: *mut c_void,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
+}
+
+type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type SetFlagsFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type MoveItemFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    *mut c_void,
+    *const u16,
+    *mut c_void,
+) -> i32;
+type PerformFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+/// 取 COM 对象 vtable 第 index 个方法。调用方保证 index 与接口声明一致。
+unsafe fn com_method<T: Copy>(object: *mut c_void, index: usize) -> T {
+    let vtable = *(object as *mut *const *const c_void);
+    let slot = *vtable.add(index);
+    std::mem::transmute_copy(&slot)
+}
+
+unsafe fn release(object: *mut c_void) {
+    if !object.is_null() {
+        let f: ReleaseFn = com_method(object, 2);
+        f(object);
+    }
+}
+
+fn trace(msg: &str) {
+    if std::env::var_os("DUSTLESS_COM_TRACE").is_some() {
+        eprintln!("[com] {msg}");
+    }
+}
+
+fn shell_item(path: &Path) -> Option<*mut c_void> {
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut item: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        SHCreateItemFromParsingName(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            &IID_ISHELL_ITEM,
+            &mut item,
+        )
+    };
+    trace(&format!("item {} hr={hr} ptr={item:p}", path.display()));
+    if hr < 0 || item.is_null() {
+        None
+    } else {
+        Some(item)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct FileIdentity {
+    volume: u32,
+    index: u64,
+}
+
+fn identity_from_handle(handle: *mut c_void) -> Option<FileIdentity> {
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(FileIdentity {
+        volume: info.volume_serial_number,
+        index: (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low),
+    })
+}
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    let file = options.open(path).ok()?;
+    identity_from_handle(file.as_raw_handle())
+}
+
+fn matching_identity(parent: &Path, identity: FileIdentity) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| file_identity(path) == Some(identity))
+        .collect()
+}
+
+enum ShellMoveResult {
+    Failed,
+    Moved(PathBuf),
+    MovedUnidentified,
+}
+
+/// 用 shell 的 IFileOperation 把一件从回收站搬回原路径。
+fn shell_move(payload: &Path, dest: &Path) -> ShellMoveResult {
+    let Some(parent) = dest.parent() else {
+        return ShellMoveResult::Failed;
+    };
+    if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
+        return ShellMoveResult::Failed;
+    }
+    // Shell 可能因目标名碰撞而改名。先记下同一文件对象已在目标目录中的链接，
+    // 操作后只接受唯一新增且文件身份相同的路径，避免把别的并发文件当成恢复结果。
+    let Some(identity) = file_identity(payload) else {
+        return ShellMoveResult::Failed;
+    };
+    let before: HashSet<PathBuf> = matching_identity(parent, identity).into_iter().collect();
+    let Some(src_item) = shell_item(payload) else {
+        return ShellMoveResult::Failed;
+    };
+    let Some(dst_item) = shell_item(parent) else {
+        unsafe { release(src_item) };
+        return ShellMoveResult::Failed;
+    };
+
+    let mut operation: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        CoCreateInstance(
+            &CLSID_FILE_OPERATION,
+            std::ptr::null_mut(),
+            CLSCTX_ALL,
+            &IID_IFILE_OPERATION,
+            &mut operation,
+        )
+    };
+    trace(&format!("cocreate hr={hr} ptr={operation:p}"));
+    if hr < 0 || operation.is_null() {
+        unsafe {
+            release(src_item);
+            release(dst_item);
+        }
+        return ShellMoveResult::Failed;
+    }
+
+    let name: Vec<u16> = dest
+        .file_name()
+        .map(|n| n.encode_wide().chain(std::iter::once(0)).collect())
+        .unwrap_or_else(|| vec![0u16]);
+
+    let _ok = unsafe {
+        let set_flags: SetFlagsFn = com_method(operation, 5);
+        // IFileOperation 的接口顺序是 IUnknown(0..2)、Advise(3)、
+        // Unadvise(4)、SetOperationFlags(5)、...、RenameItems(13)、
+        // MoveItem(14)、...、PerformOperations(21)、GetAnyOperationsAborted(22)。
+        // slot 13/22 分别是 RenameItems 和 GetAnyOperationsAborted，不能按
+        // MoveItem / PerformOperations 的签名调用。
+        let move_item: MoveItemFn = com_method(operation, 14);
+        let perform: PerformFn = com_method(operation, 21);
+
+        let mut ok = set_flags(operation, FOF_NO_UI | FOF_RENAMEONCOLLISION) >= 0;
+        trace(&format!("flags ok={ok}"));
+        if ok {
+            let hr_move = move_item(
+                operation,
+                src_item,
+                dst_item,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+            );
+            trace(&format!("move hr={hr_move}"));
+            ok = hr_move >= 0;
+        }
+        if ok {
+            let hr_perform = perform(operation);
+            trace(&format!("perform hr={hr_perform}"));
+            ok = hr_perform >= 0;
+        }
+        // 以 payload 文件身份定位实际目标，能验证 Shell 的自动改名结果。
+        ok
+    };
+
+    trace("releasing");
+    unsafe {
+        release(operation);
+        release(src_item);
+        release(dst_item);
+    }
+    trace("released");
+    if payload.exists() {
+        return ShellMoveResult::Failed;
+    }
+    // payload 已离开回收站时，只有唯一身份匹配项才算可验证成功。
+    let moved: Vec<PathBuf> = matching_identity(parent, identity)
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .collect();
+    if moved.len() == 1 {
+        ShellMoveResult::Moved(moved.into_iter().next().unwrap())
+    } else {
+        // 源已离开回收站但身份无法唯一匹配时，禁止再复制或误报成功。
+        ShellMoveResult::MovedUnidentified
+    }
+}
+
+/// COM 需要线程先初始化；已是 STA 时 CoInitializeEx 返回 S_FALSE，仍可直接用。
+fn move_via_shell(payload: &Path, dest: &Path) -> ShellMoveResult {
+    let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+    // S_OK 和 S_FALSE 都代表本次初始化成功，且都必须配对 CoUninitialize。
+    // 负 HRESULT（例如 RPC_E_CHANGED_MODE）表示该线程不能切换到 STA，
+    // 所以不要在未初始化的线程上调用 Shell COM。
+    if hr < 0 {
+        trace(&format!("CoInitializeEx failed hr={hr}"));
+        return ShellMoveResult::Failed;
+    }
+    let ok = shell_move(payload, dest);
+    unsafe { CoUninitialize() };
+    ok
+}
 
 #[derive(Serialize, Clone)]
 pub struct RestoreReport {
@@ -102,45 +408,139 @@ fn parse_record(data: &[u8]) -> Option<(String, u64)> {
     Some((String::from_utf16_lossy(&units), size))
 }
 
-fn copy_dir_all(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
+struct CreatedFile {
+    path: PathBuf,
+    identity: Option<FileIdentity>,
+}
+
+struct CreatedDir {
+    path: PathBuf,
+    identity: Option<FileIdentity>,
+}
+
+#[derive(Default)]
+struct CopyReceipt {
+    files: Vec<CreatedFile>,
+    dirs: Vec<CreatedDir>,
+}
+
+impl CopyReceipt {
+    /// 只删除本次创建且身份仍匹配的文件。目录只用 remove_dir，绝不递归删除。
+    fn rollback(&mut self) {
+        for file in self.files.iter().rev() {
+            if file.identity.is_some() && file_identity(&file.path) == file.identity {
+                let _ = fs::remove_file(&file.path);
+            }
+        }
+        for dir in self.dirs.iter().rev() {
+            if dir.identity.is_some() && file_identity(&dir.path) == dir.identity {
+                let _ = fs::remove_dir(&dir.path);
+            }
+        }
+    }
+}
+
+fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).share_mode(0);
+    let mut target = options.open(to)?;
+    let identity = identity_from_handle(target.as_raw_handle());
+    receipt.files.push(CreatedFile {
+        path: to.to_path_buf(),
+        identity,
+    });
+    io::copy(&mut source, &mut target)?;
+    target.flush()?;
+    Ok(())
+}
+
+fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
+    // create_dir 拒绝已存在的根目标，禁止合并进现有目录。
+    fs::create_dir(to)?;
+    receipt.dirs.push(CreatedDir {
+        path: to.to_path_buf(),
+        identity: file_identity(to),
+    });
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
+            // 子目录同名冲突同样失败，由 receipt 回滚本次创建的部分副本。
+            copy_dir_all(&entry.path(), &target, receipt)?;
         } else {
-            fs::copy(entry.path(), &target)?;
+            copy_file_new(&entry.path(), &target, receipt)?;
         }
     }
     Ok(())
 }
 
-fn restore_one(payload: &Path, original: &str) -> bool {
-    let dest = PathBuf::from(original);
-    let dest = if dest.exists() {
-        PathBuf::from(format!("{original} (restored)"))
+fn restore_candidate(original: &Path, suffix: u32) -> PathBuf {
+    if suffix == 0 {
+        return original.to_path_buf();
+    }
+    let mut name = original.as_os_str().to_os_string();
+    if suffix == 1 {
+        name.push(" (restored)");
     } else {
-        dest
+        name.push(format!(" (restored {suffix})"));
+    }
+    PathBuf::from(name)
+}
+
+fn copy_payload_new(payload: &Path, dest: &Path) -> io::Result<CopyReceipt> {
+    let mut receipt = CopyReceipt::default();
+    let result = if payload.is_dir() {
+        copy_dir_all(payload, dest, &mut receipt)
+    } else {
+        copy_file_new(payload, dest, &mut receipt)
     };
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() && fs::create_dir_all(parent).is_err() {
-            return false;
+    if let Err(error) = result {
+        receipt.rollback();
+        return Err(error);
+    }
+    Ok(receipt)
+}
+
+fn restore_one(payload: &Path, original: &str) -> Option<PathBuf> {
+    restore_one_with(payload, original, move_via_shell)
+}
+
+fn restore_one_with(
+    payload: &Path,
+    original: &str,
+    mut shell_move: impl FnMut(&Path, &Path) -> ShellMoveResult,
+) -> Option<PathBuf> {
+    let original = Path::new(original);
+    let parent = original.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        if fs::create_dir_all(parent).is_err() {
+            return None;
         }
     }
-    let ok = if payload.is_dir() {
-        copy_dir_all(payload, &dest).is_ok()
-    } else {
-        fs::copy(payload, &dest).is_ok()
-    };
-    if ok {
-        let _ = if payload.is_dir() {
-            fs::remove_dir_all(payload)
-        } else {
-            fs::remove_file(payload)
-        };
+
+    for suffix in 0..1000 {
+        let dest = restore_candidate(original, suffix);
+        if dest.exists() {
+            continue;
+        }
+        match shell_move(payload, &dest) {
+            ShellMoveResult::Moved(actual) => return Some(actual),
+            ShellMoveResult::MovedUnidentified => return None,
+            ShellMoveResult::Failed => {}
+        }
+
+        match copy_payload_new(payload, &dest) {
+            Ok(_receipt) => {
+                // fallback 仅复制恢复。递归删除桶中原件可能中途失败，导致原件
+                // 不完整，因此保留 payload 与 $I。只有 Shell 成功移动才清理 $I。
+                return Some(dest);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
     }
-    ok
+    None
 }
 
 struct BinItem {
@@ -177,7 +577,9 @@ fn scan_bin(mtime: Option<SystemTime>) -> Vec<BinItem> {
                         continue;
                     }
                 }
-                let Ok(data) = fs::read(&entry.path()) else { continue };
+                let Ok(data) = fs::read(&entry.path()) else {
+                    continue;
+                };
                 let Some((original, size)) = parse_record(&data) else {
                     continue;
                 };
@@ -227,11 +629,13 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
             report.skipped += 1;
             continue;
         }
-        if restore_one(&item.payload, &item.original) {
-            let _ = fs::remove_file(&item.i_file);
+        if let Some(actual) = restore_one(&item.payload, &item.original) {
+            if !item.payload.exists() {
+                let _ = fs::remove_file(&item.i_file);
+            }
             report.restored += 1;
             report.bytes += item.size;
-            report.items.push(item.original);
+            report.items.push(actual.display().to_string());
         } else {
             report.skipped += 1;
         }
@@ -243,6 +647,28 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
 /// 撤销上一次清理（全部范围）。
 pub(crate) fn restore_last_clean() -> RestoreReport {
     restore_scope(None)
+}
+
+/// 单条还原：参数是回收站里的 `$I` 文件。用于验证 COM 通道，也供排障直接点名。
+pub(crate) fn restore_record(i_file: &Path) -> Result<(String, u64), String> {
+    let data = fs::read(i_file).map_err(|e| format!("读 $I 失败：{e}"))?;
+    let (original, size) = parse_record(&data).ok_or_else(|| "$I 解析失败".to_string())?;
+    let name = i_file
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !name.starts_with("$I") {
+        return Err("不是 $I 记录".to_string());
+    }
+    let payload = i_file.with_file_name(format!("$R{}", &name[2..]));
+    if !payload.exists() {
+        return Err("$R 不存在".to_string());
+    }
+    let actual = restore_one(&payload, &original).ok_or_else(|| "还原失败".to_string())?;
+    if !payload.exists() {
+        fs::remove_file(i_file).map_err(|e| format!("$R 已还原但 $I 删不掉：{e}"))?;
+    }
+    Ok((actual.display().to_string(), size))
 }
 
 /// 归藏页的明细：清单条目 + 现在还能不能在回收站里找到。
@@ -274,7 +700,127 @@ pub(crate) fn last_clean_entry_count() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_record;
+    use super::{copy_payload_new, parse_record, restore_one_with, ShellMoveResult};
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "omnisweep-undo-test-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // 目录仅由本测试 create_dir 创建，绝不清理回收站或真实用户路径。
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn fallback_preserves_payload_and_occupied_names() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload.bin");
+        let original = fixture.0.join("original.bin");
+        let occupied = fixture.0.join("original.bin (restored)");
+        fs::write(&payload, b"recoverable payload").unwrap();
+        fs::write(&original, b"original owner").unwrap();
+        fs::write(&occupied, b"previous restore").unwrap();
+
+        let actual = restore_one_with(&payload, original.to_str().unwrap(), |_, _| {
+            ShellMoveResult::Failed
+        })
+        .unwrap();
+
+        assert_eq!(actual, fixture.0.join("original.bin (restored 2)"));
+        assert_eq!(fs::read(&actual).unwrap(), b"recoverable payload");
+        assert_eq!(fs::read(&payload).unwrap(), b"recoverable payload");
+        assert_eq!(fs::read(&original).unwrap(), b"original owner");
+        assert_eq!(fs::read(&occupied).unwrap(), b"previous restore");
+    }
+
+    #[test]
+    fn fallback_rejects_existing_directory_without_merging() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload");
+        let dest = fixture.0.join("existing");
+        fs::create_dir(&payload).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(payload.join("source.bin"), b"source").unwrap();
+        fs::write(dest.join("owner.bin"), b"owner").unwrap();
+
+        assert!(copy_payload_new(&payload, &dest).is_err());
+        assert_eq!(fs::read(payload.join("source.bin")).unwrap(), b"source");
+        assert_eq!(fs::read(dest.join("owner.bin")).unwrap(), b"owner");
+        assert!(!dest.join("source.bin").exists());
+    }
+
+    #[test]
+    fn fallback_copy_error_keeps_source_and_removes_only_created_empty_root() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload");
+        let dest = fixture.0.join("restore");
+        fs::create_dir(&payload).unwrap();
+        let source = payload.join("locked.bin");
+        fs::write(&source, b"locked source").unwrap();
+        let locked = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&source)
+            .unwrap();
+
+        assert!(copy_payload_new(&payload, &dest).is_err());
+        assert!(!dest.exists());
+        drop(locked);
+        assert_eq!(fs::read(&source).unwrap(), b"locked source");
+    }
+
+    #[test]
+    fn rollback_preserves_file_replaced_after_copy() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload.bin");
+        let dest = fixture.0.join("restore.bin");
+        let moved = fixture.0.join("moved-by-owner.bin");
+        fs::write(&payload, b"payload").unwrap();
+        let mut receipt = copy_payload_new(&payload, &dest).unwrap();
+        fs::rename(&dest, &moved).unwrap();
+        fs::write(&dest, b"new owner").unwrap();
+
+        receipt.rollback();
+
+        assert_eq!(fs::read(&dest).unwrap(), b"new owner");
+        assert_eq!(fs::read(&moved).unwrap(), b"payload");
+        assert_eq!(fs::read(&payload).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn unidentified_shell_move_never_starts_fallback_copy() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload.bin");
+        let dest = fixture.0.join("restore.bin");
+        fs::write(&payload, b"payload").unwrap();
+
+        let result = restore_one_with(&payload, dest.to_str().unwrap(), |_, _| {
+            ShellMoveResult::MovedUnidentified
+        });
+
+        assert!(result.is_none());
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&payload).unwrap(), b"payload");
+    }
 
     fn build_v2(path: &str, size: u64) -> Vec<u8> {
         let mut buf = Vec::new();

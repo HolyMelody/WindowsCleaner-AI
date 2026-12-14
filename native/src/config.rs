@@ -19,7 +19,7 @@ struct UserConfig {
     /// 是否导出清理清单，默认 true
     #[serde(default)]
     manifest: Option<bool>,
-    /// 缓存类文件直接删还是先进回收站，默认 true（直接删，快十倍）
+    /// 缓存类文件直接删还是先进回收站，默认 false（优先可还原）
     #[serde(default)]
     fast_cache: Option<bool>,
     /// 大批量清理时先 rename 进临时子树再整目录删，默认 false。
@@ -28,9 +28,9 @@ struct UserConfig {
     temp_subtree: Option<bool>,
 }
 
-/// 缓存直接删：回收站对几千个小文件是笔重税，实测 84 个/秒 vs 3100 个/秒。
+/// 缓存直接删除只接受显式启用，默认遵循回收站设置。
 pub(crate) fn fast_cache() -> bool {
-    config().fast_cache.unwrap_or(true)
+    config().fast_cache.unwrap_or(false)
 }
 
 fn config() -> &'static UserConfig {
@@ -202,8 +202,8 @@ fn env_lower(name: &str, fallback: &str) -> String {
         .to_lowercase()
 }
 
-/// 系统目录下的缓存（Windows、ProgramData）。
-/// 这些位置回收站接不住，删了也还原不了，所以直接删并跳过清单。
+/// 识别系统目录下的缓存（Windows、ProgramData），不决定删除通道。
+/// 是否可还原由实际回收站操作决定。
 pub(crate) fn is_system_cache(path: &Path) -> bool {
     let text = path.to_string_lossy().to_lowercase();
     let windows = env_lower("WINDIR", r"C:\Windows");
