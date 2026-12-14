@@ -584,13 +584,21 @@ pub(crate) fn run_clean_options_with(
     let mut plan = CleanupPlan::default();
     // 默认走回收站，缓存直接删除需要用户显式启用。
     plan.set_direct(crate::config::fast_cache());
-    if let Some(flag) = cancel {
-        plan.set_cancel(flag);
+    if let Some(flag) = &cancel {
+        plan.set_cancel(flag.clone());
     }
+    let is_cancelled = || {
+        cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    };
     let mut seen: Vec<CleanOption> = Vec::new();
     let mut registry_keys = Vec::new();
     // Collect all rules before changing files, including Winapp2 detection.
     for option in options {
+        if is_cancelled() {
+            break;
+        }
         if seen.contains(option) {
             continue;
         }
@@ -614,13 +622,21 @@ pub(crate) fn run_clean_options_with(
         }
         None => plan.run(),
     });
-    crate::winapp2::clean_registry_keys(&registry_keys);
+    for key in &registry_keys {
+        if is_cancelled() {
+            break;
+        }
+        crate::winapp2::clean_registry_keys(std::slice::from_ref(key));
+    }
     // 清单是带缓冲写的，跑完必须落一次盘，撤销才读得到
     crate::manifest::flush();
     // 这几项释放的不一定是 C 盘：回收站在各盘各有一份，休眠文件/还原点也不一定在 C 盘。
     // 所以先单独记，最后加回 C 盘差值的口径上，否则清 D 盘回收站会显示 0。
     let mut off_c_freed = 0u64;
     for option in seen {
+        if is_cancelled() {
+            break;
+        }
         match option {
             CleanOption::RestorePoints => result.merge(clean_restore_points()),
             CleanOption::Hibernation => result.merge(disable_hibernation()),

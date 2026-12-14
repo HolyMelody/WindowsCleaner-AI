@@ -11,7 +11,6 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -576,37 +575,7 @@ const FOF_NOERRORUI: u16 = 0x0400;
 
 /// 送进回收站。失败就报错，**不**退回 `std::fs::remove_*`。
 pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
-    let target = trim_trailing_sep(path);
-    let mut from: Vec<u16> = target.as_os_str().encode_wide().collect();
-    if from.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"));
-    }
-    // SHFileOperation 要双 NUL 结尾的列表。
-    from.push(0);
-    from.push(0);
-
-    let mut op = ShFileOpStructW {
-        hwnd: std::ptr::null_mut(),
-        w_func: FO_DELETE,
-        p_from: from.as_ptr(),
-        p_to: std::ptr::null(),
-        // 不加 FOF_WANTNUKEWARNING：它会在回收站装不下时弹系统对话框，
-        // 后台清理线程里等于挂住。翻不翻成直删由 shell 决定，见 README 的说明。
-        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-        f_any_operations_aborted: 0,
-        h_name_mappings: std::ptr::null_mut(),
-        lpsz_progress_title: std::ptr::null(),
-    };
-    // 同步调用，缓冲区必须活到调用返回。
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code == 0 && op.f_any_operations_aborted == 0 {
-        Ok(())
-    } else {
-        // 保留原始码：调用方要靠 32/33 判「被占用」、靠 0x7C01 判「桶满」。
-        // 用 Other + 字符串会把这两个分支一起弄丢。
-        let raw = if code != 0 { code } else { 1 };
-        Err(io::Error::from_raw_os_error(raw))
-    }
+    crate::recycle::send_to_bin(path)
 }
 
 // ── A4 安全红线 ─────────────────────────────────────────

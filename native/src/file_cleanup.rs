@@ -159,6 +159,7 @@ const TEMP_SUBTREE_MIN: usize = 128;
 fn recycle_via_temp(
     dir: &Path,
     files: &[(PathBuf, u64)],
+    deleted: &(impl Fn(&Path, u64) + Sync),
 ) -> Result<(u64, usize, Vec<(PathBuf, u64)>), String> {
     let mut label = format!("~dltmp-{}-1", std::process::id());
     let mut temp = dir.join(&label);
@@ -173,7 +174,7 @@ fn recycle_via_temp(
     }
     std::fs::create_dir(&temp).map_err(|error| format!("建临时子树失败：{error}"))?;
 
-    let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+    let mut moved: Vec<(&Path, PathBuf, u64)> = Vec::new();
     let mut left: Vec<(PathBuf, u64)> = Vec::new();
     let mut bytes = 0u64;
     for (path, size) in files {
@@ -184,7 +185,7 @@ fn recycle_via_temp(
         let target = temp.join(name);
         if std::fs::rename(path, &target).is_ok() {
             bytes += *size;
-            moved.push((path.as_path(), target));
+            moved.push((path.as_path(), target, *size));
         } else {
             // 被占用的挪不动。交回去走逐件路径，让它按占用/拒绝分类，别静默漏掉。
             left.push((path.clone(), *size));
@@ -195,10 +196,15 @@ fn recycle_via_temp(
         return Err("没有一件能挪进临时子树".into());
     }
     match crate::move_engine2::purge::recycle_tree(&temp, false) {
-        Ok(_) => Ok((bytes, moved.len(), left)),
+        Ok(_) => {
+            for (origin, _, size) in &moved {
+                deleted(origin, *size);
+            }
+            Ok((bytes, moved.len(), left))
+        }
         Err(error) => {
             // 回滚：搬回去，原位不留缺口。
-            for (origin, target) in &moved {
+            for (origin, target, _) in &moved {
                 let _ = std::fs::rename(target, origin);
             }
             let _ = std::fs::remove_dir(&temp);
@@ -575,7 +581,9 @@ impl CleanupPlan {
                         let _active = ActiveJob(queue);
                         match job {
                             Job::Directory(dir) => {
-                                let moved = self.scan_directory(&dir, queue, visit, &mut partial);
+                                let moved = self.scan_directory(
+                                    &dir, queue, visit, deleting, &mut partial,
+                                );
                                 if !moved {
                                     let key = path_key(&dir);
                                     if self.rules.iter().any(|rule| rule.removes_directory(&key)) {
@@ -588,11 +596,8 @@ impl CleanupPlan {
                                     eprintln!("[delete] n={}", list.len());
                                 }
                                 if !self.cancelled() {
-                                    for (path, size) in &list {
-                                        deleting(path, *size);
-                                    }
                                     let t_del = Instant::now();
-                                    delete_batch(&list, &mut partial, self.direct);
+                                    delete_batch(&list, &mut partial, self.direct, deleting);
                                     add(&STAGES.delete_us, t_del);
                                     STAGES.delete_batches.fetch_add(1, Ordering::Relaxed);
                                     STAGES
@@ -632,6 +637,7 @@ impl CleanupPlan {
         dir: &Path,
         queue: &WorkQueue,
         visit: &(impl Fn(&Path) + Sync),
+        deleting: &(impl Fn(&Path, u64) + Sync),
         result: &mut CleanResult,
     ) -> bool {
         if self.cancelled() {
@@ -786,6 +792,9 @@ impl CleanupPlan {
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
                     moved_as_tree = true;
+                    for (path, size) in &files {
+                        deleting(path, *size);
+                    }
                     if trace {
                         eprintln!("[whole-ok] {}", dir.display());
                     }
@@ -822,7 +831,7 @@ impl CleanupPlan {
             && files.len() >= TEMP_SUBTREE_MIN
         {
             let t_temp = Instant::now();
-            let outcome = recycle_via_temp(dir, &files);
+            let outcome = recycle_via_temp(dir, &files, deleting);
             add(&STAGES.temp_us, t_temp);
             match outcome {
                 Ok((bytes, done, left)) => {
@@ -873,7 +882,12 @@ impl CleanupPlan {
 /// 一批文件的删除。两条路：
 /// - 直接删（缓存、系统目录）：一次系统调用一件，实测 2700 件/秒；
 /// - 走回收站：逐件送给外壳（实测 84 件/秒，批量下反而更慢，所以不批量）。
-fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool) {
+fn delete_batch(
+    list: &[(PathBuf, u64)],
+    partial: &mut CleanResult,
+    direct: bool,
+    deleted: &(impl Fn(&Path, u64) + Sync),
+) {
     // 删除这一层是串行的：NTFS 与过滤器驱动逐件排队，多线程同时进来只会互相等，
     // 而且等得更久（实测 4 线程 20.5 s，1 线程 15.2 s）。所以扫描照旧并行，
     // 删除在一批的粒度上排队——保住扫描的并行度，去掉删除的争抢。
@@ -900,6 +914,7 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
                 Ok(true) => {
                     partial.add_freed(*size); // 清单由 delete_sized 自己记
                     journal.push(journal_item(path, *size, channel, true, String::new()));
+                    deleted(path, *size);
                 }
                 Ok(false) => {
                     journal.push(journal_item(path, *size, channel, false, "未删除".into()));
@@ -919,6 +934,7 @@ fn delete_batch(list: &[(PathBuf, u64)], partial: &mut CleanResult, direct: bool
                 partial.add_freed(*size);
                 landed.push((path.clone(), *size));
                 journal.push(journal_item(path, *size, channel, true, String::new()));
+                deleted(path, *size);
             }
             Err(error) => {
                 journal.push(journal_item(path, *size, channel, false, error.to_string()));

@@ -172,6 +172,7 @@ export component Shell inherits Window {
     in-out property <[ZPath]> zidu-paths: [];
     in-out property <[CleanRow]> zidu-ai-rows: [];
     in-out property <[CleanRow]> zidu-rules: [];
+    in-out property <int> zidu-rule-selection-state: 0;
     in-out property <bool> zidu-busy: false;
     in-out property <float> zidu-progress: 0;
     in-out property <string> zidu-hint: "";
@@ -298,6 +299,7 @@ export component Shell inherits Window {
     callback zidu-toggle-path(int);
     callback zidu-toggle-ai(int);
     callback zidu-toggle-rule(int);
+    callback zidu-select-visible-rules();
     callback zidu-import-ai();
     callback zidu-remove(int);
     callback zidu-scan();
@@ -685,6 +687,7 @@ export component Shell inherits Window {
                     paths: root.zidu-paths;
                     ai-rows: root.zidu-ai-rows;
                     rules: root.zidu-rules;
+                    rule-selection-state: root.zidu-rule-selection-state;
                     rule-total: root.zidu-rule-total;
                     busy: root.zidu-busy;
                     tab <=> root.zidu-tab;
@@ -702,6 +705,7 @@ export component Shell inherits Window {
                     toggle-path(i) => { root.zidu-toggle-path(i); }
                     toggle-ai(i) => { root.zidu-toggle-ai(i); }
                     toggle-rule(i) => { root.zidu-toggle-rule(i); }
+                    select-visible-rules => { root.zidu-select-visible-rules(); }
                     remove(i) => { root.zidu-remove(i); }
                     scan => { root.zidu-scan(); }
                     run => { root.zidu-run(); }

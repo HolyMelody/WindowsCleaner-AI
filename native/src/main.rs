@@ -466,6 +466,11 @@ fn read_only(o: CleanOption) -> bool {
     matches!(o, CleanOption::RestorePoints | CleanOption::Hibernation)
 }
 
+// 批选不包含永久清空回收站，也不重复选择 Winapp2 总项与五个分类。
+fn zidu_bulk_selectable(o: CleanOption) -> bool {
+    !read_only(o) && !matches!(o, CleanOption::RecycleBin | CleanOption::Winapp2)
+}
+
 /// Winapp2 卡片所属大类：1 Windows / 2 浏览器 / 3 应用 / 4 工具 / 5 其他；0 表示非 Winapp2。
 fn winapp2_cat(o: CleanOption) -> i32 {
     match o {
@@ -677,6 +682,8 @@ fn fill_zidu(ui: &Shell) {
     let all = all_options();
     ui.set_zidu_rule_total(all.len() as i32);
     let mut rules: Vec<CleanRow> = Vec::new();
+    let mut visible_selectable = 0usize;
+    let mut visible_checked = 0usize;
     for (i, o) in all.iter().enumerate() {
         let on = *rule_checks.get(&(i as i32)).unwrap_or(&default_checked(*o));
         let b = rule_sizes.get(&(i as i32)).copied().unwrap_or(0);
@@ -688,6 +695,10 @@ fn fill_zidu(ui: &Shell) {
         }
         // 筛选只影响展示；勾选状态与体积按 all_options 的下标存取，换类不串位。
         if cat == 0 || winapp2_cat(*o) == cat {
+            if zidu_bulk_selectable(*o) {
+                visible_selectable += 1;
+                if on { visible_checked += 1; }
+            }
             rules.push(CleanRow {
                 title: o.label().into(),
                 size: if b > 0 { human(b).into() } else { "—".into() },
@@ -700,6 +711,13 @@ fn fill_zidu(ui: &Shell) {
             });
         }
     }
+    ui.set_zidu_rule_selection_state(if visible_selectable == 0 || visible_checked == 0 {
+        0
+    } else if visible_checked == visible_selectable {
+        2
+    } else {
+        1
+    });
     ui.set_zidu_count(checked_n);
     ui.set_zidu_rules(ModelRc::new(VecModel::from(rules)));
 
@@ -865,6 +883,14 @@ fn wire_zidu(ui: &Shell) {
                         Some(o) => {
                             if let Some(i) = all.iter().position(|x| *x == o) {
                                 guard.insert(i as i32, true);
+                                // 与手动勾选保持同一互斥规则，避免总项和分类重复计量。
+                                for (other_key, other) in all.iter().enumerate() {
+                                    if (o == CleanOption::Winapp2 && winapp2_cat(*other) > 0)
+                                        || (winapp2_cat(o) > 0 && *other == CleanOption::Winapp2)
+                                    {
+                                        guard.insert(other_key as i32, false);
+                                    }
+                                }
                                 hit += 1;
                             } else {
                                 unknown += 1;
@@ -943,6 +969,40 @@ fn wire_zidu(ui: &Shell) {
                     .unwrap_or(false);
                 let now = !*guard.get(&key).unwrap_or(&fallback);
                 guard.insert(key, now);
+                if now {
+                    if let Some(selected) = all.get(key as usize) {
+                        for (other_key, other) in all.iter().enumerate() {
+                            if (*selected == CleanOption::Winapp2 && winapp2_cat(*other) > 0)
+                                || (winapp2_cat(*selected) > 0 && *other == CleanOption::Winapp2)
+                            { guard.insert(other_key as i32, false); }
+                        }
+                    }
+                }
+            }
+            fill_zidu(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_select_visible_rules(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let cat = ZIDU_RULE_CAT.load(Ordering::Relaxed);
+            let all = all_options();
+            let selectable: Vec<i32> = all.iter().enumerate()
+                .filter(|(_, o)| (cat == 0 || winapp2_cat(**o) == cat) && zidu_bulk_selectable(**o))
+                .map(|(i, _)| i as i32).collect();
+            let checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
+            let all_selected = !selectable.is_empty() && selectable.iter().all(|key| {
+                let fallback = all.get(*key as usize).map(|o| default_checked(*o)).unwrap_or(false);
+                *checks.get(key).unwrap_or(&fallback)
+            });
+            if let Ok(mut guard) = zidu_rules_state().lock() {
+                for key in selectable { guard.insert(key, !all_selected); }
+                if !all_selected {
+                    if let Some(key) = all.iter().position(|o| *o == CleanOption::Winapp2) {
+                        guard.insert(key as i32, false);
+                    }
+                }
             }
             fill_zidu(&ui);
         });
@@ -1505,6 +1565,30 @@ fn parse_option(name: &str) -> Option<CleanOption> {
     serde_json::from_value::<CleanOption>(serde_json::Value::String(name.to_string())).ok()
 }
 
+fn parse_ai_budget_ms(args: &[String]) -> Result<u64, String> {
+    let Some(position) = args.iter().position(|arg| arg == "--budget-ms") else {
+        return Ok(400);
+    };
+    let Some(raw) = args.get(position + 1).filter(|value| !value.starts_with("--")) else {
+        return Err("--budget-ms requires a positive integer".to_string());
+    };
+    let budget = raw
+        .parse::<u64>()
+        .map_err(|_| "--budget-ms must be a positive integer".to_string())?;
+    if budget == 0 {
+        return Err("--budget-ms must be greater than zero".to_string());
+    }
+    Ok(budget)
+}
+
+fn ai_argument_error(message: impl Into<String>) -> ! {
+    emit_json_line(serde_json::json!({
+        "event": "error",
+        "error": message.into(),
+    }));
+    std::process::exit(2)
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(code) = product_check::cli(&args) {
@@ -1710,9 +1794,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
             }
             "scan" => {
-                let budget = flag("--budget-ms")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(400);
+                let budget = parse_ai_budget_ms(&args).unwrap_or_else(|error| ai_argument_error(error));
                 let mut rows = Vec::new();
                 let mut total = 0u64;
                 for option in clean::quick_options() {
@@ -1745,25 +1827,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
             }
             "clean" => {
-                let list = flag("--items").unwrap_or_default();
+                let Some(list) = flag("--items") else {
+                    ai_argument_error("missing --items");
+                };
                 let mut options = Vec::new();
                 for name in list.split(',').filter(|part| !part.is_empty()) {
                     match parse_option(name) {
-                        Some(option) => options.push(option),
-                        None => {
-                            eprintln!("{{\"error\":\"unknown item: {name}\"}}");
-                            std::process::exit(2);
-                        }
+                        Some(option) if !options.contains(&option) => options.push(option),
+                        Some(_) => {}
+                        None => ai_argument_error(format!("unknown item: {name}")),
                     }
                 }
                 if options.is_empty() {
-                    eprintln!("{{\"error\":\"--items is empty\"}}");
-                    std::process::exit(2);
+                    ai_argument_error("--items is empty");
                 }
                 let dry_run = args.iter().any(|a| a == "--dry-run");
-                let dry_budget = flag("--budget-ms")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(400);
+                let dry_budget = parse_ai_budget_ms(&args).unwrap_or_else(|error| ai_argument_error(error));
                 if dry_run {
                     let rows: Vec<serde_json::Value> = options
                         .iter()
