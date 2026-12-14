@@ -4,6 +4,7 @@ slint::include_modules!();
 
 mod ai_models;
 mod ai_tools;
+mod app_inventory;
 mod apps;
 mod bench_tax;
 mod clean;
@@ -11,6 +12,7 @@ mod cleanlog;
 mod config;
 mod custom_paths;
 mod dev;
+mod design_preview;
 mod disk;
 mod file_cleanup;
 mod gauge;
@@ -23,6 +25,9 @@ mod paths;
 mod progress;
 mod product_check;
 mod recycle;
+mod recycle_sink;
+mod rule_metadata;
+mod rule_library;
 mod scan;
 mod system_leftover;
 mod tencent;
@@ -196,33 +201,29 @@ fn disks_cached() -> Vec<Disk> {
             .map(|(letter, used, total)| Disk { letter, used, total })
             .collect();
     }
-    // 头一次真的没数：同步读一次把界面填上，同时后台还会再刷新一遍
-    let fresh = read_disks();
-    if let Ok(mut g) = slot.lock() {
-        *g = fresh
-            .iter()
-            .map(|d| (d.letter.clone(), d.used, d.total))
-            .collect();
-    }
-    fresh
+    // Cold starts render unknown values immediately; the worker fills them later.
+    Vec::new()
 }
 
 /// 后台重量一遍盘容量，回来再刷概览与黄庭。绝不占 UI 线程。
 fn refresh_disks_bg(weak: slint::Weak<Shell>) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
     std::thread::spawn(move || {
         let fresh: Vec<(String, f64, f64)> = read_disks()
             .iter()
             .map(|d| (d.letter.clone(), d.used, d.total))
             .collect();
-        if let Some(slot) = DISK_SNAP.get() {
-            if let Ok(mut g) = slot.lock() {
-                *g = fresh;
-            }
+        let slot = DISK_SNAP.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut g) = slot.lock() {
+            *g = fresh;
         }
+        BUSY.store(false, Ordering::Release);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 fill_home(&ui);
                 fill_disk_usage(&ui);
+                ui.set_home_hint("磁盘容量已更新 · 点击太极重新读取".into());
             }
         });
     });
@@ -239,7 +240,7 @@ fn human(bytes: u64) -> String {
     } else if b > 0.0 {
         format!("{bytes} B")
     } else {
-        String::new()
+        "0 B".into()
     }
 }
 
@@ -370,7 +371,8 @@ fn eta_text(snap: &progress::Snapshot) -> String {
     }
 }
 fn apply_gauge(ui: &Shell, frac: f32, spin: f32) {
-    let f = gauge::frame(ui.get_home_mode(), frac, spin);
+    ui.set_home_spin(spin);
+    let f = gauge::frame(ui.get_home_mode(), frac, 0.0);
     ui.set_home_black(f.black.into());
     ui.set_home_light(f.light.into());
     ui.set_home_eye_a(f.eye_a.into());
@@ -399,7 +401,7 @@ fn fill_home(ui: &Shell) {
         let ratio = (d.used / d.total) as f32;
         let (live, dead) = gauge::lotus(ratio);
         lotuses.push(LotusRow {
-            letter: format!("{} {:.0}%", d.letter, ratio * 100.0).into(),
+            letter: d.letter.clone().into(),
             live: live.into(),
             dead: dead.into(),
             used: format!("{:.0}%", ratio * 100.0).into(),
@@ -419,7 +421,8 @@ fn fill_home(ui: &Shell) {
 
 /// C 盘专清这一页拿到的全部条目，下标即界面的 key。
 fn all_options() -> Vec<CleanOption> {
-    let mut v: Vec<CleanOption> = clean::quick_options().to_vec();
+    let mut v: Vec<CleanOption> = clean::quick_options().iter().copied()
+        .filter(|option| *option != CleanOption::Winapp2 && winapp2_cat(*option) == 0).collect();
     for extra in [
         CleanOption::StoreCache,
         CleanOption::AiModels,
@@ -429,13 +432,6 @@ fn all_options() -> Vec<CleanOption> {
         CleanOption::RecycleBin,
         CleanOption::RestorePoints,
         CleanOption::Hibernation,
-        // Winapp2 的五个大类只在「规则库」页出现：首页那行「可清」不带它们，
-        // 否则每次开工都要多解析五遍 1.4 MB 的 INI。
-        CleanOption::Winapp2Windows,
-        CleanOption::Winapp2Browser,
-        CleanOption::Winapp2Apps,
-        CleanOption::Winapp2Tools,
-        CleanOption::Winapp2Other,
     ] {
         if !v.contains(&extra) {
             v.push(extra);
@@ -444,15 +440,22 @@ fn all_options() -> Vec<CleanOption> {
     v
 }
 
+// Built-in cleanup options have their own DiskPane; the library contains only
+// individually inspectable Winapp2 rules, with no hidden default selection.
+fn zidu_options() -> Vec<CleanOption> {
+    winapp2::cached_catalog().iter().map(|item| CleanOption::Winapp2Item(item.id)).collect()
+}
+
 /// 默认勾选：常规缓存推荐清；回收站、模型、聊天缓存默认不动。
-/// Winapp2 的五个分类也默认不勾——它们是细分卡，「全部」已经在列表里了，
-/// 两处同开会让同一批文件被算两次、报出双倍体积。
+/// Winapp2 规则默认不勾，分类与总项仅保留给兼容入口。
 fn default_checked(o: CleanOption) -> bool {
-    !matches!(
+    !o.danger() && !matches!(
         o,
         CleanOption::RecycleBin
             | CleanOption::AiModels
             | CleanOption::TencentCache
+            | CleanOption::Winapp2
+            | CleanOption::Winapp2Item(_)
             | CleanOption::Winapp2Windows
             | CleanOption::Winapp2Browser
             | CleanOption::Winapp2Apps
@@ -468,7 +471,8 @@ fn read_only(o: CleanOption) -> bool {
 
 // 批选不包含永久清空回收站，也不重复选择 Winapp2 总项与五个分类。
 fn zidu_bulk_selectable(o: CleanOption) -> bool {
-    !read_only(o) && !matches!(o, CleanOption::RecycleBin | CleanOption::Winapp2)
+    !o.danger() && !read_only(o) && !matches!(o, CleanOption::RecycleBin | CleanOption::Winapp2)
+        && !matches!(o, CleanOption::Winapp2Item(_) if rule_tier(o) != 0)
 }
 
 /// Winapp2 卡片所属大类：1 Windows / 2 浏览器 / 3 应用 / 4 工具 / 5 其他；0 表示非 Winapp2。
@@ -479,7 +483,66 @@ fn winapp2_cat(o: CleanOption) -> i32 {
         CleanOption::Winapp2Apps => 3,
         CleanOption::Winapp2Tools => 4,
         CleanOption::Winapp2Other => 5,
+        CleanOption::Winapp2Item(id) => winapp2::rule_group(id).map(|group| group as i32 + 1).unwrap_or(0),
         _ => 0,
+    }
+}
+
+fn rule_is_visible(o: CleanOption, category: i32) -> bool {
+    category == 0 || winapp2_cat(o) == category
+}
+
+fn visible_rule_keys(all: &[CleanOption], category: i32) -> Vec<i32> {
+    all.iter()
+        .enumerate()
+        .filter(|(_, option)| rule_is_visible(**option, category))
+        .map(|(key, _)| key as i32)
+        .collect()
+}
+
+fn toggle_rule_key(
+    all: &[CleanOption],
+    checks: &mut std::collections::HashMap<String, bool>,
+    key: &str,
+) {
+    let Some(selected) = parse_option(key) else { return };
+    if !all.contains(&selected) || read_only(selected) || matches!(selected, CleanOption::Winapp2Item(id) if !winapp2::rule_info(id).is_some_and(|item| item.enabled)) { return; }
+    let now = !*checks.get(key).unwrap_or(&default_checked(selected));
+    checks.insert(key.to_string(), now);
+    if now {
+        for other in all {
+            if (selected == CleanOption::Winapp2 && winapp2_cat(*other) > 0)
+                || (winapp2_cat(selected) > 0 && *other == CleanOption::Winapp2)
+            {
+                checks.insert(option_id(*other), false);
+            }
+        }
+    }
+}
+
+fn select_visible_rule_keys(
+    all: &[CleanOption],
+    checks: &mut std::collections::HashMap<String, bool>,
+    category: i32,
+    selected_only: bool,
+) {
+    let selectable: Vec<i32> = visible_rule_keys(all, category)
+        .into_iter()
+        .filter(|key| all.get(*key as usize).is_some_and(|option| zidu_bulk_selectable(*option) && (!selected_only || *checks.get(&option_id(*option)).unwrap_or(&default_checked(*option)))))
+        .collect();
+    let all_selected = !selectable.is_empty() && selectable.iter().all(|key| {
+        let Some(option) = all.get(*key as usize) else { return false };
+        *checks.get(&option_id(*option)).unwrap_or(&default_checked(*option))
+    });
+    for key in selectable {
+        if let Some(option) = all.get(key as usize) {
+            checks.insert(option_id(*option), !all_selected);
+        }
+    }
+    if !all_selected {
+        if let Some(option) = all.iter().find(|option| **option == CleanOption::Winapp2) {
+            checks.insert(option_id(*option), false);
+        }
     }
 }
 
@@ -491,6 +554,7 @@ fn rule_tier(o: CleanOption) -> i32 {
     }
     match o {
         CleanOption::AiModels | CleanOption::TencentCache | CleanOption::RecycleBin => 2,
+        CleanOption::Winapp2Item(id) => winapp2::rule_tier_by_id(id).unwrap_or(1) as i32,
         _ if default_checked(o) => 0,
         _ => 1,
     }
@@ -530,10 +594,12 @@ fn fill_disk_usage(ui: &Shell) {
 // 上：我的路径（目录/文件/通配，逐条勾选）；中：AI 专清（按工具一家一行）；
 // 下：规则库（卡片式，带说明）。三块合起来才是"自定义清理"的完整口径。
 
-static ZIDU_RULES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, bool>>> =
+static ZIDU_RULES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
     std::sync::OnceLock::new();
-static ZIDU_RULE_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i32, u64>>> =
+static ZIDU_RULE_SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
     std::sync::OnceLock::new();
+static ZIDU_RULE_SCAN_COMPLETE: AtomicBool = AtomicBool::new(false);
+static ZIDU_RULE_SCANNING: AtomicBool = AtomicBool::new(false);
 static ZIDU_PATH_CHECKS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
     std::sync::OnceLock::new();
 static ZIDU_TOOLS: std::sync::OnceLock<std::sync::Mutex<Vec<ai_tools::Tool>>> =
@@ -555,11 +621,11 @@ fn zidu_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<String, u
     ZIDU_SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn zidu_rules_state() -> &'static std::sync::Mutex<std::collections::HashMap<i32, bool>> {
+fn zidu_rules_state() -> &'static std::sync::Mutex<std::collections::HashMap<String, bool>> {
     ZIDU_RULES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn zidu_rule_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<i32, u64>> {
+fn zidu_rule_sizes() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
     ZIDU_RULE_SIZES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -603,6 +669,7 @@ fn rule_desc(o: CleanOption) -> &'static str {
         CleanOption::Winapp2Apps => "规则库里的应用类：游戏、通讯、办公软件的缓存",
         CleanOption::Winapp2Tools => "规则库里的工具类：压缩、驱动、运行库的临时文件",
         CleanOption::Winapp2Other => "规则库里的其他类：没有分类字段、按 Section 归来的条目",
+        CleanOption::Winapp2Item(_) => "Winapp2 文件规则；不修改注册表",
         CleanOption::AppsCache => "常见桌面应用的缓存目录，不碰用户数据",
         CleanOption::StoreCache => "微软商店应用的缓存",
         CleanOption::AiModels => "本地模型权重。删了要重新下载，默认不勾",
@@ -615,20 +682,22 @@ fn rule_desc(o: CleanOption) -> &'static str {
 }
 
 fn fill_zidu(ui: &Shell) {
-    let list = custom_paths::load();
+    let list = rule_library::cached_paths();
     let sizes = zidu_sizes().lock().map(|g| g.clone()).unwrap_or_default();
     let checks = zidu_path_checks().lock().map(|g| g.clone()).unwrap_or_default();
     let mut rows: Vec<ZPath> = Vec::with_capacity(list.len());
     let mut path_total = 0u64;
+    let mut selected_partial_measurement = false;
     for cp in &list {
         let b = sizes.get(&cp.id).copied().unwrap_or(0);
         if *checks.get(&cp.id).unwrap_or(&true) {
             path_total = path_total.saturating_add(b);
+            selected_partial_measurement = true;
         }
         rows.push(ZPath {
             id: cp.id.clone().into(),
             path: cp.path.clone().into(),
-            size: if b > 0 { human(b) } else { "—".to_string() }.into(),
+            size: if b > 0 { format!("≥ {}", human(b)) } else { "—".to_string() }.into(),
             note: cp.note.clone().into(),
             is_file: cp.kind == "file",
             checked: *checks.get(&cp.id).unwrap_or(&true),
@@ -644,25 +713,26 @@ fn fill_zidu(ui: &Shell) {
     let tools = if measured {
         zidu_tools_state().lock().map(|g| g.clone()).unwrap_or_default()
     } else {
-        std::panic::catch_unwind(ai_tools::list).unwrap_or_default()
+        zidu_tools_state().lock().map(|g| g.clone()).unwrap_or_default()
     };
     let ai_checks = zidu_ai_check().lock().map(|g| g.clone()).unwrap_or_default();
     let mut ai_total = 0u64;
     let ai_rows: Vec<CleanRow> = tools
         .iter()
         .map(|t| {
-            let on = *ai_checks.get(&t.id).unwrap_or(&true);
+            let on = *ai_checks.get(&t.id).unwrap_or(&false);
             if on {
                 ai_total = ai_total.saturating_add(t.bytes);
+                selected_partial_measurement = true;
             }
             CleanRow {
                 title: t.name.into(),
                 size: if t.bytes > 0 {
-                    human(t.bytes).into()
+                    format!("≥ {}", human(t.bytes)).into()
                 } else {
                     "—".into()
                 },
-                note: t.note.into(),
+                note: format!("{} · 限时扫描", t.note).into(),
                 checked: on,
                 danger: false,
                 tier: 0,
@@ -671,71 +741,16 @@ fn fill_zidu(ui: &Shell) {
             }
         })
         .collect();
-    checked_n += ai_rows.iter().filter(|r| r.checked).count() as i32;
+    // AI choices are counted once in the unified application model.
     ui.set_zidu_ai_rows(ModelRc::new(VecModel::from(ai_rows)));
 
-    // ── 规则库 ──
-    let rule_checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
-    let rule_sizes = zidu_rule_sizes().lock().map(|g| g.clone()).unwrap_or_default();
-    let mut rule_total = 0u64;
-    let cat = ZIDU_RULE_CAT.load(Ordering::Relaxed);
-    let all = all_options();
-    ui.set_zidu_rule_total(all.len() as i32);
-    let mut rules: Vec<CleanRow> = Vec::new();
-    let mut visible_selectable = 0usize;
-    let mut visible_checked = 0usize;
-    for (i, o) in all.iter().enumerate() {
-        let on = *rule_checks.get(&(i as i32)).unwrap_or(&default_checked(*o));
-        let b = rule_sizes.get(&(i as i32)).copied().unwrap_or(0);
-        if on {
-            rule_total = rule_total.saturating_add(b);
-            if !read_only(*o) {
-                checked_n += 1;
-            }
-        }
-        // 筛选只影响展示；勾选状态与体积按 all_options 的下标存取，换类不串位。
-        if cat == 0 || winapp2_cat(*o) == cat {
-            if zidu_bulk_selectable(*o) {
-                visible_selectable += 1;
-                if on { visible_checked += 1; }
-            }
-            rules.push(CleanRow {
-                title: o.label().into(),
-                size: if b > 0 { human(b).into() } else { "—".into() },
-                note: rule_desc(*o).into(),
-                checked: on,
-                danger: read_only(*o),
-                tier: rule_tier(*o),
-                key: i as i32,
-                bytes: b as f32,
-            });
-        }
-    }
-    ui.set_zidu_rule_selection_state(if visible_selectable == 0 || visible_checked == 0 {
-        0
-    } else if visible_checked == visible_selectable {
-        2
-    } else {
-        1
-    });
-    ui.set_zidu_count(checked_n);
-    ui.set_zidu_rules(ModelRc::new(VecModel::from(rules)));
-
-    let total = path_total.saturating_add(ai_total).saturating_add(rule_total);
-    ui.set_zidu_total(
-        if total > 0 {
-            format!("可清 {}", human(total))
-        } else if paths_hint_empty(ui) {
-            "还没有可清的项".to_string()
-        } else {
-            "点「量体积」出数字".to_string()
-        }
-        .into(),
-    );
+    rule_library::render(ui, path_total, ai_total, checked_n, selected_partial_measurement);
 }
 
 fn paths_hint_empty(ui: &Shell) -> bool {
-    ui.get_zidu_paths().row_count() == 0 && ui.get_zidu_ai_rows().row_count() == 0
+    ui.get_zidu_paths().row_count() == 0
+        && ui.get_zidu_ai_rows().row_count() == 0
+        && ui.get_zidu_rules().row_count() == 0
 }
 
 /// 加一条路径：目录、文件、通配都走这里，只是 kind / patterns 不同。
@@ -754,6 +769,7 @@ fn add_custom_path(ui: &Shell, cp: custom_paths::CustomPath) {
     match custom_paths::save(&list) {
         Ok(()) => {
             ui.set_zidu_hint(format!("已加入 {label}").into());
+            rule_library::reload_paths();
             fill_zidu(ui);
         }
         Err(e) => ui.set_zidu_hint(format!("写入失败：{e}").into()),
@@ -761,6 +777,7 @@ fn add_custom_path(ui: &Shell, cp: custom_paths::CustomPath) {
 }
 
 fn wire_zidu(ui: &Shell) {
+    rule_library::wire(ui);
     fill_zidu(ui);
 
     // ＋ 目录
@@ -869,31 +886,32 @@ fn wire_zidu(ui: &Shell) {
                 ui.set_zidu_hint("这份建议里没有 drop / keep 列表".into());
                 return;
             }
-            let all = all_options();
+            let all = zidu_options();
             let mut hit = 0usize;
             let mut refused = 0usize;
             let mut unknown = 0usize;
             if let Ok(mut guard) = zidu_rules_state().lock() {
                 for id in &ids {
                     let opt: Option<CleanOption> =
-                        serde_json::from_value(serde_json::Value::String(id.clone())).ok();
+                        parse_option(id);
                     match opt {
                         None => unknown += 1,
-                        Some(o) if read_only(o) => refused += 1,
+                        Some(o) if read_only(o) || matches!(o, CleanOption::Winapp2Item(id) if !winapp2::rule_info(id).is_some_and(|item| item.enabled)) => refused += 1,
                         Some(o) => {
-                            if let Some(i) = all.iter().position(|x| *x == o) {
-                                guard.insert(i as i32, true);
-                                // 与手动勾选保持同一互斥规则，避免总项和分类重复计量。
-                                for (other_key, other) in all.iter().enumerate() {
-                                    if (o == CleanOption::Winapp2 && winapp2_cat(*other) > 0)
-                                        || (winapp2_cat(o) > 0 && *other == CleanOption::Winapp2)
-                                    {
-                                        guard.insert(other_key as i32, false);
-                                    }
+                            let matched: Vec<CleanOption> = match o {
+                                CleanOption::Winapp2 => winapp2::catalog().iter().map(|item| CleanOption::Winapp2Item(item.id)).collect(),
+                                CleanOption::Winapp2Windows | CleanOption::Winapp2Browser | CleanOption::Winapp2Apps | CleanOption::Winapp2Tools | CleanOption::Winapp2Other => {
+                                    all.iter().copied().filter(|item| winapp2_cat(*item) == winapp2_cat(o)).collect()
                                 }
-                                hit += 1;
-                            } else {
-                                unknown += 1;
+                                _ if all.contains(&o) => vec![o],
+                                _ => Vec::new(),
+                            };
+                            if matched.is_empty() { unknown += 1; }
+                            else {
+                                for item in matched {
+                                    if !zidu_bulk_selectable(item) { refused += 1; continue; }
+                                    guard.insert(option_id(item), true); hit += 1;
+                                }
                             }
                         }
                     }
@@ -903,7 +921,7 @@ fn wire_zidu(ui: &Shell) {
             ui.set_zidu_tab(2);
             let mut msg = format!("AI 建议：勾上 {hit} 条");
             if refused > 0 {
-                msg.push_str(&format!("，危险项拒了 {refused} 条"));
+                msg.push_str(&format!("，谨慎或停用项保留 {refused} 条"));
             }
             if unknown > 0 {
                 msg.push_str(&format!("，{unknown} 条认不出"));
@@ -917,8 +935,8 @@ fn wire_zidu(ui: &Shell) {
         let weak = ui.as_weak();
         ui.on_zidu_pick_cat(move |cat| {
             let Some(ui) = weak.upgrade() else { return };
-            ZIDU_RULE_CAT.store(cat.clamp(0, 5), Ordering::Relaxed);
-            fill_zidu(&ui);
+            ZIDU_RULE_CAT.store(cat.clamp(0, 6), Ordering::Relaxed);
+            rule_library::refresh(&ui);
         });
     }
 
@@ -943,7 +961,7 @@ fn wire_zidu(ui: &Shell) {
             let Some(ui) = weak.upgrade() else { return };
             let key = idx as usize;
             if let Ok(mut guard) = zidu_ai_check().lock() {
-                let now = !*guard.get(&key).unwrap_or(&true);
+                let now = !*guard.get(&key).unwrap_or(&false);
                 guard.insert(key, now);
             }
             fill_zidu(&ui);
@@ -951,34 +969,10 @@ fn wire_zidu(ui: &Shell) {
     }
     {
         let weak = ui.as_weak();
-        ui.on_zidu_toggle_rule(move |idx| {
+        ui.on_zidu_toggle_rule(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            let all = all_options();
-            // 筛选后行号不再等于 all_options 下标，必须读模型里的 key。
-            let Some(row) = ui.get_zidu_rules().row_data(idx as usize) else {
-                return;
-            };
-            let key = row.key;
-            if all.get(key as usize).is_some_and(|o| read_only(*o)) {
-                return;
-            }
-            if let Ok(mut guard) = zidu_rules_state().lock() {
-                let fallback = all
-                    .get(key as usize)
-                    .map(|o| default_checked(*o))
-                    .unwrap_or(false);
-                let now = !*guard.get(&key).unwrap_or(&fallback);
-                guard.insert(key, now);
-                if now {
-                    if let Some(selected) = all.get(key as usize) {
-                        for (other_key, other) in all.iter().enumerate() {
-                            if (*selected == CleanOption::Winapp2 && winapp2_cat(*other) > 0)
-                                || (winapp2_cat(*selected) > 0 && *other == CleanOption::Winapp2)
-                            { guard.insert(other_key as i32, false); }
-                        }
-                    }
-                }
-            }
+            if ui.get_zidu_busy() { return; }
+            rule_library::toggle_key(id.as_str());
             fill_zidu(&ui);
         });
     }
@@ -986,25 +980,8 @@ fn wire_zidu(ui: &Shell) {
         let weak = ui.as_weak();
         ui.on_zidu_select_visible_rules(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let cat = ZIDU_RULE_CAT.load(Ordering::Relaxed);
-            let all = all_options();
-            let selectable: Vec<i32> = all.iter().enumerate()
-                .filter(|(_, o)| (cat == 0 || winapp2_cat(**o) == cat) && zidu_bulk_selectable(**o))
-                .map(|(i, _)| i as i32).collect();
-            let checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
-            let all_selected = !selectable.is_empty() && selectable.iter().all(|key| {
-                let fallback = all.get(*key as usize).map(|o| default_checked(*o)).unwrap_or(false);
-                *checks.get(key).unwrap_or(&fallback)
-            });
-            if let Ok(mut guard) = zidu_rules_state().lock() {
-                for key in selectable { guard.insert(key, !all_selected); }
-                if !all_selected {
-                    if let Some(key) = all.iter().position(|o| *o == CleanOption::Winapp2) {
-                        guard.insert(key as i32, false);
-                    }
-                }
-            }
-            fill_zidu(&ui);
+            rule_library::select_filtered(&ui);
+            rule_library::refresh(&ui);
         });
     }
 
@@ -1027,6 +1004,7 @@ fn wire_zidu(ui: &Shell) {
             }
             match custom_paths::save(&list) {
                 Ok(()) => {
+                    rule_library::reload_paths();
                     ui.set_zidu_hint(format!("已移除 {}", gone.path).into());
                     fill_zidu(&ui);
                 }
@@ -1035,63 +1013,74 @@ fn wire_zidu(ui: &Shell) {
         });
     }
 
-    // 量体积：路径 + AI 工具 + 勾选的规则，逐个填，不一次性憋到最后
+    // One cancellable worker; view changes never restart this task.
     {
         let weak = ui.as_weak();
         ui.on_zidu_scan(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_zidu_busy() {
-                return;
-            }
-            let list = custom_paths::load();
+            if ui.get_zidu_busy() || !ui.get_zidu_ready() { return; }
+            let list = rule_library::cached_paths();
+            let cancel = rule_library::cancel_flag();
+            cancel.store(false, Ordering::Relaxed);
+            rule_library::clear_timestamp();
+            zidu_rule_sizes().lock().unwrap().clear();
+            rule_library::clear_aggregate();
+            zidu_sizes().lock().unwrap().clear();
+            ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed);
+            ZIDU_RULE_SCANNING.store(true, Ordering::Relaxed);
+            ZIDU_MEASURED.store(false, Ordering::Relaxed);
             ui.set_zidu_busy(true);
+            ui.set_zidu_measuring(true);
             ui.set_zidu_progress(0.0);
-            ui.set_zidu_hint("正在量体积…".into());
+            ui.set_zidu_hint("正在构建应用清理范围；后台完整扫描，可随时停止".into());
+            rule_library::refresh(&ui);
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
-                if !list.is_empty() {
-                    let report = std::panic::catch_unwind(|| {
-                        custom_paths::scan(&list, Duration::from_secs(45))
-                    })
-                    .unwrap_or_default();
-                    if let Ok(mut g) = zidu_sizes().lock() {
-                        for item in &report.items {
-                            if let Some(cp) = list
-                                .iter()
-                                .find(|p| p.path.eq_ignore_ascii_case(&item.path))
-                            {
-                                g.insert(cp.id.clone(), item.bytes);
-                            }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let plan = rule_library::measurement_plan(cancel.clone());
+                    let report = plan.measure_owners_complete(|report| {
+                        rule_library::publish_measurement(report);
+                        rule_library::queue_refresh(weak2.clone(), format!("已发现 {} · {} 个文件 · 范围 {}/{}", human(report.total), report.files, report.roots_done, report.roots_total), 0.25);
+                    });
+                    rule_library::publish_measurement(&report);
+                    rule_library::queue_refresh(weak2.clone(), "正在测量自定义路径", 0.65);
+                    if !list.is_empty() && !cancel.load(Ordering::Relaxed) {
+                        let report = custom_paths::scan_with_cancel(&list, Duration::from_secs(45), Some(&cancel));
+                        let mut sizes = zidu_sizes().lock().unwrap();
+                        for item in report.items {
+                            if let Some(cp) = list.iter().find(|cp| cp.path.eq_ignore_ascii_case(&item.path)) { sizes.insert(cp.id.clone(), item.bytes); }
                         }
                     }
-                }
-                // 规则库也量一遍，卡片上才有数字
-                let all = all_options();
-                for (i, opt) in all.iter().enumerate() {
-                    if read_only(*opt) {
-                        continue;
-                    }
-                    let bytes = clean::measure_within(*opt, Duration::from_millis(300));
-                    if let Ok(mut g) = zidu_rule_sizes().lock() {
-                        g.insert(i as i32, bytes);
-                    }
-                }
-                // AI 专清：量完之后换成带数字的清单
-                let found = std::panic::catch_unwind(|| ai_tools::detect(Duration::from_millis(120)))
-                    .unwrap_or_default();
-                if let Ok(mut g) = zidu_tools_state().lock() {
-                    *g = found;
-                }
-                ZIDU_MEASURED.store(true, Ordering::SeqCst);
+                    // AI directories were measured in the same owner-aware traversal.
+                }));
+                if result.is_err() { ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed); }
+                ZIDU_RULE_SCANNING.store(false, Ordering::Relaxed);
+                ZIDU_MEASURED.store(true, Ordering::Relaxed);
+                rule_library::mark_measured();
+                let stopped = cancel.load(Ordering::Relaxed);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         ui.set_zidu_busy(false);
+                        ui.set_zidu_measuring(false);
                         ui.set_zidu_progress(1.0);
-                        ui.set_zidu_hint("量完了，勾选后清理".into());
+                        ui.set_zidu_hint(if result.is_err() { "测量中断；结果未完整" }
+                            else if stopped { "已停止；保留已找到的文件，未测部分仍未知" }
+                            else if !ZIDU_RULE_SCAN_COMPLETE.load(Ordering::Relaxed) { "扫描结束但部分位置未读完；发现量仍为下限" }
+                            else { "应用范围扫描完成；自定义路径另计，实际释放以执行结果为准" }.into());
                         fill_zidu(&ui);
                     }
                 });
             });
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_pick_selected_only(move |selected_only| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_zidu_rules_selected_only(selected_only);
+                rule_library::refresh(&ui);
+            }
         });
     }
 
@@ -1100,31 +1089,33 @@ fn wire_zidu(ui: &Shell) {
         let weak = ui.as_weak();
         ui.on_zidu_run(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_zidu_busy() {
+            if ui.get_zidu_busy() || !ui.get_zidu_ready() {
                 return;
             }
-            let all = all_options();
+            if !ui.get_zidu_review_on() { ui.set_zidu_review_on(true); rule_library::refresh(&ui); return; }
+            ui.set_zidu_review_on(false);
+            let all = zidu_options();
             let checks = zidu_path_checks().lock().map(|g| g.clone()).unwrap_or_default();
-            let paths: Vec<custom_paths::CustomPath> = custom_paths::load()
+            let paths: Vec<custom_paths::CustomPath> = rule_library::cached_paths()
                 .into_iter()
                 .filter(|p| *checks.get(&p.id).unwrap_or(&true))
                 .collect();
             let ai_checks = zidu_ai_check().lock().map(|g| g.clone()).unwrap_or_default();
-            let tools: Vec<ai_tools::Tool> = zidu_tools_state()
+            let mut tools: Vec<ai_tools::Tool> = zidu_tools_state()
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|t| *ai_checks.get(&t.id).unwrap_or(&true))
+                .filter(|t| *ai_checks.get(&t.id).unwrap_or(&false))
                 .collect();
+            tools.extend(rule_library::selected_builtin_tools());
             let rule_checks = zidu_rules_state().lock().map(|g| g.clone()).unwrap_or_default();
             let rules: Vec<CleanOption> = all
                 .iter()
-                .enumerate()
-                .filter(|(i, o)| {
-                    !read_only(**o) && *rule_checks.get(&(*i as i32)).unwrap_or(&default_checked(**o))
+                .filter(|o| {
+                    **o != CleanOption::Winapp2 && !read_only(**o) && !matches!(**o, CleanOption::Winapp2Item(id) if !winapp2::rule_info(id).is_some_and(|item| item.enabled)) && *rule_checks.get(&option_id(**o)).unwrap_or(&default_checked(**o))
                 })
-                .map(|(_, o)| *o)
+                .copied()
                 .collect();
             if paths.is_empty() && tools.is_empty() && rules.is_empty() {
                 ui.set_zidu_hint("没有勾选任何东西".into());
@@ -1137,25 +1128,16 @@ fn wire_zidu(ui: &Shell) {
                     .map(|p| sizes.get(&p.id).copied().unwrap_or(0))
                     .sum()
             };
-            let ai_bytes: u64 = tools.iter().map(|t| t.bytes).sum();
-            // 规则卡的体积也要进分母，否则同时勾路径和规则时进度会提前走满。
-            let rule_bytes: u64 = {
-                let sizes = zidu_rule_sizes().lock().map(|g| g.clone()).unwrap_or_default();
-                rules
-                    .iter()
-                    .filter_map(|o| all.iter().position(|x| x == o))
-                    .map(|i| sizes.get(&(i as i32)).copied().unwrap_or(0))
-                    .sum()
-            };
-            let total = path_bytes
-                .saturating_add(ai_bytes)
-                .saturating_add(rule_bytes);
+            let total = path_bytes.saturating_add(rule_library::selected_bytes());
 
             ui.set_zidu_busy(true);
             ui.set_zidu_progress(0.0);
             ui.set_zidu_hint("正在清到回收站…".into());
 
+            let cancel = rule_library::cancel_flag();
+            cancel.store(false, Ordering::Relaxed);
             let p = progress::Progress::new();
+            rule_library::set_progress(Some(p.clone()));
             p.set_total(total);
             // 配置条数与逐文件 tick 的单位不同，不能用作件数分母。
             p.set_total_items(0);
@@ -1193,11 +1175,13 @@ fn wire_zidu(ui: &Shell) {
                 // 规则先跑：clean::run_with 会重置占用样本，之后跑自定路径才能把
                 // 两边的占用者都留在同一份样本里。
                 if !rules.is_empty() {
-                    let r = clean::run_with(&rules, p.clone());
-                    failed += r.errors.len();
+                    let r = clean::run_with_cancel(&rules, p.clone(), cancel.clone());
+                    moved = moved.saturating_add(r.items_cleaned);
+                    bytes = bytes.saturating_add(r.bytes_processed);
+                    failed += r.errors.len() + r.skipped_denied as usize + r.skipped_full as usize;
                     locked += r.skipped_locked;
                 }
-                if !paths.is_empty() {
+                if !paths.is_empty() && !p.is_cancelled() {
                     match custom_paths::clean_with(&paths, Some(p.clone())) {
                         Ok(r) => {
                             moved += r.moved;
@@ -1208,7 +1192,7 @@ fn wire_zidu(ui: &Shell) {
                         Err(_) => failed += 1,
                     }
                 }
-                if !tools.is_empty() {
+                if !tools.is_empty() && !p.is_cancelled() {
                     let (m, b, f) = ai_tools::clean_tools(&tools, Some(p.clone()));
                     moved += m;
                     bytes = bytes.saturating_add(b);
@@ -1229,6 +1213,11 @@ fn wire_zidu(ui: &Shell) {
                 if let Ok(mut g) = zidu_rule_sizes().lock() {
                     g.clear();
                 }
+                rule_library::clear_aggregate();
+                ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed);
+                ZIDU_MEASURED.store(false, Ordering::Relaxed);
+                for tool in zidu_tools_state().lock().unwrap().iter_mut() { tool.bytes = 0; }
+                rule_library::set_progress(None);
                 let spent = started_at.elapsed().as_secs();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
@@ -1467,18 +1456,17 @@ fn start_sweep_motion(
     done: Arc<AtomicBool>,
 ) {
     let timer = Rc::new(slint::Timer::default());
-    let tick = Rc::new(Cell::new(0.0f32));
+    let started = Instant::now();
     let timer_in = timer.clone();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(66), move || {
-        tick.set(tick.get() + 1.0);
         let finished = done.load(Ordering::SeqCst);
         let snap = p.snapshot();
         if let Some(ui) = weak.upgrade() {
             if finished {
                 ui.set_home_water(0.0);
                 ui.set_home_phase(0.0);
-                apply_gauge(&ui, ui.get_home_frac(), 0.0);
-            } else {
+                ui.set_home_spin(0.0);
+            } else if ui.get_page() == PAGE_HOME {
                 // 总量未知时也给一点水位，让人知道在动
                 let denom = snap.total_bytes.max(snap.done_bytes);
                 let level = if denom > 0 {
@@ -1487,15 +1475,12 @@ fn start_sweep_motion(
                     0.30
                 };
                 ui.set_home_water(level);
-                apply_gauge(&ui, ui.get_home_frac(), (tick.get() * 15.0) % 360.0);
-
-                // 跑马灯：3 秒走完一轮
-                ui.set_home_phase((tick.get() * 66.0 / 3000.0) % 1.0);
+                // Rotation and marquee use Slint's animation clock; this worker-facing
+                // timer only updates progress and the optional water geometry.
 
                 // 水脉只给甲：别的读法不画，省一份几何
-                if ui.get_home_mode() == 0 {
-                    let phase = tick.get() * 66.0 / 1000.0;
-                    let flows = gauge::water(phase);
+                if ui.get_home_mode() == 0 && !ui.get_reduce_motion() {
+                    let flows = gauge::water(started.elapsed().as_secs_f32());
                     ui.set_home_flows(ModelRc::new(VecModel::from(flows)));
                 } else if ui.get_home_flows().row_count() != 0 {
                     let empty: Vec<Flow> = Vec::new();
@@ -1514,14 +1499,14 @@ fn start_breath(weak: slint::Weak<Shell>) {
     let timer = Rc::new(slint::Timer::default());
     let tick = Rc::new(Cell::new(0.0f32));
     let timer_in = timer.clone();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
         let _alive = &timer_in;
         tick.set(tick.get() + 1.0);
         if let Some(ui) = weak.upgrade() {
-            if ui.get_page() != 0 {
+            if ui.get_page() != 0 || ui.get_reduce_motion() {
                 return;
             }
-            let phase = (tick.get() * 0.12 / 6.0) % 1.0;
+            let phase = (tick.get() * 0.25 / 6.0) % 1.0;
             let s = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             ui.set_home_breath(0.96 + 0.04 * s);
         }
@@ -1555,6 +1540,7 @@ pub(crate) fn request_page(page: i32) {
 }
 
 fn option_id(option: CleanOption) -> String {
+    if let CleanOption::Winapp2Item(id) = option { return format!("winapp2:{id:016x}"); }
     serde_json::to_value(option)
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
@@ -1562,6 +1548,10 @@ fn option_id(option: CleanOption) -> String {
 }
 
 fn parse_option(name: &str) -> Option<CleanOption> {
+    if let Some(raw) = name.strip_prefix("winapp2:") {
+        let id = u64::from_str_radix(raw, 16).ok()?;
+        return winapp2::rule_name(id).map(|_| CleanOption::Winapp2Item(id));
+    }
     serde_json::from_value::<CleanOption>(serde_json::Value::String(name.to_string())).ok()
 }
 
@@ -1581,6 +1571,58 @@ fn parse_ai_budget_ms(args: &[String]) -> Result<u64, String> {
     Ok(budget)
 }
 
+/// Reject unknown flags before any command dispatch: a misspelled --dry-run
+/// must never turn a preview request into a real cleanup.
+fn validate_ai_arguments(args: &[String]) -> Result<(), String> {
+    let Some(position) = args.iter().position(|arg| arg == "--ai") else {
+        return Ok(());
+    };
+    if position != 1 {
+        return Err("--ai cannot be combined with other commands".into());
+    }
+    let verb = args.get(2).map(String::as_str).unwrap_or("list");
+    if !matches!(verb, "list" | "scan" | "clean") {
+        return Err(format!("unknown verb: {verb}"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut index = 3;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let takes_value = match (verb, flag) {
+            ("scan" | "clean", "--budget-ms") | ("clean", "--items") => true,
+            ("clean", "--dry-run" | "--progress") => false,
+            _ => return Err(format!("unexpected argument for {verb}: {flag}")),
+        };
+        if !seen.insert(flag) {
+            return Err(format!("duplicate argument: {flag}"));
+        }
+        if takes_value {
+            index += 1;
+            if args.get(index).is_none_or(|value| value.starts_with('-')) {
+                return Err(format!("{flag} requires a value"));
+            }
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn ai_clean_exit_code(result: &clean::CleanResult) -> i32 {
+    if result.skipped_locked > 0 || result.skipped_denied > 0
+        || result.skipped_full > 0 || !result.errors.is_empty()
+    {
+        3
+    } else {
+        0
+    }
+}
+
+fn ai_progress_json(snap: &progress::Snapshot, elapsed_ms: u128) -> serde_json::Value {
+    let mut event = progress_json(snap, elapsed_ms);
+    event["total_is_lower_bound"] = serde_json::Value::Bool(true);
+    event
+}
+
 fn ai_argument_error(message: impl Into<String>) -> ! {
     emit_json_line(serde_json::json!({
         "event": "error",
@@ -1589,8 +1631,211 @@ fn ai_argument_error(message: impl Into<String>) -> ! {
     std::process::exit(2)
 }
 
+#[cfg(test)]
+mod ai_protocol_tests {
+    use super::{ai_clean_exit_code, clean, validate_ai_arguments};
+
+    fn argv(arguments: &[&str]) -> Vec<String> {
+        std::iter::once("dustless").chain(arguments.iter().copied())
+            .map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn invalid_preview_flags_and_mixed_commands_are_rejected_before_dispatch() {
+        for arguments in [
+            vec!["--ai", "clean", "--items", "user_temp", "--dryrun"],
+            vec!["--ai", "clean", "--items", "--dry-run"],
+            vec!["--ai", "clean", "--items", "user_temp", "--items", "prefetch"],
+            vec!["--ai", "scan", "--dry-run"],
+            vec!["--ai", "list", "--progress"],
+            vec!["--zidu-clean", "--ai", "list"],
+        ] {
+            assert!(validate_ai_arguments(&argv(&arguments)).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn documented_ai_commands_pass_argument_validation() {
+        for arguments in [
+            vec!["--ai"],
+            vec!["--ai", "list"],
+            vec!["--ai", "scan", "--budget-ms", "300"],
+            vec!["--ai", "clean", "--items", "user_temp", "--dry-run"],
+            vec!["--ai", "clean", "--items", "user_temp", "--progress"],
+        ] {
+            assert!(validate_ai_arguments(&argv(&arguments)).is_ok(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn skipped_cleanup_items_are_partial_failure() {
+        let mut result = clean::CleanResult::new();
+        assert_eq!(ai_clean_exit_code(&result), 0);
+        result.skipped_denied = 1;
+        // Access denied alone does not prove that elevation will solve it.
+        assert_eq!(ai_clean_exit_code(&result), 3);
+        result.skipped_denied = 0;
+        result.skipped_locked = 1;
+        assert_eq!(ai_clean_exit_code(&result), 3);
+        result.skipped_locked = 0;
+        result.skipped_full = 1;
+        assert_eq!(ai_clean_exit_code(&result), 3);
+    }
+}
+
+#[cfg(test)]
+mod zidu_rule_selection_tests {
+    use super::{
+        all_options, select_visible_rule_keys, toggle_rule_key, visible_rule_keys, winapp2_cat,
+        CleanOption,
+    };
+    use std::collections::HashMap;
+
+    fn options() -> Vec<CleanOption> {
+        vec![
+            CleanOption::Prefetch,
+            CleanOption::Winapp2,
+            CleanOption::Winapp2Windows,
+            CleanOption::Winapp2Browser,
+            CleanOption::RecycleBin,
+            CleanOption::RestorePoints,
+            CleanOption::Hibernation,
+            CleanOption::Winapp2Apps,
+            CleanOption::Winapp2Tools,
+            CleanOption::Winapp2Other,
+        ]
+    }
+
+    #[test]
+    fn changing_category_keeps_global_selection_keys() {
+        let all = options();
+        let windows_id = super::option_id(all[2]);
+        let browser_id = super::option_id(all[3]);
+        let mut checks = HashMap::from([(windows_id.clone(), true), (browser_id.clone(), false)]);
+        let windows = visible_rule_keys(&all, 1);
+        assert_eq!(windows, vec![2]);
+        assert_eq!(checks.get(&windows_id), Some(&true));
+
+        let browser = visible_rule_keys(&all, 2);
+        assert_eq!(browser, vec![3]);
+        assert_eq!(checks.get(&windows_id), Some(&true));
+        assert_eq!(checks.get(&browser_id), Some(&false));
+
+        assert_eq!(visible_rule_keys(&all, 0), (0..all.len() as i32).collect::<Vec<_>>());
+        assert_eq!(checks.get(&windows_id), Some(&true));
+    }
+
+    #[test]
+    fn all_five_real_categories_filter_to_their_own_stable_keys() {
+        let all = options();
+        let category_options = [
+            CleanOption::Winapp2Windows,
+            CleanOption::Winapp2Browser,
+            CleanOption::Winapp2Apps,
+            CleanOption::Winapp2Tools,
+            CleanOption::Winapp2Other,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (category, expected) in (1..=5).zip(category_options) {
+            let keys = visible_rule_keys(&all, category);
+            assert!(!keys.is_empty(), "category {category} has no entries");
+            for key in &keys {
+                let option = all.get(*key as usize).expect("visible key is in all_options");
+                assert_eq!(winapp2_cat(*option), category, "category key {key}");
+                assert_eq!(*option, expected, "category {category} maps to its expected option");
+                assert!(seen.insert(*key), "key {key} appears in more than one category");
+            }
+            assert!(all.iter().any(|option| *option == expected));
+        }
+        assert_eq!(seen.len(), category_options.len());
+        assert_eq!(visible_rule_keys(&all, 0), (0..all.len() as i32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn category_changes_keep_real_global_selection_state() {
+        let all = options();
+        let windows = visible_rule_keys(&all, 1);
+        let browser = visible_rule_keys(&all, 2);
+        let window_key = *windows.first().expect("Windows category key");
+        let browser_key = *browser.first().expect("Browser category key");
+        let window_id = super::option_id(all[window_key as usize]);
+        let browser_id = super::option_id(all[browser_key as usize]);
+        let mut checks = HashMap::from([(window_id.clone(), true), (browser_id.clone(), false)]);
+
+        assert!(visible_rule_keys(&all, 4)
+            .iter()
+            .all(|key| winapp2_cat(all[*key as usize]) == 4));
+        assert_eq!(checks.get(&window_id), Some(&true));
+        assert_eq!(checks.get(&browser_id), Some(&false));
+        assert_ne!(window_key, browser_key);
+        assert_eq!(winapp2_cat(all[window_key as usize]), 1);
+        assert_eq!(winapp2_cat(all[browser_key as usize]), 2);
+    }
+
+    #[test]
+    fn toggling_aggregate_and_a_category_is_mutually_exclusive() {
+        let all = options();
+        let mut checks = HashMap::new();
+        let category_id = super::option_id(all[3]);
+        let aggregate_id = super::option_id(all[1]);
+        toggle_rule_key(&all, &mut checks, &category_id);
+        assert_eq!(checks.get(&category_id), Some(&true));
+        assert_eq!(checks.get(&aggregate_id), Some(&false));
+
+        toggle_rule_key(&all, &mut checks, &aggregate_id);
+        assert_eq!(checks.get(&aggregate_id), Some(&true));
+        assert_eq!(checks.get(&super::option_id(all[2])), Some(&false));
+        assert_eq!(checks.get(&category_id), Some(&false));
+    }
+
+    #[test]
+    fn desktop_rules_exclude_legacy_aggregate_and_reject_stale_selection() {
+        let all = super::zidu_options();
+        assert!(!all.contains(&CleanOption::Winapp2));
+        assert!(!super::all_options().contains(&CleanOption::Winapp2));
+        assert!(!super::default_checked(CleanOption::Winapp2));
+        let mut checks = HashMap::new();
+        toggle_rule_key(&all, &mut checks, &super::option_id(CleanOption::Winapp2));
+        assert!(checks.is_empty());
+        let mut ids = std::collections::HashSet::new();
+        for option in &all {
+            assert!(ids.insert(super::option_id(*option)));
+        }
+    }
+
+    #[test]
+    fn invalid_rule_keys_do_not_panic_or_change_selection_state() {
+        let all = all_options();
+        let mut checks = HashMap::from([("windows".to_string(), true), ("browser".to_string(), false)]);
+        let before = checks.clone();
+        toggle_rule_key(&all, &mut checks, "bad-id");
+        assert_eq!(checks, before);
+    }
+
+    #[test]
+    fn visible_bulk_toggle_preserves_hidden_and_nonselectable_items() {
+        let all = options();
+        let mut checks = all.iter().copied().map(|o| (super::option_id(o), false)).collect::<HashMap<_, _>>();
+        checks.insert(super::option_id(all[3]), true);
+        checks.insert(super::option_id(all[4]), true);
+
+        select_visible_rule_keys(&all, &mut checks, 1, false);
+        assert_eq!(checks.get(&super::option_id(all[0])), Some(&false));
+        assert_eq!(checks.get(&super::option_id(all[1])), Some(&false));
+        assert_eq!(checks.get(&super::option_id(all[2])), Some(&true));
+        assert_eq!(checks.get(&super::option_id(all[3])), Some(&true));
+        assert_eq!(checks.get(&super::option_id(all[4])), Some(&true));
+
+        select_visible_rule_keys(&all, &mut checks, 1, false);
+        assert_eq!(checks.get(&super::option_id(all[2])), Some(&false));
+        assert_eq!(checks.get(&super::option_id(all[3])), Some(&true));
+        assert_eq!(checks.get(&super::option_id(all[4])), Some(&true));
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    validate_ai_arguments(&args).unwrap_or_else(|error| ai_argument_error(error));
     if let Some(code) = product_check::cli(&args) {
         std::process::exit(code);
     }
@@ -1772,12 +2017,17 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         match verb {
             "list" => {
-                let items: Vec<serde_json::Value> = all_options()
+                let _ = winapp2::catalog();
+                let options: Vec<_> = all_options().into_iter().chain(zidu_options()).collect();
+                let items: Vec<serde_json::Value> = options
                     .iter()
                     .map(|option| {
                         serde_json::json!({
                             "id": option_id(*option),
-                            "label": option.label(),
+                            "label": match option {
+                                CleanOption::Winapp2Item(id) => winapp2::rule_name(*id).unwrap_or(option.label()),
+                                _ => option.label(),
+                            },
                             "danger": option.danger(),
                             "permanent": option.permanent(),
                         })
@@ -1841,6 +2091,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 if options.is_empty() {
                     ai_argument_error("--items is empty");
                 }
+                if options.contains(&CleanOption::Winapp2)
+                    && options.iter().any(|option| winapp2_cat(*option) > 0)
+                {
+                    ai_argument_error("winapp2 cannot be combined with its categories");
+                }
                 let dry_run = args.iter().any(|a| a == "--dry-run");
                 let dry_budget = parse_ai_budget_ms(&args).unwrap_or_else(|error| ai_argument_error(error));
                 if dry_run {
@@ -1879,24 +2134,22 @@ fn main() -> Result<(), slint::PlatformError> {
                     let bus_writer = bus.clone();
                     let writer = std::thread::spawn(move || {
                         while !stop_writer.load(Ordering::SeqCst) {
-                            emit_json_line(progress_json(
+                            emit_json_line(ai_progress_json(
                                 &bus_writer.snapshot(),
                                 started.elapsed().as_millis(),
                             ));
                             std::thread::sleep(Duration::from_millis(250));
                         }
                     });
-                    let result = clean::run_with(&options, bus);
+                    let result = clean::run_with(&options, bus.clone());
                     stop.store(true, Ordering::SeqCst);
                     let _ = writer.join();
+                    emit_json_line(ai_progress_json(&bus.snapshot(), started.elapsed().as_millis()));
                     result
                 } else {
                     clean::run(&options)
                 };
-                let failed = result.skipped_locked
-                    + result.skipped_denied
-                    + result.skipped_full
-                    + result.errors.len() as u64;
+                let exit_code = ai_clean_exit_code(&result);
                 emit_json_line(serde_json::json!({
                     "event": "done",
                     "freed_bytes": result.bytes_freed,
@@ -1911,8 +2164,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     "skipped_denied": result.skipped_denied,
                     "skipped_full": result.skipped_full,
                     "total_is_lower_bound": show_progress,
+                    "exit_code": exit_code,
                 }));
-                std::process::exit(if failed > 0 { 3 } else { 0 });
+                std::process::exit(exit_code);
             }
             _ => {
                 emit_json_line(serde_json::json!({"error": format!("unknown verb {verb}"), "verbs": ["list", "scan", "clean"]}));
@@ -2124,11 +2378,73 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // 第二个实例不做任何事：把已有窗口顶到前台后退出
+    // Isolated, read-only home design preview. It has no cleaning/navigation callbacks.
+    if args.iter().any(|arg| arg == "--home-preview") {
+        let ui = Shell::new()?;
+        design_preview::configure_motion(&ui);
+        ui.set_rules_preview(true);
+        ui.set_design_preview(true);
+        design_preview::wire_navigation(&ui, &args);
+        ui.set_page_name("概览 · 只读设计预览".into());
+        ui.set_page(PAGE_HOME);
+        fill_home(&ui);
+        refresh_cleanable(&ui);
+        let mode = args.iter().position(|arg| arg == "--preview-mode")
+            .and_then(|i| args.get(i + 1)).and_then(|value| value.parse::<i32>().ok()).unwrap_or(1).clamp(0, 2);
+        ui.set_home_mode(mode);
+        apply_gauge(&ui, 0.58, 0.0);
+        design_preview::home_fixture(&ui);
+        design_preview::schedule_capture(&ui, &args);
+        if args.iter().any(|arg| arg == "--preview-motion") {
+            ui.set_home_busy(true);
+            ui.set_home_hint("动画预览 · 不执行清理".into());
+            let p = progress::Progress::new();
+            let done = Arc::new(AtomicBool::new(false));
+            start_sweep_motion(ui.as_weak(), p, done.clone());
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_secs(12), move || {
+                done.store(true, Ordering::SeqCst);
+                if let Some(ui) = weak.upgrade() { ui.set_home_busy(false); }
+            });
+        }
+        let weak = ui.as_weak();
+        ui.on_win_cmd(move |command| {
+            if command == "close" {
+                if let Some(ui) = weak.upgrade() { let _ = ui.hide(); }
+                let _ = slint::quit_event_loop();
+            }
+        });
+        return design_preview::finish(ui.run());
+    }
+    // Isolated, read-only UI review. It has no scan/run/file-mutation callbacks
+    // and does not contend with the user's running production instance.
+    if args.iter().any(|arg| arg == "--rules-preview") {
+        let ui = Shell::new()?;
+        design_preview::configure_motion(&ui);
+        ui.set_rules_preview(true);
+        ui.set_design_preview(true);
+        design_preview::wire_navigation(&ui, &args);
+        ui.set_page_name("规则库 · 只读预览".into());
+        ui.set_page(PAGE_ZIDU);
+        ui.set_zidu_tab(2);
+        design_preview::rules_fixture(&ui);
+        design_preview::schedule_capture(&ui, &args);
+        let weak = ui.as_weak();
+        ui.on_win_cmd(move |command| {
+            if command == "close" {
+                if let Some(ui) = weak.upgrade() { let _ = ui.hide(); }
+                let _ = slint::quit_event_loop();
+            }
+        });
+        return design_preview::finish(ui.run());
+    }
+
     if !tray::acquire_single_instance() {
         return Ok(());
     }
 
     let ui = Shell::new()?;
+    design_preview::configure_motion(&ui);
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
 
@@ -2252,22 +2568,6 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 拂拭右边那颗小字不能老是「—」：启动后静默估一遍（封顶 2 秒），
-    // 只在后台线程动一次盘，不挡启动、不挡点击。
-    {
-        let weak = ui.as_weak();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
-            let opts = sweep_options();
-            std::panic::catch_unwind(|| seed_cache(&opts));
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    refresh_cleanable(&ui);
-                }
-            });
-        });
-    }
-
     // ── 导航：只切页，不开窗口 ──
     {
         let weak = ui.as_weak();
@@ -2304,12 +2604,9 @@ fn main() -> Result<(), slint::PlatformError> {
             CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel.clone()));
 
             // 总量：黄庭扫过就直接用，没扫过就快速量一遍（每项 200 ms，封顶 2 s）
-            let total = match sweep_cleanable() {
-                Some(b) => b,
-                None => seed_cache(&opts),
-            };
+            let cached_total = sweep_cleanable();
             let p = progress::Progress::new();
-            p.set_total(total);
+            p.set_total(cached_total.unwrap_or(0));
             p.set_total_items(0);
 
             let done = Arc::new(AtomicBool::new(false));
@@ -2358,9 +2655,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak2 = ui.as_weak();
             let cancel_run = cancel.clone();
             std::thread::spawn(move || {
+                if cached_total.is_none() && !cancel_run.load(Ordering::SeqCst) {
+                    p.set_total(seed_cache(&opts));
+                }
                 manifest::set_source("涤除");
+                let r = clean::run_with_cancel(&opts, p.clone(), cancel_run.clone());
                 let done_b = p.snapshot().done_bytes;
-                let r = clean::run_with_cancel(&opts, p, cancel_run.clone());
                 let stopped = cancel_run.load(Ordering::SeqCst);
                 done.store(true, Ordering::SeqCst);
                 let _ = slint::invoke_from_event_loop(move || {
@@ -2486,17 +2786,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_home_observe(move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_home_hint("正在观测各盘…".into());
-            let weak2 = ui.as_weak();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(120));
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak2.upgrade() {
-                        fill_home(&ui);
-                        fill_disk_usage(&ui);
-                        ui.set_home_hint("已是最新读数".into());
-                    }
-                });
-            });
+            refresh_disks_bg(ui.as_weak());
         });
     }
 
@@ -3123,7 +3413,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // ── 事务搬迁（引擎 2）：目标根、单项搬家、单项回迁、默认目录 ──
     {
-        fill_move2(&ui);
+        // This page is prepared on first visit, not while starting the app.
 
         let weak = ui.as_weak();
         ui.on_move2_select_tab(move |tab| {
@@ -3160,7 +3450,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 move_engine2::ui::clear_sizes();
                 KNOWN_SIZES_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
                 fill_move2(&ui);
-                ui.set_move2_hint("".into());
+                kick_known_sizes(&ui);
+                ui.set_move2_hint("正在后台测量个人文件夹，可继续操作".into());
                 ui.set_move2_busy_procs(ModelRc::new(VecModel::from(
                     Vec::<slint::SharedString>::new(),
                 )));
@@ -3449,8 +3740,7 @@ fn fill_move2(ui: &Shell) {
     ui.set_move2_pick_dest(dest_of(&ui.get_move2_sel_path(), &root).into());
     fill_known_pick(ui);
 
-    // 体积是慢活（Downloads 可能几十 GB），整进程只开一次后台，量完一项回填一项。
-    kick_known_sizes(ui);
+    // Measuring personal folders is explicitly requested by the rescan action.
 }
 
 /// 眼下生效的目标根：手选过的优先，否则用记住的那个。
@@ -3938,7 +4228,7 @@ fn goto(ui: &Shell, page: i32) {
             refresh_selection(ui);
         }
         PAGE_ZIDU => {
-            ui.set_page_name("自定义清理".into());
+            ui.set_page_name("应用清理".into());
             fill_zidu(ui);
         }
         PAGE_MOVE => {
@@ -3982,13 +4272,12 @@ fn goto(ui: &Shell, page: i32) {
         PAGE_MOVE2 => {
             ui.set_page_name("搬迁".into());
             fill_move2(ui);
-            // 「应用」这一页就是把老引擎那套清单摆进来，所以进页时顺手把它喂饱，
-            // 不再要求用户先去别处点一次「扫描」。
+            // Opening this page never starts an installed-app scan.
             if ui.get_move_drives().row_count() == 0 {
                 load_move_drives(ui);
             }
             if ui.get_move_apps().row_count() == 0 && !ui.get_move_busy() {
-                start_move_scan(ui.as_weak());
+                ui.set_move_hint("点击重新读取，识别可以搬迁的应用".into());
             }
             if ui.get_move_records().row_count() == 0 {
                 refresh_move_records(ui.as_weak());
@@ -4471,6 +4760,7 @@ fn wire_settings(ui: &Shell) {
                     .collect::<Vec<slint::SharedString>>(),
             )));
             let ok = config::set_exclusions(list);
+            if ok { rule_library::invalidate_measurement(); fill_zidu(&ui); }
             ui.set_set_hint(if ok { "已保存，马上生效".into() } else { "写入配置失败".into() });
         });
     }
@@ -4489,6 +4779,7 @@ fn wire_settings(ui: &Shell) {
                     .collect::<Vec<slint::SharedString>>(),
             )));
             let ok = config::set_exclusions(list);
+            if ok { rule_library::invalidate_measurement(); fill_zidu(&ui); }
             ui.set_set_hint(if ok { "已移除，马上生效".into() } else { "写入配置失败".into() });
         });
     }
@@ -4561,24 +4852,25 @@ fn wire_settings(ui: &Shell) {
 
 // ── 徙页 ─────────────────────────────────────────────
 fn load_move_drives(ui: &Shell) {
-    let drives: Vec<String> = move_engine::get_available_drives()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| d.letter)
-        .collect();
-    let empty = drives.is_empty();
-    ui.set_move_drives(ModelRc::new(VecModel::from(
-        drives
-            .iter()
-            .map(|d| d.as_str().into())
-            .collect::<Vec<slint::SharedString>>(),
-    )));
-    ui.set_move_drive(0);
-    if empty {
-        ui.set_move_hint("没有其他固定磁盘可搬".into());
-    } else {
-        ui.set_move_hint("先选一项，再挑目标盘".into());
-    }
+    static LOADING: AtomicBool = AtomicBool::new(false);
+    if LOADING.swap(true, Ordering::AcqRel) { return; }
+    ui.set_move_hint("正在后台读取目标磁盘…".into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let drives: Vec<String> = move_engine::get_available_drives()
+            .unwrap_or_default().into_iter().map(|d| d.letter).collect();
+        let _ = slint::invoke_from_event_loop(move || {
+            LOADING.store(false, Ordering::Release);
+            if let Some(ui) = weak.upgrade() {
+                let empty = drives.is_empty();
+                ui.set_move_drives(ModelRc::new(VecModel::from(
+                    drives.into_iter().map(slint::SharedString::from).collect::<Vec<_>>()
+                )));
+                ui.set_move_drive(0);
+                ui.set_move_hint(if empty { "没有其他固定磁盘可搬" } else { "先选一项，再挑目标盘" }.into());
+            }
+        });
+    });
 }
 
 fn wire_move(ui: &Shell) {

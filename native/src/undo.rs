@@ -43,6 +43,8 @@ const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const CLSCTX_ALL: u32 = 0x17;
 const FOF_NO_UI: u32 = 0x4 | 0x10 | 0x200 | 0x400;
 const FOF_RENAMEONCOLLISION: u32 = 0x0008;
+const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
+const FOFX_EARLYFAILURE: u32 = 0x0010_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_SHARE_READ: u32 = 0x0001;
 const FILE_SHARE_WRITE: u32 = 0x0002;
@@ -103,7 +105,9 @@ type MoveItemFn = unsafe extern "system" fn(
     *const u16,
     *mut c_void,
 ) -> i32;
+type DeleteItemFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32;
 type PerformFn = unsafe extern "system" fn(*mut c_void) -> i32;
+type AbortedFn = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
 
 /// 取 COM 对象 vtable 第 index 个方法。调用方保证 index 与接口声明一致。
 unsafe fn com_method<T: Copy>(object: *mut c_void, index: usize) -> T {
@@ -146,6 +150,82 @@ fn shell_item(path: &Path) -> Option<*mut c_void> {
     } else {
         Some(item)
     }
+}
+
+/// Delete through the shell with the explicit recycle-on-delete flag.
+/// SHFileOperation's FOF_ALLOWUNDO can report success after permanent deletion
+/// in restricted execution contexts, so callers must use the explicit flag.
+pub(crate) fn delete_to_bin(path: &Path) -> io::Result<()> {
+    let init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+    if init < 0 {
+        return Err(shell_error(init));
+    }
+    let result = delete_to_bin_initialized(path);
+    unsafe { CoUninitialize() };
+    result
+}
+
+fn shell_error(hr: i32) -> io::Error {
+    // HRESULT_FROM_WIN32 preserves Win32 errors in its low word. Keep those
+    // codes so cleanup can still identify sharing violations and denied access.
+    let code = hr as u32;
+    if code & 0xffff_0000 == 0x8007_0000 {
+        io::Error::from_raw_os_error((code & 0xffff) as i32)
+    } else {
+        io::Error::other(format!("shell HRESULT 0x{code:08X}"))
+    }
+}
+
+fn delete_to_bin_initialized(path: &Path) -> io::Result<()> {
+    let sink = crate::recycle_sink::RecycleSink::new();
+    let item = shell_item(path).ok_or_else(|| io::Error::other("cannot create shell item for recycle"))?;
+    let mut operation: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        CoCreateInstance(
+            &CLSID_FILE_OPERATION,
+            std::ptr::null_mut(),
+            CLSCTX_ALL,
+            &IID_IFILE_OPERATION,
+            &mut operation,
+        )
+    };
+    if hr < 0 || operation.is_null() {
+        unsafe { release(item) };
+        return Err(shell_error(hr));
+    }
+    let result = unsafe {
+        let set_flags: SetFlagsFn = com_method(operation, 5);
+        let delete_item: DeleteItemFn = com_method(operation, 18);
+        let perform: PerformFn = com_method(operation, 21);
+        let get_aborted: AbortedFn = com_method(operation, 22);
+        let mut status = set_flags(operation, FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+        if status >= 0 {
+            status = delete_item(operation, item, sink.as_raw());
+        }
+        if status >= 0 {
+            status = perform(operation);
+        }
+        let mut aborted = 0;
+        if status >= 0 {
+            status = get_aborted(operation, &mut aborted);
+        }
+        if status < 0 {
+            Err(shell_error(status))
+        } else if aborted != 0 {
+            Err(io::Error::other("shell aborted recycle operation"))
+        } else {
+            Ok(())
+        }
+    };
+    unsafe {
+        release(operation);
+        release(item);
+    }
+    if sink.vetoed() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "shell vetoed permanent deletion before execution"));
+    }
+    result?;
+    sink.confirm().map(|_| ())
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -378,7 +458,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 }
 
 /// 解析 $I 记录，返回 (原始路径, 字节数)。
-fn parse_record(data: &[u8]) -> Option<(String, u64)> {
+pub(crate) fn parse_record(data: &[u8]) -> Option<(String, u64)> {
     if data.len() < 28 {
         return None;
     }

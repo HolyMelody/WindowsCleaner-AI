@@ -2,7 +2,8 @@
 param(
   [ValidateSet('check', 'build', 'test', 'release')]
   [string]$Action = 'check',
-  [string]$Filter
+  [string]$Filter,
+  [string]$SourceConfig = 'D:/Wu/_build/dustless-local-sources.toml'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,21 +28,47 @@ if ($Filter -and $Action -ne 'test') {
   throw '-Filter is supported only with -Action test.'
 }
 
-$env:PATH = $toolchainBin + ';' + $env:PATH
-$env:CARGO_TARGET_DIR = if ($Action -eq 'release') { 'D:\Wu\_build\tgt-rel' } else { 'D:\Wu\_build\tgt-dbg' }
-Set-Location -LiteralPath $native
-
-$arguments = switch ($Action) {
-  'check'   { @('check', '--offline') }
-  'build'   { @('build', '--offline') }
-  'test'    { if ($Filter) { @('test', '--offline', $Filter, '--', '--test-threads=1') } else { @('test', '--offline', '--', '--test-threads=1') } }
-  'release' { @('build', '--release', '--offline') }
+# Preserve exact Cargo.lock bytes when the local cache patch changes source identities.
+$lockPath = Join-Path $native 'Cargo.lock'
+$lockBytes = [System.IO.File]::ReadAllBytes($lockPath)
+$previousLocation = Get-Location
+$previousPath = $env:PATH
+$previousTarget = $env:CARGO_TARGET_DIR
+$previousFlags = $env:RUSTFLAGS
+$patched = $SourceConfig -and (Test-Path -LiteralPath $SourceConfig -PathType Leaf)
+$exitCode = 1
+try {
+  $env:PATH = $toolchainBin + ';' + $env:PATH
+  $env:CARGO_TARGET_DIR = if ($Action -eq 'release') { 'D:/Wu/_build/tgt-rel' } else { 'D:/Wu/_build/tgt-dbg' }
+  Set-Location -LiteralPath $native
+  $arguments = switch ($Action) {
+    'check'   { @('check', '--offline') }
+    'build'   { @('build', '--offline') }
+    'test'    { @('test', '--offline') }
+    'release' { @('build', '--release', '--offline') }
+  }
+  if ($patched) {
+    $arguments += @('--config', $SourceConfig)
+    $env:RUSTFLAGS = ($previousFlags + ' --cap-lints allow').Trim()
+  }
+  if ($Action -eq 'test') {
+    if ($Filter) { $arguments += $Filter }
+    $arguments += @('--', '--test-threads=1')
+  }
+  Write-Host ("Dustless native: cargo {0}" -f ($arguments -join ' '))
+  & $cargo @arguments
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -eq 0 -and $Action -in @('build', 'release')) {
+    $profile = if ($Action -eq 'release') { 'release' } else { 'debug' }
+    $artifact = Join-Path $env:CARGO_TARGET_DIR "$profile/omnisweep-native.exe"
+    Write-Host "Dustless artifact: $artifact"
+  }
 }
-
-Write-Host ("Running Rust 1.100.1 cargo {0} in {1} using {2}" -f ($arguments -join ' '), $native, $env:CARGO_TARGET_DIR)
-& $cargo @arguments
-$exitCode = $LASTEXITCODE
-if ($exitCode -ne 0) {
-  exit $exitCode
+finally {
+  if ($patched) { [System.IO.File]::WriteAllBytes($lockPath, $lockBytes) }
+  Set-Location -LiteralPath $previousLocation.Path
+  $env:PATH = $previousPath
+  $env:CARGO_TARGET_DIR = $previousTarget
+  $env:RUSTFLAGS = $previousFlags
 }
-exit 0
+exit $exitCode

@@ -4,6 +4,9 @@
   "version": "0.11.0",
   "type": "module",
   "scripts": {
+    "native:check": "pwsh -NoProfile -File scripts/native-dev.ps1 -Action check",
+    "native:build": "pwsh -NoProfile -File scripts/native-dev.ps1 -Action build",
+    "native:release": "pwsh -NoProfile -File scripts/native-dev.ps1 -Action release",
     "dev": "vite",
     "dev:tauri": "tauri dev",
     "dev:reset": "node scripts/dev-reset.mjs",

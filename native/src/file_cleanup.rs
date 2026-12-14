@@ -369,6 +369,7 @@ struct Rule {
     recursive: bool,
     remove_contents: bool,
     remove_self: bool,
+    owner: Option<u64>,
 }
 
 impl Rule {
@@ -401,12 +402,67 @@ impl Rule {
 #[derive(Default)]
 pub(crate) struct CleanupPlan {
     rules: Vec<Rule>,
+    measurement_incomplete: bool,
     /// 缓存类规则直接删，不进回收站。回收站对几千个小文件是笔重税：
     /// 实测同一批 4000 个文件，进回收站 84 个/秒，直接删 3100 个/秒。
     direct: bool,
     /// 用户点了「停止」就把这一位置起来。worker 不退出、只是不再下探不再删，
     /// 队列自然消费完，不会留下半截的等待状态。
     cancel: Option<Arc<AtomicBool>>,
+}
+
+pub(crate) struct OwnerMeasure {
+    pub total: u64,
+    pub owners: std::collections::HashMap<u64, u64>,
+    /// Byte totals grouped by the exact set of rule entries matching each path.
+    /// This lets UI selection totals deduplicate overlaps without rescanning.
+    pub owner_sets: std::collections::HashMap<Vec<u64>, u64>,
+    pub complete: bool,
+    pub files: u64,
+    pub skipped: u64,
+    pub roots_done: usize,
+    pub roots_total: usize,
+}
+
+/// Resolve wildcard directory segments without following junctions or scanning whole drives.
+fn expand_rule_roots(pattern: &Path, cancelled: impl Fn() -> bool) -> (Vec<PathBuf>, bool) {
+    let mut roots = vec![PathBuf::new()];
+    let mut complete = true;
+    for part in pattern.components() {
+        let text = part.as_os_str().to_string_lossy();
+        let mut next = Vec::new();
+        for base in roots {
+            if cancelled() { return (Vec::new(), false); }
+            if !text.contains(['*', '?']) {
+                let path = base.join(part.as_os_str());
+                if matches!(part, std::path::Component::Normal(_)) && path.is_absolute() {
+                    match fs::symlink_metadata(&path) {
+                        Ok(meta) if is_reparse_point(&meta) => continue,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(_) => { complete = false; continue; },
+                        _ => {},
+                    }
+                }
+                next.push(path); continue;
+            }
+            if is_protected_dir(&base) || crate::config::excluded(&base) { continue; }
+            let entries = match fs::read_dir(&base) {
+                Ok(entries) => entries,
+                Err(error) => { complete &= error.kind() == std::io::ErrorKind::NotFound; continue; }
+            };
+            for entry in entries {
+                if cancelled() { return (Vec::new(), false); }
+                let Ok(entry) = entry else { complete = false; continue; };
+                if !crate::winapp2::wildmatch(&entry.file_name().to_string_lossy(), &text) { continue; }
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => next.push(entry.path()),
+                    Ok(_) => {}, Err(_) => complete = false,
+                }
+            }
+        }
+        roots = next;
+    }
+    (roots, complete)
 }
 
 impl CleanupPlan {
@@ -437,34 +493,68 @@ impl CleanupPlan {
         remove_contents: bool,
         remove_self: bool,
     ) {
+        self.add_rule_owned(root, filter, recursive, remove_contents, remove_self, None);
+    }
+
+    pub(crate) fn add_rule_owned(
+        &mut self,
+        root: &Path,
+        filter: FileFilter,
+        recursive: bool,
+        remove_contents: bool,
+        remove_self: bool,
+        owner: Option<u64>,
+    ) {
+        if root.components().any(|part| matches!(part, std::path::Component::Normal(name) if name.to_string_lossy().contains(['*', '?']))) {
+            let (roots, complete) = expand_rule_roots(root, || self.cancelled());
+            self.measurement_incomplete |= !complete;
+            for root in roots {
+                self.add_rule_owned(&root, filter.clone(), recursive, remove_contents, remove_self, owner);
+            }
+            return;
+        }
         if root.as_os_str().is_empty() || !root.is_absolute() {
+            self.measurement_incomplete = true;
             return;
         }
         // 规则根落在受保护目录里时，直接不挂：既不给它机会，也不让界面量出一个假数字。
         if is_protected_dir(root) {
             return;
         }
-        let Ok(metadata) = fs::symlink_metadata(root) else {
-            return;
+        let metadata = match fs::symlink_metadata(root) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound { self.measurement_incomplete = true; }
+                return;
+            }
         };
         if !metadata.is_dir() || is_reparse_point(&metadata) {
             return;
         }
         // Resolves aliases and normalizes . / .. before overlapping roots are merged.
         let Ok(root) = fs::canonicalize(root) else {
+            self.measurement_incomplete = true;
             return;
         };
+        if is_protected_dir(&root) || crate::config::excluded(&root) { return; }
         self.rules.push(Rule {
             root: path_key(&root),
             filter,
             recursive,
             remove_contents,
             remove_self,
+            owner,
         });
     }
 
     fn roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<_> = self.rules.iter().map(|rule| rule.root.clone()).collect();
+        self.roots_for(true)
+    }
+
+    fn roots_for(&self, include_drive_roots: bool) -> Vec<PathBuf> {
+        let mut roots: Vec<_> = self.rules.iter()
+            .filter(|rule| include_drive_roots || rule.root.parent().is_some())
+            .map(|rule| rule.root.clone()).collect();
         roots.sort_by_key(|path| path.components().count());
         let mut unique: Vec<PathBuf> = Vec::new();
         for root in roots {
@@ -488,61 +578,160 @@ impl CleanupPlan {
 
     /// 同上，但预算由调用方给：进页面时逐项量体积，不能一项吃满六秒。
     pub(crate) fn measure_within(&self, budget: std::time::Duration) -> u64 {
+        self.measure_within_report(budget).0
+    }
+
+    /// Returns measured bytes and whether every applicable directory was visited.
+    /// A partial walk is explicitly surfaced so the UI never presents a lower bound
+    /// as a complete result.
+    pub(crate) fn measure_within_report(&self, budget: std::time::Duration) -> (u64, bool) {
         fn walk(
             plan: &CleanupPlan,
             dir: &Path,
             total: &mut u64,
             depth: usize,
             deadline: std::time::Instant,
-        ) {
+        ) -> bool {
             if depth > 24 || std::time::Instant::now() > deadline {
-                return;
+                return false;
             }
             // 量体积与真清理必须用同一套护栏，否则会量出一个删不掉的数字。
-            if is_protected_dir(dir) {
-                return;
+            if is_protected_dir(dir) || crate::config::excluded(dir) {
+                return true;
             }
             let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
+                return false;
             };
-            for entry in entries.flatten() {
+            let mut complete = true;
+            for entry in entries {
                 if std::time::Instant::now() > deadline {
-                    return;
+                    return false;
                 }
+                let Ok(entry) = entry else { complete = false; continue };
                 let Ok(metadata) = entry.metadata() else {
+                    complete = false;
                     continue;
                 };
                 let path = entry.path();
-                if is_reparse_point(&metadata) {
+                let key = path_key(&path);
+                if is_reparse_point(&metadata) || crate::config::excluded(&path) {
                     continue;
                 }
                 if metadata.is_dir() {
-                    walk(plan, &path, total, depth + 1, deadline);
-                } else if plan.rules.iter().any(|rule| rule.matches(&path)) {
+                    complete &= walk(plan, &path, total, depth + 1, deadline);
+                } else if plan.rules.iter().any(|rule| rule.matches(&key)) {
                     *total = total.saturating_add(metadata.len());
                 }
             }
+            complete
         }
 
         let deadline = std::time::Instant::now() + budget;
         let mut total = 0u64;
-        for rule in &self.rules {
+        let mut complete = !self.measurement_incomplete
+            && !self.rules.iter().any(|rule| rule.root.parent().is_none());
+        for root in self.roots_for(false) {
             // 整盘扫描（C:\ 根）在统计阶段跳过：真实清理只匹配扩展名，量级小，
             // 但遍历整个 C 盘会让"导出诊断包"卡上几分钟。
-            if rule.root.parent().is_none() {
+            if root.parent().is_none() {
+                complete = false;
                 continue;
             }
             if std::time::Instant::now() > deadline {
+                complete = false;
                 break;
             }
-            walk(self, &rule.root, &mut total, 0, deadline);
+            complete &= walk(self, &root, &mut total, 0, deadline);
         }
-        total
+        (total, complete)
+    }
+
+    /// Measure a set of rule entries with one directory traversal. The overall
+    /// total counts each path once; per-owner figures show which entries match it.
+    pub(crate) fn measure_owners_within(&self, budget: std::time::Duration) -> OwnerMeasure {
+        self.measure_owners_observed(budget, |_| {})
+    }
+
+    /// Bounded worker-side reports, at most four per second, never per file.
+    pub(crate) fn measure_owners_observed(&self, budget: std::time::Duration, report: impl Fn(&OwnerMeasure)) -> OwnerMeasure {
+        self.measure_owners_until(Some(std::time::Instant::now() + budget), report)
+    }
+
+    /// User-initiated complete measurement: one worker, cancellable, no silent time cutoff.
+    pub(crate) fn measure_owners_complete(&self, report: impl Fn(&OwnerMeasure)) -> OwnerMeasure {
+        self.measure_owners_until(None, report)
+    }
+
+    fn measure_owners_until(&self, deadline: Option<std::time::Instant>, report: impl Fn(&OwnerMeasure)) -> OwnerMeasure {
+        fn walk(plan: &CleanupPlan, dir: &Path, candidates: &[usize], result: &mut OwnerMeasure, depth: usize,
+                deadline: Option<std::time::Instant>, last_report: &mut std::time::Instant, report: &impl Fn(&OwnerMeasure)) -> bool {
+            if plan.cancelled() || depth > 128 || deadline.is_some_and(|at| std::time::Instant::now() > at) { result.skipped += 1; return false; }
+            if is_protected_dir(dir) || crate::config::excluded(dir) { return true; }
+            let Ok(entries) = std::fs::read_dir(dir) else { result.skipped += 1; return false; };
+            let mut complete = true;
+            for entry in entries {
+                if plan.cancelled() || deadline.is_some_and(|at| std::time::Instant::now() > at) { return false; }
+                let Ok(entry) = entry else { result.skipped += 1; complete = false; continue };
+                let Ok(metadata) = entry.metadata() else { result.skipped += 1; complete = false; continue };
+                let path = entry.path();
+                let key = path_key(&path);
+                if is_reparse_point(&metadata) || crate::config::excluded(&path) { continue; }
+                if metadata.is_dir() {
+                    let candidates: Vec<usize> = candidates
+                        .iter()
+                        .copied()
+                        .filter(|&index| plan.rules[index].needs_directory(&key))
+                        .collect();
+                    if !candidates.is_empty() {
+                        complete &= walk(plan, &path, &candidates, result, depth + 1, deadline, last_report, report);
+                    }
+                } else {
+                    let mut matched: Vec<u64> = candidates.iter().map(|&index| &plan.rules[index])
+                        .filter(|rule| rule.matches(&key)).filter_map(|rule| rule.owner).collect();
+                    if !matched.is_empty() {
+                        result.files += 1;
+                        matched.sort_unstable(); matched.dedup();
+                        let bytes = metadata.len();
+                        result.total = result.total.saturating_add(bytes);
+                        for &owner in &matched {
+                            let value = result.owners.entry(owner).or_default();
+                            *value = value.saturating_add(bytes);
+                        }
+                        let value = result.owner_sets.entry(matched).or_default();
+                        *value = value.saturating_add(bytes);
+                    }
+                }
+                if last_report.elapsed() >= std::time::Duration::from_millis(250) {
+                    report(result);
+                    *last_report = std::time::Instant::now();
+                }
+            }
+            complete
+        }
+        let roots = self.roots_for(false);
+        let mut result = OwnerMeasure { total: 0, owners: Default::default(), owner_sets: Default::default(), complete: false, files: 0, skipped: u64::from(self.measurement_incomplete), roots_done: 0, roots_total: roots.len() };
+        let omitted_roots = self.rules.iter().filter(|rule| rule.root.parent().is_none()).count() as u64;
+        result.skipped += omitted_roots;
+        let mut complete = !self.measurement_incomplete && omitted_roots == 0;
+        let mut last_report = std::time::Instant::now();
+        for root in roots {
+            if root.parent().is_none() { complete = false; continue; }
+            if self.cancelled() || deadline.is_some_and(|at| std::time::Instant::now() > at) { complete = false; break; }
+            let candidates: Vec<usize> = self.rules.iter().enumerate()
+                .filter_map(|(index, rule)| rule.needs_directory(&root).then_some(index)).collect();
+            if !candidates.is_empty() {
+                complete &= walk(self, &root, &candidates, &mut result, 0, deadline, &mut last_report, &report);
+            }
+            result.roots_done += 1;
+        }
+        result.complete = complete && !self.cancelled();
+        result
     }
 
     pub(crate) fn run_observed(
         &self,
         visit: &(impl Fn(&Path) + Sync),
+        // Called after each processed file, with successful bytes or 0 on failure/skip.
         deleting: &(impl Fn(&Path, u64) + Sync),
     ) -> CleanResult {
         let roots = self.roots();
@@ -790,7 +979,7 @@ impl CleanupPlan {
             match outcome {
                 Ok(_) => {
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
-                    result.bytes_freed = result.bytes_freed.saturating_add(bytes);
+                    for (_, size) in &files { result.add_freed(*size); }
                     moved_as_tree = true;
                     for (path, size) in &files {
                         deleting(path, *size);
@@ -837,6 +1026,8 @@ impl CleanupPlan {
                 Ok((bytes, done, left)) => {
                     STAGES.temp_items.fetch_add(done as u64, Ordering::Relaxed);
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
+                    result.items_cleaned = result.items_cleaned.saturating_add(done as u64);
+                    result.bytes_processed = result.bytes_processed.saturating_add(bytes);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
                     crate::cleanlog::add_batch(vec![journal_item(
                         dir,
@@ -902,6 +1093,7 @@ fn delete_batch(
         let skip = crate::config::excluded(path);
         add(&STAGES.excluded_us, t_check);
         if skip {
+            deleted(path, 0);
             continue;
         }
         if recycle {
@@ -918,10 +1110,12 @@ fn delete_batch(
                 }
                 Ok(false) => {
                     journal.push(journal_item(path, *size, channel, false, "未删除".into()));
+                    deleted(path, 0);
                 }
                 Err(error) => {
                     journal.push(journal_item(path, *size, channel, false, error.to_string()));
                     classify(path, &error, partial);
+                    deleted(path, 0);
                 }
             }
             continue;
@@ -939,6 +1133,7 @@ fn delete_batch(
             Err(error) => {
                 journal.push(journal_item(path, *size, channel, false, error.to_string()));
                 classify(path, &error, partial);
+                deleted(path, 0);
             }
         }
     }
@@ -1396,12 +1591,19 @@ mod tests {
             false,
         );
         plan.set_direct(true);
-        let result = plan.run();
+        let progress = crate::progress::Progress::new();
+        progress.set_total_items(1);
+        progress.set_total(4);
+        let result = plan.run_observed(&|_| {}, &|path, size| progress.tick(path, size));
         assert_eq!(result.bytes_freed, 0);
         // 被占用的文件现在按错误码归类，不再塞进通用 errors
         assert_eq!(result.skipped_locked, 1, "{:?}", result.errors);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(path.exists());
+        let snapshot = progress.snapshot();
+        assert_eq!(snapshot.done_items, 1);
+        assert_eq!(snapshot.done_bytes, 0);
+        assert_eq!(snapshot.frac, Some(1.0));
     }
 
     #[test]
@@ -1505,5 +1707,35 @@ mod tests {
         assert!(outside.exists());
         assert_eq!(visits.into_inner().unwrap().len(), 2);
         fs::remove_dir(junction).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod application_measure_tests {
+    use super::*;
+    #[test]
+    fn rule_wildcard_profiles_share_measurement_without_deleting_files() {
+        let token = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("dustless-rule-fixture-{}-{token}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let a=root.join("Profile A").join("Cache");let b=root.join("Profile B").join("Cache");
+        fs::create_dir_all(&a).unwrap();fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("a.tmp"),b"12345678").unwrap();fs::write(a.join("keep.txt"),b"keep").unwrap();
+        fs::write(b.join("b.tmp"),b"12").unwrap();
+        let pattern=root.join("Profile *").join("Cache");let mut plan=CleanupPlan::default();
+        for owner in [11,12] {plan.add_rule_owned(&pattern,FileFilter::Pattern("*.tmp".into()),true,false,false,Some(owner));}
+        let report=plan.measure_owners_complete(|_|{});
+        assert!(report.complete);assert_eq!(report.total,10);assert_eq!(report.files,2);
+        assert_eq!(report.owners.get(&11),Some(&10));assert_eq!(report.owners.get(&12),Some(&10));
+        assert_eq!(report.owner_sets.get(&vec![11,12]),Some(&10));
+        // This is only measurement on a generated fixture. No cleaning route is invoked.
+        assert_eq!(fs::read(a.join("a.tmp")).unwrap(),b"12345678");assert!(a.join("keep.txt").exists());
+        assert_eq!(root.parent(),Some(std::env::temp_dir().as_path()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn rule_cancelled_wildcard_discovery_does_not_report_complete() {
+        let (roots,complete)=expand_rule_roots(Path::new(r"C:\not-a-real-dustless-fixture\Profile *\Cache"),||true);
+        assert!(!complete);assert!(roots.is_empty());
     }
 }

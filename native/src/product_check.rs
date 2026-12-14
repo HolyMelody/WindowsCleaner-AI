@@ -44,6 +44,51 @@ fn bin_count() -> io::Result<u64> {
     Ok(total)
 }
 
+fn comparable_path(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest).to_lowercase()
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(raw).to_lowercase()
+    }
+}
+
+fn bin_records() -> io::Result<std::collections::HashSet<PathBuf>> {
+    let mut paths = std::collections::HashSet::new();
+    for sid in fs::read_dir(r"E:\$Recycle.Bin")? {
+        let entries = match fs::read_dir(sid?.path()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("$I") { paths.insert(entry.path()); }
+        }
+    }
+    Ok(paths)
+}
+
+fn recycle_record_for(path: &Path, before: &std::collections::HashSet<PathBuf>) -> io::Result<Option<PathBuf>> {
+    let wanted = comparable_path(&path.to_string_lossy());
+    for sid in fs::read_dir(r"E:\$Recycle.Bin")? {
+        let sid = sid?;
+        let entries = match fs::read_dir(sid.path()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with("$I") { continue; }
+            if before.contains(&entry.path()) { continue; }
+            let Ok(bytes) = fs::read(entry.path()) else { continue; };
+            let Some((original, _)) = crate::undo::parse_record(&bytes) else { continue; };
+            if comparable_path(&original) == wanted { return Ok(Some(entry.path())); }
+        }
+    }
+    Ok(None)
+}
+
 fn environment() -> Value {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let free = disks.list().iter().find(|d| d.mount_point().to_string_lossy().eq_ignore_ascii_case("E:\\"))
@@ -89,12 +134,12 @@ fn sha256_file(path: &Path) -> io::Result<String> {
         let algorithm_id: Vec<u16> = "SHA256".encode_utf16().chain([0]).collect();
         ntstatus(unsafe { BCryptOpenAlgorithmProvider(&mut algorithm, algorithm_id.as_ptr(), std::ptr::null(), 0) }, "BCryptOpenAlgorithmProvider")?;
         let object_length_name: Vec<u16> = "ObjectLength".encode_utf16().chain([0]).collect();
-        let hash_length_name: Vec<u16> = "HashLength".encode_utf16().chain([0]).collect();
+        let hash_length_name: Vec<u16> = "HashDigestLength".encode_utf16().chain([0]).collect();
         let mut object_length = 0u32;
         let mut returned = 0u32;
         ntstatus(unsafe { BCryptGetProperty(algorithm, object_length_name.as_ptr(), &mut object_length as *mut _ as *mut u8, 4, &mut returned, 0) }, "BCryptGetProperty(ObjectLength)")?;
         let mut hash_length = 0u32;
-        ntstatus(unsafe { BCryptGetProperty(algorithm, hash_length_name.as_ptr(), &mut hash_length as *mut _ as *mut u8, 4, &mut returned, 0) }, "BCryptGetProperty(HashLength)")?;
+        ntstatus(unsafe { BCryptGetProperty(algorithm, hash_length_name.as_ptr(), &mut hash_length as *mut _ as *mut u8, 4, &mut returned, 0) }, "BCryptGetProperty(HashDigestLength)")?;
         if hash_length != 32 { return Err(io::Error::other(format!("unexpected SHA-256 length {hash_length}"))); }
         hash_object.resize(object_length as usize, 0);
         ntstatus(unsafe { BCryptCreateHash(algorithm, &mut hash, hash_object.as_mut_ptr(), object_length, std::ptr::null_mut(), 0, 0) }, "BCryptCreateHash")?;
@@ -124,6 +169,20 @@ fn backup_fixture(source: &Path, backup: &Path) -> io::Result<String> {
     sha256_file(backup).map_err(|error| io::Error::other(format!(
         "SHA-256 failed for retained backup {}: {error}", backup.display()
     )))
+}
+
+#[cfg(test)]
+mod hash_tests {
+    #[test]
+    fn bcrypt_sha256_matches_known_vector() {
+        let root = std::env::temp_dir().join(format!("dustless-sha256-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("abc");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(super::sha256_file(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // This disposable fixture is intentionally retained for inspection.
+    }
 }
 
 fn run(args: &[String], mode: &str) -> io::Result<bool> {
@@ -186,6 +245,7 @@ fn run(args: &[String], mode: &str) -> io::Result<bool> {
     bus.set_total_items(n);
     bus.set_stage("删除");
     let bin_before = bin_count()?;
+    let records_before = if mode == "recycle" { bin_records()? } else { Default::default() };
     record(&out, ctx, json!({"event":"start","n":n,"bin_before":bin_before,"environment":environment()}))?;
     let started = Instant::now();
     let stop = Arc::new(AtomicBool::new(false));
@@ -209,12 +269,27 @@ fn run(args: &[String], mode: &str) -> io::Result<bool> {
     crate::manifest::flush();
     stop.store(true,Ordering::SeqCst);
     reader.join().map_err(|_|io::Error::other("progress writer panicked"))??;
+    record(&out, ctx, crate::progress_json(&bus.snapshot(), (elapsed * 1000.0) as u128))?;
     let result = result.map_err(io::Error::other)?;
     if mode == "recycle" {
         let bin_delta = bin_count()? as i64 - bin_before as i64;
-        let pass = result.moved == 1 && result.failed.is_empty() && bin_delta == 2;
+        let backup = backup_root.join("item-00000.tmp.backup");
+        let expected_hash = sha256_file(&backup)?;
+        let restored = if bin_delta == 2 {
+            recycle_record_for(&root.join("item-00000.tmp"), &records_before)?
+                .and_then(|record| crate::undo::restore_record(&record).ok())
+                .is_some_and(|(path, _)| {
+                    let restored = PathBuf::from(path);
+                    comparable_path(&restored.to_string_lossy())
+                        == comparable_path(&root.join("item-00000.tmp").to_string_lossy())
+                        && sha256_file(&restored).is_ok_and(|hash| hash == expected_hash)
+                })
+        } else {
+            false
+        };
+        let pass = result.moved == 1 && result.failed.is_empty() && bin_delta == 2 && restored;
         if !pass { eprintln!("recycle smoke failed; backup retained at {}", backup_root.display()); }
-        record(&out, ctx, json!({"event":"recycle-smoke","ok":result.moved,"fail":result.failed,"sys_ms":elapsed*1000.0,"per_item_ms":elapsed*1000.0,"bin_delta":bin_delta,"pass":pass,"backup_path":backup_root,"environment":environment()}))?;
+        record(&out, ctx, json!({"event":"recycle-smoke","product_route":"send_to_bin","ok":result.moved,"fail":result.failed,"sys_ms":elapsed*1000.0,"per_item_ms":elapsed*1000.0,"bin_delta":bin_delta,"restore_verified":restored,"pass":pass,"backup_path":backup_root,"environment":environment()}))?;
         return Ok(pass);
     }
     let sample = samples.lock().unwrap().iter().find(|(_,done,_,_)| *done >= n * 30 / 100).copied();

@@ -353,6 +353,7 @@ pub fn clean_tools(
 
     for tool in tools {
         for dir in &tool.dirs {
+            if progress.as_ref().is_some_and(|p| p.is_cancelled()) { return (moved, bytes, failed); }
             let Ok(meta) = std::fs::symlink_metadata(dir) else {
                 continue;
             };
@@ -367,6 +368,7 @@ pub fn clean_tools(
                 ));
                 continue;
             }
+            if progress.as_ref().is_some_and(|p| p.is_cancelled()) { return (moved, bytes, failed); }
             match crate::custom_paths::send_to_bin(dir) {
                 Ok(()) => {
                     crate::manifest::record_sized(dir, size);

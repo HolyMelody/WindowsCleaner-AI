@@ -1,3 +1,10 @@
+# Dustless ships the native Rust + Slint desktop application.
+param([switch]$LegacyTauri)
+if (-not $LegacyTauri) {
+  & (Join-Path $PSScriptRoot 'native-dev.ps1') -Action release
+  exit $LASTEXITCODE
+}
+# Explicit compatibility build of the retained legacy Tauri application.
 # 本地编译脚本
 # 用 %TEMP%\msvc14 里的便携 MSVC（cl 19.44）+ 本机 Windows SDK 10.0.22621 提供链接环境，
 # 依次执行 pnpm install → 前端 build → tauri build（--no-bundle，只出 exe 不出安装包）。

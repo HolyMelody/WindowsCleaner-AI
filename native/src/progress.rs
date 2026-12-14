@@ -128,7 +128,8 @@ impl Progress {
         }
     }
 
-    /// 删掉一件：热路径，只做两次原子加，名字与速率每 64 件写一次。
+    /// 处理完一件（含失败/跳过）：bytes 仅传实际成功处理的字节，失败传 0。
+    /// 热路径只做两次原子加，名字与速率每 64 件写一次。
     /// 名字对界面没有精度价值（每 300ms 才读一次），但每件都拼一次字符串、
     /// 抢一次 Mutex，在两万个小文件上就是两万次分配——比删除本身还贵。
     pub fn tick(&self, path: &Path, bytes: u64) {
@@ -211,10 +212,11 @@ impl Progress {
         let done_bytes = self.done_bytes.load(Ordering::Relaxed);
         let total_items = self.total_items.load(Ordering::Relaxed);
         let done_items = self.done_items.load(Ordering::Relaxed);
-        let frac = if total_bytes > 0 {
-            Some((done_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0))
-        } else if total_items > 0 {
+        // 与 ETA 保持同一口径：已知件数时按已处理项推进，失败不计成功字节。
+        let frac = if total_items > 0 {
             Some((done_items as f32 / total_items as f32).clamp(0.0, 1.0))
+        } else if total_bytes > 0 {
+            Some((done_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0))
         } else {
             None
         };
@@ -421,6 +423,23 @@ mod tests {
         assert_eq!(snap.eta_low, Some(0));
         assert_eq!(snap.eta_high, Some(0));
         assert!(!snap.estimating);
+    }
+
+    #[test]
+    fn failed_items_finish_progress_without_claiming_successful_bytes() {
+        let p = Progress::new();
+        p.set_total_items(3);
+        p.set_total(300);
+        p.tick(Path::new(r"D:\success"), 100);
+        p.tick(Path::new(r"D:\failed"), 0);
+        assert_eq!(p.snapshot().frac, Some(2.0 / 3.0));
+        p.tick(Path::new(r"D:\skipped"), 0);
+        let snap = p.snapshot();
+        assert_eq!(snap.done_items, 3);
+        assert_eq!(snap.done_bytes, 100);
+        assert_eq!(snap.frac, Some(1.0));
+        assert_eq!(snap.eta_low, Some(0));
+        assert_eq!(snap.eta_high, Some(0));
     }
 
     #[test]

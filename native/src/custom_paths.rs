@@ -160,6 +160,10 @@ pub fn new_id() -> String {
 
 /// 并发测体积。`budget` 是整次扫描的总预算，单条路径另有 30 秒上限。
 pub fn scan(paths: &[CustomPath], budget: Duration) -> ScanReport {
+    scan_with_cancel(paths, budget, None)
+}
+
+pub(crate) fn scan_with_cancel(paths: &[CustomPath], budget: Duration, cancel: Option<&std::sync::atomic::AtomicBool>) -> ScanReport {
     let started = Instant::now();
     let global_deadline = started
         .checked_add(budget)
@@ -172,12 +176,13 @@ pub fn scan(paths: &[CustomPath], budget: Duration) -> ScanReport {
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) { break; }
                 let next = match queue.lock() {
                     Ok(mut guard) => guard.pop_front(),
                     Err(_) => None,
                 };
                 let Some(index) = next else { break };
-                let (item, skipped) = scan_one(&paths[index], global_deadline);
+                let (item, skipped) = scan_one(&paths[index], global_deadline, cancel);
                 if let Ok(mut slot) = slots.lock() {
                     slot.push((index, item, skipped));
                 }
@@ -199,7 +204,7 @@ pub fn scan(paths: &[CustomPath], budget: Duration) -> ScanReport {
     report
 }
 
-fn scan_one(cp: &CustomPath, global_deadline: Instant) -> (ScanItem, Vec<(String, String)>) {
+fn scan_one(cp: &CustomPath, global_deadline: Instant, cancel: Option<&std::sync::atomic::AtomicBool>) -> (ScanItem, Vec<(String, String)>) {
     let mut item = ScanItem {
         path: cp.path.clone(),
         bytes: 0,
@@ -236,7 +241,7 @@ fn scan_one(cp: &CustomPath, global_deadline: Instant) -> (ScanItem, Vec<(String
             skipped.push((cp.path.clone(), "配置为文件，实际是目录".to_string()));
             return (item, skipped);
         }
-        let (bytes, files) = walk(&root, cp, deadline, &mut skipped);
+        let (bytes, files) = walk(&root, cp, deadline, &mut skipped, cancel);
         item.bytes = bytes;
         item.files = files;
     } else if meta.is_file() {
@@ -260,13 +265,14 @@ fn walk(
     cp: &CustomPath,
     deadline: Instant,
     skipped: &mut Vec<(String, String)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> (u64, u64) {
     let mut bytes = 0u64;
     let mut files = 0u64;
     let mut stack = vec![root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
             skipped.push((dir.display().to_string(), REASON_TIMEOUT.to_string()));
             break;
         }
@@ -279,7 +285,7 @@ fn walk(
             }
         };
         for entry in entries {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                 skipped.push((dir.display().to_string(), REASON_TIMEOUT.to_string()));
                 return (bytes, files);
             }
@@ -346,6 +352,7 @@ pub fn clean_with(
         }
         if let Err(reason) = validate_path(cp) {
             result.failed.push((cp.path.clone(), reason));
+            if let Some(p) = &progress { p.finish_item(0, &cp.path); }
             continue;
         }
         let root = PathBuf::from(cp.path.trim());
@@ -355,11 +362,13 @@ pub fn clean_with(
                 result
                     .failed
                     .push((cp.path.clone(), io_reason(&error)));
+                if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                 continue;
             }
         };
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             result.failed.push((cp.path.clone(), REASON_REPARSE.to_string()));
+            if let Some(p) = &progress { p.finish_item(0, &cp.path); }
             continue;
         }
 
@@ -368,6 +377,7 @@ pub fn clean_with(
                 result
                     .failed
                     .push((cp.path.clone(), "配置为文件，实际是目录".to_string()));
+                if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                 continue;
             }
             if cp.patterns.is_empty() {
@@ -377,6 +387,7 @@ pub fn clean_with(
                     result
                         .failed
                         .push((cp.path.clone(), "超出回收站容量，已跳过".to_string()));
+                    if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                     continue;
                 }
                 match send_to_bin(&root) {
@@ -396,6 +407,7 @@ pub fn clean_with(
                         result
                             .failed
                             .push((cp.path.clone(), format!("回收站拒绝：{error}")));
+                        if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                     }
                 }
             } else {
@@ -410,6 +422,7 @@ pub fn clean_with(
                         result
                             .failed
                             .push((path.display().to_string(), "超出回收站容量，已跳过".to_string()));
+                        if let Some(p) = &progress { p.tick(&path, 0); }
                         continue;
                     }
                     match send_to_bin(&path) {
@@ -429,6 +442,7 @@ pub fn clean_with(
                             result
                                 .failed
                                 .push((path.display().to_string(), format!("回收站拒绝：{error}")));
+                            if let Some(p) = &progress { p.tick(&path, 0); }
                         }
                     }
                 }
@@ -438,6 +452,7 @@ pub fn clean_with(
                 result
                     .failed
                     .push((cp.path.clone(), "配置为目录，实际是文件".to_string()));
+                if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                 continue;
             }
             let name = file_name(&root);
@@ -449,6 +464,7 @@ pub fn clean_with(
                 result
                     .failed
                     .push((cp.path.clone(), "超出回收站容量，已跳过".to_string()));
+                if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                 continue;
             }
             match send_to_bin(&root) {
@@ -468,12 +484,14 @@ pub fn clean_with(
                     result
                         .failed
                         .push((cp.path.clone(), format!("回收站拒绝：{error}")));
+                    if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                 }
             }
         } else {
             result
                 .failed
                 .push((cp.path.clone(), "既不是文件也不是目录".to_string()));
+            if let Some(p) = &progress { p.finish_item(0, &cp.path); }
         }
     }
 
@@ -826,6 +844,21 @@ mod tests {
         assert!(validate_path(&cp(r"\\?\UNC\server\share\dir"))
             .unwrap_err()
             .contains("UNC"));
+    }
+
+    #[test]
+    fn rejected_path_finishes_action_without_success_bytes() {
+        let progress = crate::progress::Progress::new();
+        progress.set_total_items(1);
+        progress.set_total(1024);
+        let result = clean_with(&[cp(r"relative\cache")], Some(progress.clone())).unwrap();
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.moved, 0);
+        assert_eq!(result.bytes, 0);
+        let snapshot = progress.snapshot();
+        assert_eq!(snapshot.done_items, 1);
+        assert_eq!(snapshot.done_bytes, 0);
+        assert_eq!(snapshot.frac, Some(1.0));
     }
 
     #[test]

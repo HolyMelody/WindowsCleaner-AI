@@ -18,6 +18,10 @@
 // POSIX 那条不逐个计数也没法给「删了多少」以外的进度，计数由调用方决定要不要先走一遍。
 
 use std::path::{Path, PathBuf};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -49,6 +53,46 @@ extern "system" {
     fn FindFirstFileW(path: *const u16, data: *mut Win32FindData) -> *mut std::ffi::c_void;
     fn FindNextFileW(handle: *mut std::ffi::c_void, data: *mut Win32FindData) -> i32;
     fn FindClose(handle: *mut std::ffi::c_void) -> i32;
+    fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut ByHandleFileInformation) -> i32;
+}
+
+#[repr(C)]
+struct ByHandleFileInformation {
+    attributes: u32,
+    creation_time_low: u32,
+    creation_time_high: u32,
+    last_access_time_low: u32,
+    last_access_time_high: u32,
+    last_write_time_low: u32,
+    last_write_time_high: u32,
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FileIdentity { volume: u32, index: u64 }
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let mut options = OpenOptions::new();
+    options.read(true).access_mode(0x80).share_mode(0x7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    let file = options.open(path).ok()?;
+    identity_from_file(&file).ok()
+}
+
+fn identity_from_file(file: &File) -> io::Result<FileIdentity> {
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok(FileIdentity {
+        volume: info.volume_serial_number,
+        index: (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low),
+    })
 }
 
 const DELETE_ACCESS: u32 = 0x0001_0000;
@@ -59,7 +103,6 @@ const FILE_DISPOSITION_INFO_EX_CLASS: u32 = 21;
 const DISPOSITION_DELETE: u32 = 0x1;
 const DISPOSITION_POSIX: u32 = 0x2;
 const DISPOSITION_IGNORE_READONLY: u32 = 0x10;
-const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +227,7 @@ fn recycle_dir(volume: char) -> Option<PathBuf> {
     if dir.is_dir() { Some(dir) } else { None }
 }
 
-fn write_recycle_info(dir: &Path, name: &str, size: u64, original: &Path) -> Result<PathBuf, String> {
+fn recycle_info_bytes(size: u64, original: &Path) -> io::Result<Vec<u8>> {
     // $I 版本 2：version(8) + size(8) + delete_time(8) + path_chars(4) + 路径(UTF-16，含结尾 NUL)
     //
     // 两个坑，都是实测踩出来的：
@@ -192,14 +235,17 @@ fn write_recycle_info(dir: &Path, name: &str, size: u64, original: &Path) -> Res
     //      条目在回收站里根本不显示，等于「删了但拿不回来」。
     //   2. 文件名必须是 `$I` + 与 `$R` 同名的后半段。写成 `$I$R...` 会让 Explorer 配不上对，
     //      同样不显示。
-    let plain = original.to_string_lossy();
+    let plain = original.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "回收路径不是有效的 Unicode，源文件保留"))?;
+    if !original.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "回收路径必须是绝对路径，源文件保留"));
+    }
     let path_text = plain.strip_prefix(r"\\?\").unwrap_or(&plain).to_string();
     let mut units: Vec<u16> = path_text.encode_utf16().collect();
     if units.len() > 259 {
-        return Err(format!(
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
             "路径超过 259 字符，回收站格式装不下，这条不进回收站：{}",
             path_text
-        ));
+        )));
     }
     units.push(0);
     let mut data = Vec::with_capacity(28 + 520);
@@ -217,77 +263,228 @@ fn write_recycle_info(dir: &Path, name: &str, size: u64, original: &Path) -> Res
     }
     data.extend_from_slice(&bytes);
     data.resize(28 + 520, 0);
-    let info = dir.join(format!("$I{name}"));
-    std::fs::write(util::long_path(&info), &data).map_err(|e| format!("写回收站 $I 失败（{}）：{e}", info.display()))?;
-    Ok(info)
+    Ok(data)
 }
 
-/// 整个目录一次 rename 进回收站。同卷才能这么做，跨卷这里直接拒绝。
-pub fn recycle_tree(path: &Path, count_first: bool) -> Result<PurgeReport, String> {
-    let started = std::time::Instant::now();
-    // 扫描器交出来的路径带 \\?\ 前缀（canonicalize 的产物），volume_of 和 $I 都不认这个前缀。
-    // 之前不清洗，worker 线程里调到这一步会得到「不在任何卷上」，整目录快路静默退回逐文件。
-    let raw = path.to_string_lossy().into_owned();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
-    let path = Path::new(&stripped);
-    let Some(volume) = util::volume_of(path) else {
-        return Err("不在任何卷上".into());
-    };
-    let volume = volume.to_ascii_uppercase();
-    let Some(bin) = recycle_dir(volume) else {
-        return Err(format!(
-            "回收站目录不存在或不可写（{volume}:\\$Recycle.Bin\\<SID>）。这条快路走不通，改用直接删或逐文件删。"
-        ));
-    };
-    let name_src = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "dir".into());
-    let (bytes, files, dirs) = if count_first {
-        let size = util::size_of(path, 60_000);
-        (size.bytes, size.files, size.dirs)
-    } else {
-        (0, 0, 0)
-    };
+/// Keep our metadata open without sharing write/delete until the transaction
+/// has been resolved. create_new makes an orphan $I collision safe as well.
+fn write_recycle_info(dir: &Path, name: &str, data: &[u8]) -> io::Result<(PathBuf, File)> {
+    let info = dir.join(format!("$I{name}"));
+    let mut file = OpenOptions::new().write(true).create_new(true)
+        .access_mode(0x4000_0000 | DELETE_ACCESS).share_mode(0x1)
+        .open(util::long_path(&info))?;
+    let write_result = (|| {
+        file.write_all(data)?;
+        file.flush()?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        discard_own_info(&file);
+        return Err(error);
+    }
+    Ok((info, file))
+}
 
-    let mut name = format!("Dustless_{name_src}");
-    let mut target = bin.join(format!("$R{name}"));
-    let mut bump = 0;
-    while util::exists(&target) {
-        bump += 1;
-        name = format!("Dustless_{name_src}_{bump}");
-        target = bin.join(format!("$R{name}"));
-        if bump > 50 {
-            return Err("回收站里同名太多，换个策略".into());
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntryState { Missing, Identity(FileIdentity), Unknown }
+
+fn entry_state(path: &Path) -> EntryState {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => EntryState::Missing,
+        Err(_) => EntryState::Unknown,
+        Ok(_) => match file_identity(path) {
+            Some(identity) => EntryState::Identity(identity),
+            None => EntryState::Unknown,
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MoveState { Moved, SourceIntact, Uncertain }
+
+fn classify_move(source: EntryState, payload: EntryState, expected: FileIdentity) -> MoveState {
+    match (source, payload) {
+        (EntryState::Missing, EntryState::Identity(actual)) if actual == expected => MoveState::Moved,
+        (EntryState::Identity(actual), EntryState::Missing) if actual == expected => MoveState::SourceIntact,
+        _ => MoveState::Uncertain,
+    }
+}
+
+#[cfg(test)]
+mod recycle_transaction_tests {
+    use super::*;
+
+    #[test]
+    fn move_state_requires_source_disappearance_and_matching_payload_identity() {
+        let expected = FileIdentity { volume: 7, index: 19 };
+        assert_eq!(classify_move(EntryState::Missing, EntryState::Identity(expected), expected), MoveState::Moved);
+        assert_eq!(classify_move(EntryState::Identity(expected), EntryState::Missing, expected), MoveState::SourceIntact);
+        assert_eq!(classify_move(EntryState::Missing, EntryState::Identity(FileIdentity { volume: 7, index: 20 }), expected), MoveState::Uncertain);
+        assert_eq!(classify_move(EntryState::Unknown, EntryState::Missing, expected), MoveState::Uncertain);
+        assert_eq!(classify_move(EntryState::Identity(expected), EntryState::Identity(expected), expected), MoveState::Uncertain);
+    }
+
+    #[test]
+    fn recycle_info_v2_roundtrips_absolute_unicode_path_and_size() {
+        let original = Path::new(r"C:\temp\恢复\fixture.bin");
+        let bytes = recycle_info_bytes(12345, original).unwrap();
+        assert_eq!(bytes.len(), 548);
+        assert_eq!(crate::undo::parse_record(&bytes), Some((original.to_string_lossy().into_owned(), 12345)));
+    }
+
+    #[test]
+    fn recycle_info_rejects_relative_and_overlong_paths() {
+        assert!(recycle_info_bytes(1, Path::new(r"relative\fixture.bin")).is_err());
+        let long = PathBuf::from(format!(r"C:\{}\fixture.bin", "x".repeat(260)));
+        assert_eq!(recycle_info_bytes(1, &long).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+/// Delete only this transaction's metadata through its still-exclusive handle.
+/// If the platform refuses cleanup, the harmless orphan is retained.
+fn discard_own_info(file: &File) {
+    #[repr(C)]
+    struct Disposition { delete: u8 }
+    let mut disposition = Disposition { delete: 1 };
+    unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), 4, &mut disposition as *mut _ as *mut _, std::mem::size_of::<Disposition>() as u32);
+    }
+}
+
+fn measure_tree_strict(root: &Path) -> io::Result<util::TreeSize> {
+    fn walk(path: &Path, stats: &mut util::TreeSize, depth: u32) -> io::Result<()> {
+        if depth > 128 { return Err(io::Error::other("目录层级超过 128，保留源路径")); }
+        for entry in std::fs::read_dir(util::long_path(path))? {
+            let entry = entry?;
+            let child = entry.path();
+            let metadata = std::fs::symlink_metadata(&child)?;
+            if metadata.file_attributes() & 0x400 != 0 {
+                // The reparse point itself moves with the root; do not follow it.
+                if metadata.is_dir() { stats.dirs += 1; } else { stats.files += 1; stats.bytes = stats.bytes.saturating_add(metadata.len()); }
+            } else if metadata.is_dir() {
+                stats.dirs += 1;
+                walk(&child, stats, depth + 1)?;
+            } else if metadata.is_file() {
+                stats.files += 1;
+                stats.bytes = stats.bytes.saturating_add(metadata.len());
+            } else {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, format!("不支持的目录项，保留源路径：{}", child.display())));
+            }
+        }
+        Ok(())
+    }
+    let mut stats = util::TreeSize::empty();
+    walk(root, &mut stats, 0)?;
+    Ok(stats)
+}
+
+fn prepare_recycle_source(path: &Path, directory: bool) -> io::Result<(PathBuf, File, FileIdentity, PathBuf)> {
+    const REPARSE_POINT: u32 = 0x400;
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_attributes() & REPARSE_POINT != 0 || meta.is_dir() != directory || (!directory && !meta.is_file()) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "回收入口不接受重解析点或错误的条目类型"));
+    }
+    let canonical = path.canonicalize()?;
+    let raw = canonical.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "回收路径不是有效的 Unicode"))?;
+    let path = PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(raw));
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "回收路径必须是盘符绝对路径"));
+    }
+    let volume = util::volume_of(&path).ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "不支持网络卷回收"))?;
+    let bin = recycle_dir(volume.to_ascii_uppercase()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "本地回收站目录不可用"))?;
+    if std::fs::symlink_metadata(&bin)?.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "回收站目录是重解析点"));
+    }
+    // Do not share writes while the original identity/size is being committed.
+    let source = OpenOptions::new().read(true).access_mode(0x80).share_mode(0x5)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | 0x0020_0000).open(&path)?;
+    let identity = identity_from_file(&source)?;
+    let bin_identity = file_identity(&bin).ok_or_else(|| io::Error::other("无法确认回收站卷身份"))?;
+    if identity.volume != bin_identity.volume || source.metadata()?.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "回收要求同卷普通文件系统条目"));
+    }
+    Ok((path, source, identity, bin))
+}
+
+fn recycle_item(path: &Path, directory: bool, expected_size: Option<u64>) -> io::Result<(PathBuf, Option<util::TreeSize>)> {
+    let (path, source, identity, bin) = prepare_recycle_source(path, directory)?;
+    let metadata = source.metadata()?;
+    let tree_size = if directory {
+        Some(measure_tree_strict(&path)?)
+    } else {
+        None
+    };
+    let size = tree_size.as_ref().map_or(metadata.len(), |stats| stats.bytes);
+    if expected_size.is_some_and(|expected| expected != size) {
+        return Err(io::Error::other("源文件大小自扫描后已改变，保留源文件并跳过"));
+    }
+    let data = recycle_info_bytes(size, &path)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for attempt in 0..100u32 {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("Dustless_{:x}_{nonce:x}_{sequence:x}_{attempt:x}", std::process::id());
+        let payload = bin.join(format!("$R{name}"));
+        match std::fs::symlink_metadata(&payload) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
+        let (info, info_file) = match write_recycle_info(&bin, &name, &data) {
+            Ok(info) => info,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        if entry_state(&path) != EntryState::Identity(identity) {
+            discard_own_info(&info_file);
+            return Err(io::Error::other("移动前源路径身份变化，保留源文件"));
+        }
+        let from = util::wide(&util::long_path(&path).to_string_lossy());
+        let to = util::wide(&util::long_path(&payload).to_string_lossy());
+        // Same-volume rename with no replacement/copy flag: never overwrite a
+        // raced target, never fall through to a cross-volume copy/delete.
+        let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0;
+        let move_error = io::Error::last_os_error();
+        match classify_move(entry_state(&path), entry_state(&payload), identity) {
+            MoveState::Moved => return Ok((payload, tree_size)),
+            MoveState::SourceIntact => {
+                discard_own_info(&info_file);
+                return Err(if moved { io::Error::other("移动返回成功但源仍在，源文件保留") } else { move_error });
+            }
+            MoveState::Uncertain => return Err(io::Error::other(format!(
+                "回收状态不确定，保留全部状态供恢复：source={}，I={}，R={}，API成功={moved}",
+                path.display(), info.display(), payload.display()
+            ))),
         }
     }
-    // $R 前缀是 Explorer 认的数据文件名；$I 与它同名，只换前缀
-    let r_name = format!("$R{name}");
-    let target = bin.join(&r_name);
-    let info = write_recycle_info(&bin, &name, bytes, path)?;
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "无法分配无冲突回收站条目，源文件保留"))
+}
 
-    let moved = unsafe {
-        MoveFileExW(
-            util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
-            util::wide(&util::long_path(&target).to_string_lossy()).as_ptr(),
-            MOVEFILE_WRITE_THROUGH,
-        )
-    } != 0;
-    if !moved {
-        let err = std::io::Error::last_os_error();
-        let _ = std::fs::remove_file(util::long_path(&info));
-        return Err(format!("移进回收站失败（{err}）：{}", path.display()));
-    }
+/// Move one file into the local Recycle Bin using a durable, collision-safe
+/// $I/$R pair. The source is retained unless both metadata and same-volume move
+/// succeed and the resulting file identity is verified.
+pub fn recycle_file(path: &Path, size: u64) -> io::Result<PathBuf> {
+    recycle_item(path, false, Some(size)).map(|(payload, _)| payload)
+}
+
+/// Move a complete directory into the local Recycle Bin as one same-volume
+/// rename. The tree is counted while a root handle prevents concurrent writes;
+/// an incomplete count or ambiguous move leaves its metadata and source state.
+pub fn recycle_tree(path: &Path, _count_first: bool) -> Result<PurgeReport, String> {
+    let started = std::time::Instant::now();
+    let (target, stats) = recycle_item(path, true, None)
+        .map_err(|error| format!("回收失败；源或可恢复状态已保留：{error}"))?;
+    let stats = stats.ok_or_else(|| "目录回收没有生成统计信息；回收项保留".to_string())?;
     Ok(PurgeReport {
         mode: "recycle".into(),
-        files,
-        dirs,
-        bytes,
+        files: stats.files,
+        dirs: stats.dirs,
+        bytes: stats.bytes,
         failed: Vec::new(),
         recoverable: true,
         where_to: target.to_string_lossy().into_owned(),
         elapsed_ms: started.elapsed().as_millis() as u64,
-        note: "整目录一次 rename，没有逐文件 IO".into(),
+        note: "同卷事务改名，$I 落盘并通过文件身份核验".into(),
         one_shot: true,
     })
 }

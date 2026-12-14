@@ -86,7 +86,10 @@ const CHROMIUM_PROFILE_CACHES: &[&str] = &[
 ];
 
 /// Opera 目录结构和 Chromium 不一样，单独列。
-const OPERA_CACHES: &[&str] = &["Opera Software\\Opera Stable\\Cache", "Opera Software\\Opera GX Stable\\Cache"];
+const OPERA_CACHES: &[&str] = &[
+    "Opera Software\\Opera Stable\\Cache",
+    "Opera Software\\Opera GX Stable\\Cache",
+];
 
 pub(crate) fn append_app_rules(plan: &mut CleanupPlan) {
     for (variable, relative) in APP_RULES {
@@ -167,25 +170,8 @@ pub(crate) fn append_browser_rules(plan: &mut CleanupPlan) {
 }
 
 fn add_chromium_profile_caches(plan: &mut CleanupPlan, user_data: &Path) {
-    let Ok(entries) = std::fs::read_dir(user_data) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let is_profile = name == "default"
-            || name.starts_with("profile ")
-            || name == "guest profile"
-            || name == "system profile";
-        if is_profile {
-            for cache in CHROMIUM_PROFILE_CACHES {
-                plan.add_folder(&entry.path().join(cache));
-            }
-        } else if name == "shadercache" || name == "grshadercache" {
-            plan.add_folder(&entry.path());
-        }
+    for path in chromium_cache_dirs(user_data) {
+        plan.add_folder(&path);
     }
 }
 
@@ -217,4 +203,144 @@ mod tests {
             assert!(!relative.contains(".."), "{relative} 不该跳出父目录");
         }
     }
+}
+#[derive(Clone)]
+pub(crate) struct CacheGroup {
+    pub name: &'static str,
+    pub dirs: Vec<PathBuf>,
+}
+/// Reuse the desktop cleaner's audited cache definitions, grouped by application.
+/// Discovery only tests these known paths; it never treats whole application data as cache.
+pub(crate) fn list_application_caches() -> Vec<CacheGroup> {
+    let mut groups: std::collections::BTreeMap<&'static str, Vec<PathBuf>> = Default::default();
+    const BROWSERS: [&str; 10] = [
+        "Google Chrome",
+        "Microsoft Edge",
+        "Brave",
+        "Vivaldi",
+        "360Chrome",
+        "360ChromeX",
+        "QQBrowser",
+        "SogouExplorer",
+        "Yandex",
+        "Chromium",
+    ];
+    for (index, relative) in CHROMIUM_USER_DATA.iter().enumerate() {
+        if let Some(root) = env_path("LOCALAPPDATA", relative) {
+            groups
+                .entry(BROWSERS[index])
+                .or_default()
+                .extend(chromium_cache_dirs(&root));
+        }
+    }
+    for (name, relative) in [("Opera", OPERA_CACHES[0]), ("Opera GX", OPERA_CACHES[1])] {
+        if let Some(dir) = env_path("APPDATA", relative) {
+            groups.entry(name).or_default().push(dir);
+        }
+    }
+    if let Some(root) = env_path("LOCALAPPDATA", r"Mozilla\Firefox\Profiles") {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    groups.entry("Mozilla Firefox").or_default().extend([
+                        entry.path().join("cache2"),
+                        entry.path().join("startupCache"),
+                    ]);
+                }
+            }
+        }
+    }
+    for (variable, relative) in APP_RULES {
+        // The existing broad app option includes diagnostics and shell stores too.
+        // Only explicit cache-directory definitions enter the recommendation list.
+        let leaf = relative
+            .rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(leaf.as_str(), "cache" | "webcache") {
+            continue;
+        }
+        let name = if relative.starts_with(r"Netease\CloudMusic") {
+            "网易云音乐"
+        } else if relative.contains("QQMusic") {
+            "QQ 音乐"
+        } else if relative.starts_with("KuGou8") {
+            "酷狗音乐"
+        } else if relative.contains("QQLive") {
+            "腾讯视频"
+        } else if relative.starts_with("IQIYI") {
+            "爱奇艺"
+        } else if relative.starts_with("Youku") {
+            "优酷"
+        } else if relative.to_ascii_lowercase().starts_with("bilibili") {
+            "哔哩哔哩"
+        } else if relative.contains("BaiduYunGuanjia") {
+            "百度网盘"
+        } else if relative.starts_with("aDrive") {
+            "阿里云盘"
+        } else if relative.starts_with("Quark") {
+            "夸克网盘"
+        } else if relative.starts_with("DingTalk") {
+            "钉钉"
+        } else if relative.starts_with("LarkShell") {
+            "飞书"
+        } else if relative.contains("WeMeet") {
+            "腾讯会议"
+        } else if relative.contains("WXWork") {
+            "企业微信"
+        } else if relative.starts_with("Kingsoft") {
+            "WPS Office"
+        } else if relative.starts_with("Battle.net") || relative.contains("Blizzard Entertainment")
+        {
+            "Battle.net"
+        } else if relative.contains("WeGame") {
+            "WeGame"
+        } else {
+            continue;
+        };
+        if let Some(path) = env_path(variable, relative) {
+            groups.entry(name).or_default().push(path);
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(name, mut dirs)| {
+            dirs.retain(|p| {
+                std::fs::symlink_metadata(p).is_ok_and(|m| {
+                    use std::os::windows::fs::MetadataExt;
+                    m.is_dir() && m.file_attributes() & 0x400 == 0
+                })
+            });
+            dirs.sort();
+            dirs.dedup();
+            (!dirs.is_empty()).then_some(CacheGroup { name, dirs })
+        })
+        .collect()
+}
+fn chromium_cache_dirs(user_data: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(user_data) else {
+        return dirs;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name == "default"
+            || name.starts_with("profile ")
+            || name == "guest profile"
+            || name == "system profile"
+        {
+            dirs.extend(
+                CHROMIUM_PROFILE_CACHES
+                    .iter()
+                    .map(|cache| entry.path().join(cache)),
+            );
+        } else if name == "shadercache" || name == "grshadercache" {
+            dirs.push(entry.path());
+        }
+    }
+    dirs
 }

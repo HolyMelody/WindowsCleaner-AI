@@ -1,663 +1,238 @@
-// 自定义清理（自度）：我的路径 / AI 专清 / 规则库，三个 tab。
-// 每条规则一张大卡，写明会动哪里；推荐标绿、谨慎标黄、危险标红。
+import { ListView, CheckBox, LineEdit, ComboBox, TextEdit } from "std-widgets.slint";
 import { T } from "theme.slint";
-import { CleanRow, ZPath } from "types.slint";
-import "../fonts/ui-serif.ttf";
-
-component Tick inherits Rectangle {
-    in property <bool> on: false;
-    in property <bool> dim: false;
-    in property <bool> partial: false;
-
-    width: 16px;
-    height: 16px;
-    border-radius: 3px;
-    border-width: 1px;
-    border-color: root.dim ? #DCD8D1 : (root.on ? T.accent : #C9C4BB);
-    background: root.on && !root.dim ? T.accent : transparent;
-
-    Path {
-        visible: root.on && !root.dim;
-        width: 16px;
-        height: 16px;
-        viewbox-width: 14;
-        viewbox-height: 14;
-        commands: "M 3.4 7.2 L 5.9 9.6 L 10.6 4.4";
-        fill: transparent;
-        stroke: #FAF9F7;
-        stroke-width: 1.5px;
+import { CleanRow, RuleRow, ZPath } from "types.slint";
+component Label inherits Text { font-family: "Microsoft YaHei"; font-size: 14px; color: T.ink; }
+component Action inherits Rectangle {
+    in property <string> text; in property <bool> enabled: true;
+    in property <bool> primary: false; in property <bool> selected: false;
+    in property <bool> quiet: false; in property <bool> align-left: false;
+    callback clicked();
+    min-width: 64px; height: 36px; border-radius: 6px;
+    background: !root.enabled ? T.soft : root.primary ? T.accent : root.selected ? T.selected : hit.has-hover ? T.soft : root.quiet ? transparent : #FFFFFF;
+    border-width: key.has-focus ? 2px : root.quiet ? 0px : 1px;
+    border-color: key.has-focus ? T.accent : root.selected ? T.accent : T.hair;
+    accessible-role: button; accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: key;
+    Label {
+        x: 12px; width: parent.width - 24px; height: parent.height; text: root.text;
+        color: !root.enabled ? T.ink-3 : root.primary ? #FFFFFF : root.selected ? T.accent : T.ink;
+        font-weight: root.selected || root.primary ? 600 : 400;
+        horizontal-alignment: root.align-left ? TextHorizontalAlignment.left : TextHorizontalAlignment.center; vertical-alignment: center; overflow: elide;
     }
-    Rectangle {
-        visible: root.partial && !root.on && !root.dim;
-        x: 3px; y: 7px; width: 10px; height: 2px; background: T.accent;
+    hit := TouchArea { enabled: root.enabled; clicked => { key.focus(); root.clicked(); } }
+    key := FocusScope { width: 0px; enabled: root.enabled;
+        key-pressed(event) => { if event.text == " " || event.text == "\n" { root.clicked(); return accept; } return reject; }
+    }
+}
+component AppChoice inherits Rectangle {
+    in property <RuleRow> item; callback picked();
+    height: 68px; border-radius: 6px;
+    background: root.item.checked ? T.selected : hit.has-hover ? T.soft : transparent;
+    border-width: key.has-focus ? 2px : 0px; border-color: T.accent;
+    forward-focus: key; accessible-role: button; accessible-label: item.title + ", " + item.note;
+    accessible-checkable: true; accessible-checked: root.item.checked;
+    accessible-action-default => { root.picked(); }
+    Rectangle { x: 0px; y: 12px; width: 3px; height: parent.height - 24px; background: root.item.checked ? T.accent : transparent; }
+    VerticalLayout { padding-left: 14px; padding-right: 10px; padding-top: 9px; padding-bottom: 9px; spacing: 3px;
+        Label { text: root.item.title; height: 20px; font-size: 14px; font-weight: root.item.checked ? 600 : 400; overflow: elide; }
+        Label { text: root.item.size; font-size: 13px; font-weight: 600; color: T.accent; overflow: elide; }
+        Label { text: root.item.note; font-size: 12px; color: T.ink-2; overflow: elide; }
+    }
+    hit := TouchArea { clicked => { key.focus(); root.picked(); } }
+    key := FocusScope { width: 0px;
+        key-pressed(event) => { if event.text == " " || event.text == "\n" { root.picked(); return accept; } return reject; }
     }
 }
 
-component SmallBtn inherits Rectangle {
-    in property <string> label: "";
-    in property <bool> primary: false;
-    callback act();
 
-    height: 30px;
-    width: 92px;
-    border-radius: 3px;
-    border-width: 1px;
-    border-color: root.primary ? T.ink : (hit.has-hover ? T.ink : T.hair);
-    background: root.primary ? T.ink : (hit.has-hover ? T.hair-2 : transparent);
-
-    Text {
-        width: parent.width;
-        height: parent.height;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: root.label;
-        color: root.primary ? T.paper : T.ink-2;
-        font-size: 12px;
-        letter-spacing: 1px;
+component RuleCard inherits Rectangle {
+    in property <RuleRow> item; in property <bool> busy: false; in property <bool> preview: false;
+    callback toggle(string); callback details(string);
+    height: 104px; background: root.item.checked ? T.selected : #FFFFFF;
+    HorizontalLayout { padding: 12px; spacing: 12px;
+        CheckBox { checked: root.item.checked; enabled: !root.item.danger && !root.busy && !root.preview; accessible-label: root.item.title; toggled => { root.toggle(root.item.id); } }
+        VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
+            HorizontalLayout { height: 22px; spacing: 12px;
+                Label { text: root.item.title; font-size: 15px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                Label { text: root.item.size; font-size: 14px; font-weight: 600; color: T.accent; }
+            }
+            Label { text: root.item.note; height: 32px; font-size: 13px; color: T.ink-2; wrap: word-wrap; overflow: elide; }
+            HorizontalLayout { height: 26px; spacing: 8px;
+                Label { text: root.item.danger ? "不可清理" : root.item.tier == 0 ? "建议清理" : "默认保留 · 需确认"; color: root.item.danger || root.item.tier > 0 ? T.caution : T.accent; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                Label { text: root.item.status; horizontal-stretch: 1; min-width: 0px; color: T.ink-2; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                Action { text: "查看范围"; width: 88px; height: 28px; quiet: true; clicked => { root.details(root.item.id); } }
+            }
+        }
     }
-    hit := TouchArea { clicked => { root.act(); } }
+    Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: T.hair; }
 }
-
-// 一条 tab：字 + 计数 + 底下那道会长的线
-component TabBtn inherits Rectangle {
-    in property <string> label: "";
-    in property <int> count: -1;
-    in property <bool> active: false;
-    callback picked();
-
-    width: txt.width + (cnt.visible ? cnt.width + 8px : 0px) + 32px;
-    height: 44px;
-    background: transparent;
-
-    txt := Text {
-        x: 16px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.label;
-        color: root.active ? T.ink : T.ink-3;
-        font-size: 14px;
-        letter-spacing: 2px;
-        font-family: "OmniSerif";
-    }
-    cnt := Text {
-        visible: root.count >= 0;
-        x: txt.width + 24px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.count >= 0 ? root.count : "";
-        color: root.active ? T.ink-3 : T.ink-4;
-        font-size: 11px;
-    }
-    Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        x: 16px;
-        width: root.active ? txt.width + 4px : 0px;
-        background: T.ink;
-        animate width { duration: 180ms; easing: ease-out; }
-    }
-    TouchArea { clicked => { root.picked(); } }
-}
-
-// 卡片左边那道色条
-component TierBar inherits Rectangle {
-    in property <int> tier: 1;
-    width: 3px;
-    background: root.tier == 0 ? #3F7A54 : (root.tier == 2 ? #B4792C : (root.tier == 3 ? #A6402C : #D6D2CB));
-}
-
-component TierTag inherits Rectangle {
-    in property <int> tier: 1;
-    visible: root.tier != 1;
-    width: tag.width + 14px;
-    height: 18px;
-    border-radius: 2px;
-    background: root.tier == 0 ? #EAF1EB : (root.tier == 2 ? #F5EEDF : #F6E7E3);
-    tag := Text {
-        x: 7px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.tier == 0 ? "推荐" : (root.tier == 2 ? "谨慎" : "危险");
-        color: root.tier == 0 ? #3F7A54 : (root.tier == 2 ? #9A6520 : #A6402C);
-        font-size: 10px;
-        letter-spacing: 1px;
-    }
-}
-
 export component ZiduPane inherits Rectangle {
     background: T.paper;
-
-    in property <[ZPath]> paths: [];
-    in property <[CleanRow]> ai-rows: [];
-    in property <[CleanRow]> rules: [];
-    in property <int> rule-selection-state: 0; // 0 未选，1 部分，2 全选
-    in property <bool> busy: false;
-    in property <int> rule-total: 0;
-    in property <float> progress: 0;
-    in property <string> hint: "";
-    in property <string> total: "—";
-    in property <int> count: 0;
-    in property <string> scanned: "未量";
-    in-out property <bool> pattern-on: false;
-    in-out property <string> pattern-text: "";
-    in-out property <int> tab: 0;
-    // 规则库内部的分类筛选：0 全部，1 Windows，2 浏览器，3 应用，4 工具，5 其他。
-    in-out property <int> rule-cat: 0;
-
-    callback add-dir();
-    callback add-file();
-    callback add-pattern(string);
-    callback pattern-cancel();
-    callback toggle-path(int);
-    callback toggle-ai(int);
-    callback toggle-rule(int);
-    callback remove(int);
-    callback scan();
-    callback run();
-    callback import-ai();
-    callback pick-cat(int);
-    callback select-visible-rules();
-
-    VerticalLayout {
-        x: 40px;
-        width: parent.width - 80px;
-        height: parent.height;
-        padding-top: 20px;
-        padding-bottom: 16px;
-        spacing: 0px;
-
-        // ── 标题 ──
-        HorizontalLayout {
-            height: 40px;
-            spacing: 14px;
-            Text {
-                text: "自定义清理";
-                color: T.ink;
-                font-size: 28px;
-                font-family: "OmniSerif";
-                letter-spacing: 5px;
-                vertical-alignment: center;
+    in property <[ZPath]> paths: []; in property <[CleanRow]> ai-rows: [];
+    in property <[RuleRow]> rules: []; in property <[RuleRow]> applications: []; in property <[RuleRow]> review-rows: [];
+    in property <string> active-app: ""; in property <string> active-summary: "";
+    in property <string> detected: "待扫描"; in property <string> recommended: "待扫描"; in property <string> measure-state: "";
+    in property <bool> ready: false; in property <bool> preview: false; in property <bool> measuring: false;
+    in-out property <string> rule-search: ""; in-out property <bool> detail-on: false; in-out property <bool> review-on: false;
+    in property <string> detail-title: ""; in property <string> detail-text: "";
+    in property <int> rule-selection-state: 0; in property <string> rule-visible-summary: "";
+    in property <bool> busy: false; in property <int> rule-total: 0; in property <float> progress: 0;
+    in property <string> hint: ""; in property <string> total: "—"; in property <int> count: 0;
+    in property <string> scanned: "未测量"; in-out property <bool> pattern-on: false;
+    in-out property <string> pattern-text: ""; in-out property <int> tab: 2;
+    in-out property <int> rule-cat: 0; in-out property <bool> rules-selected-only: false;
+    in property <int> library-view: 0; in property <int> sort: 0;
+    callback add-dir(); callback add-file(); callback add-pattern(string); callback pattern-cancel();
+    callback toggle-path(int); callback toggle-ai(int); callback toggle-rule(string);
+    callback search-rules(string); callback expand-rule-group(string); callback pick-app(string); callback rule-details(string);
+    callback cancel-task(); callback remove(int); callback scan(); callback run(); callback import-ai();
+    callback pick-cat(int); callback pick-selected-only(bool); callback select-visible-rules();
+    callback pick-view(int); callback pick-sort(int);
+    if !root.detail-on && !root.review-on : VerticalLayout {
+        width: root.width; height: root.height;
+        padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 12px; spacing: 8px;
+        HorizontalLayout { height: 48px; spacing: 12px;
+            VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
+                Label { text: root.tab == 0 ? "自定义清理" : "应用清理"; font-size: 24px; font-weight: 700; }
+                Label { text: root.preview ? "只读预览 · 不执行扫描或清理" : root.busy ? root.hint : root.measure-state; color: T.ink-2; font-size: 12px; overflow: elide; }
             }
-            Text {
-                text: "随其心净，则佛土净";
-                color: T.ink-4;
-                font-size: 11px;
-                font-family: "OmniSerif";
-                letter-spacing: 1.5px;
-                vertical-alignment: center;
+            Action { text: "覆盖说明"; width: 88px; quiet: true; clicked => { root.rule-details("coverage"); } }
+            Action { text: root.busy ? "停止任务" : "扫描清理建议"; width: 136px; primary: !root.busy; enabled: root.ready && !root.preview; clicked => { if root.busy { root.cancel-task(); } else { root.scan(); } } }
+        }
+        HorizontalLayout { height: 56px; spacing: 0px;
+            VerticalLayout { horizontal-stretch: 1; padding-left: 10px; spacing: 5px;
+                Label { text: "发现范围"; font-size: 12px; color: T.ink-2; }
+                Label { text: root.detected; font-size: 18px; font-weight: 600; overflow: elide; }
             }
-            Rectangle { horizontal-stretch: 1; }
-            SmallBtn {
-                label: root.busy ? "量体积中" : "量体积";
-                primary: false;
-                act => { if (!root.busy) { root.scan(); } }
+            Rectangle { width: 1px; height: 38px; background: T.hair; }
+            VerticalLayout { horizontal-stretch: 1; padding-left: 18px; spacing: 5px;
+                Label { text: "建议清理"; font-size: 12px; color: T.accent; }
+                Label { text: root.recommended; font-size: 18px; font-weight: 600; color: T.accent; overflow: elide; }
+            }
+            Rectangle { width: 1px; height: 38px; background: T.hair; }
+            VerticalLayout { horizontal-stretch: 1; padding-left: 18px; spacing: 5px;
+                Label { text: "本次已选"; font-size: 12px; color: T.ink-2; }
+                Label { text: root.count + " 项"; font-size: 18px; font-weight: 600; }
             }
         }
-
-        Rectangle { height: 6px; }
-
-        // ── 三个 tab，切换时底下那道线滑过去 ──
-        Rectangle { height: 1px; background: T.hair; }
-        HorizontalLayout {
-            height: 44px;
-            spacing: 4px;
-            TabBtn { label: "我的路径"; count: root.paths.length; active: root.tab == 0; picked => { root.tab = 0; } }
-            TabBtn { label: "AI 专清"; count: root.ai-rows.length; active: root.tab == 1; picked => { root.tab = 1; } }
-            TabBtn { label: "规则库"; count: root.rule-total; active: root.tab == 2; picked => { root.tab = 2; } }
+        HorizontalLayout { height: 36px; spacing: 6px;
+            Action { text: "推荐清理"; width: 100px; selected: root.tab == 2 && root.library-view == 0; clicked => { root.tab = 2; root.pick-view(0); } }
+            Action { text: "全部应用"; width: 100px; selected: root.tab == 2 && root.library-view == 1; clicked => { root.tab = 2; root.pick-view(1); } }
+            Action { text: "残留线索"; width: 100px; selected: root.tab == 2 && root.library-view == 2; clicked => { root.tab = 2; root.pick-view(2); } }
+            Action { text: "已选清单"; width: 100px; selected: root.tab == 2 && root.library-view == 3; clicked => { root.tab = 2; root.pick-view(3); } }
             Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: root.hint;
-                color: T.ink-3;
-                font-size: 11px;
-                vertical-alignment: center;
-                overflow: elide;
-                max-width: 340px;
-            }
+            Action { text: "自定义路径"; width: 108px; selected: root.tab == 0; quiet: root.tab != 0; clicked => { root.tab = 0; } }
         }
-        Rectangle { height: 1px; background: T.hair; }
-
-        Rectangle { height: 14px; }
-
-        // ── tab 0：我的路径 ──
-        if root.tab == 0 : VerticalLayout {
-            width: parent.width;
-            vertical-stretch: 1;
-            spacing: 10px;
-
-            HorizontalLayout {
-                width: parent.width;
-                height: 30px;
-                spacing: 10px;
-                Text {
-                    text: "目录、单个文件、通配都行；勾了的才清。";
-                    color: T.ink-3;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    overflow: elide;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SmallBtn { label: "＋ 目录"; act => { if (!root.busy) { root.add-dir(); } } }
-                SmallBtn { label: "＋ 文件"; act => { if (!root.busy) { root.add-file(); } } }
-                SmallBtn { label: "＋ 通配"; act => { if (!root.busy) { root.pattern-on = !root.pattern-on; } } }
+        if root.tab == 2 && root.library-view != 3 : VerticalLayout { vertical-stretch: 1; min-height: 0px; spacing: 8px;
+            HorizontalLayout { height: 36px; spacing: 8px;
+                LineEdit { text <=> root.rule-search; placeholder-text: "搜索应用、数据或路径"; horizontal-stretch: 1; min-width: 100px; edited(text) => { root.search-rules(text); } }
+                ComboBox { width: 110px; model: ["全部类型", "Windows", "浏览器", "应用", "工具", "其他", "AI 应用"]; current-index: root.rule-cat; selected(value) => { root.rule-cat = self.current-index; root.pick-cat(self.current-index); } }
+                ComboBox { width: 136px; model: ["建议量优先", "发现量优先", "应用名称"]; current-index: root.sort; selected(value) => { root.pick-sort(self.current-index); } }
             }
-
-            if root.pattern-on : Rectangle {
-                height: 40px;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: T.hair;
-                background: T.card;
-
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 12px;
-                    spacing: 10px;
-                    Text {
-                        text: "路径";
-                        color: T.ink-4;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                    input := TextInput {
-                        text <=> root.pattern-text;
-                        font-size: 12.5px;
-                        color: T.ink;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        single-line: true;
-                    }
-                    Text {
-                        text: "确定";
-                        color: ok-hit.has-hover ? T.ink : T.accent;
-                        font-size: 12px;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                        ok-hit := TouchArea { clicked => { root.add-pattern(root.pattern-text); } }
-                    }
-                    Text {
-                        text: "取消";
-                        color: T.ink-3;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        TouchArea { clicked => { root.pattern-cancel(); } }
-                    }
-                }
+            HorizontalLayout { height: 32px; spacing: 8px;
+                Label { text: root.library-view == 2 ? "只读线索：未确认卸载，不批量删除注册表或应用数据。" : root.rule-visible-summary; color: T.ink-2; font-size: 12px; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; }
+                if root.library-view == 1 : Action { text: "导入建议"; width: 88px; height: 32px; enabled: !root.busy && !root.preview; clicked => { root.import-ai(); } }
+                if root.library-view != 2 : Action { text: root.rule-selection-state == 2 ? "取消筛选内建议" : "选择筛选内建议"; width: 150px; height: 32px; enabled: root.ready && !root.busy && root.rule-selection-state >= 0; clicked => { root.select-visible-rules(); } }
             }
-
-            Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-                background: transparent;
-
-                if root.paths.length == 0 : Text {
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    text: "还没有路径。点「＋ 目录」挑一个，往后就能一键扫干净。";
-                    color: T.ink-4;
-                    font-size: 12.5px;
-                }
-
-                pflick := Flickable {
-                    width: parent.width;
-                    height: parent.height;
-                    interactive: true;
-                    viewport-width: self.width;
-                    viewport-height: max(62px * root.paths.length, self.height);
-
-                    VerticalLayout {
-                        width: pflick.viewport-width;
-                        height: max(62px * root.paths.length, pflick.height);
-                        spacing: 6px;
-
-                        for p[i] in root.paths : Rectangle {
-                            height: 56px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: phit.has-hover ? #DCD8D1 : T.hair-2;
-                            background: T.card;
-
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                spacing: 12px;
-
-                                Tick { on: p.checked; }
-                                Text {
-                                    text: p.is-file ? "文件" : "目录";
-                                    color: T.ink-4;
-                                    font-size: 10px;
-                                    min-width: 26px;
-                                    vertical-alignment: center;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: p.path;
-                                        color: p.checked ? T.ink : T.ink-3;
-                                        font-size: 13.5px;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: p.note;
-                                        color: T.ink-4;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                }
-                                Text {
-                                    text: p.size;
-                                    color: T.ink;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    min-width: 68px;
-                                    horizontal-alignment: right;
-                                }
-                                Text {
-                                    text: "移除";
-                                    color: rm-hit.has-hover ? T.zhu : T.ink-4;
-                                    font-size: 11.5px;
-                                    vertical-alignment: center;
-                                    rm-hit := TouchArea { clicked => { if (!root.busy) { root.remove(i); } } }
-                                }
-                            }
-                            phit := TouchArea { clicked => { if (!root.busy) { root.toggle-path(i); } } }
+            HorizontalLayout { vertical-stretch: 1; min-height: 100px; spacing: 12px;
+                Rectangle { width: root.width < 820px ? 208px : 248px; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair; clip: true;
+                    VerticalLayout { padding: 8px; spacing: 4px;
+                        Label { text: root.applications.length + " 个应用分组"; height: 26px; font-size: 12px; color: T.ink-2; vertical-alignment: center; }
+                        apps-list := ListView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
+                            for app in root.applications : AppChoice { width: apps-list.visible-width; item: app; picked => { root.pick-app(app.id); } }
                         }
                     }
                 }
-            }
-        }
-
-        // ── tab 1：AI 专清 ──
-        if root.tab == 1 : VerticalLayout {
-            width: parent.width;
-            vertical-stretch: 1;
-            spacing: 10px;
-
-            HorizontalLayout {
-                width: parent.width;
-                height: 30px;
-                spacing: 10px;
-                Text {
-                    text: "各家 AI 的缓存与日志；会话、模型权重不碰。";
-                    color: T.ink-3;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    overflow: elide;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SmallBtn { label: "导入 AI 建议"; act => { if (!root.busy) { root.import-ai(); } } }
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-
-                if root.ai-rows.length == 0 : Text {
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    text: "没认出本机有 AI 工具。可以点「导入 AI 建议」读一份建议清单。";
-                    color: T.ink-4;
-                    font-size: 12.5px;
-                }
-
-                aflick := Flickable {
-                    width: parent.width;
-                    height: parent.height;
-                    interactive: true;
-                    viewport-width: self.width;
-                    viewport-height: max(74px * root.ai-rows.length, self.height);
-
-                    VerticalLayout {
-                        width: aflick.viewport-width;
-                        height: max(74px * root.ai-rows.length, aflick.height);
-                        spacing: 6px;
-
-                        for a[i] in root.ai-rows : Rectangle {
-                            height: 68px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: ahit.has-hover ? #DCD8D1 : T.hair-2;
-                            background: T.card;
-
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                spacing: 12px;
-
-                                Tick { on: a.checked; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 4px;
-                                    horizontal-stretch: 1;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Text {
-                                            text: a.title;
-                                            color: T.ink;
-                                            font-size: 13.5px;
+                Rectangle { horizontal-stretch: 1; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair; clip: true;
+                    VerticalLayout { spacing: 0px;
+                        VerticalLayout { padding: 12px; spacing: 4px; height: 64px;
+                            Label { text: root.active-app; font-size: 18px; font-weight: 600; overflow: elide; }
+                            Label { text: root.active-summary; font-size: 12px; color: T.ink-2; wrap: word-wrap; overflow: elide; }
+                        }
+                        Rectangle { height: 1px; background: T.hair; }
+                        Rectangle { vertical-stretch: 1;
+                            if root.rules.length == 0 : Label { x: 16px; width: parent.width - 32px; height: parent.height; text: !root.ready ? "正在后台准备应用范围…" : root.library-view == 0 ? "没有已核实的清理建议。可扫描或到全部应用查看需确认的数据。" : root.library-view == 2 ? "暂未发现明确的失效安装记录线索；不代表没有目录残留。" : "没有匹配内容。试试清除搜索或分类筛选。"; font-size: 14px; color: T.ink-2; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+                            rules-list := ListView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
+                                in property <string> list-key: root.active-app + root.rule-search + root.rule-cat + root.library-view;
+                                changed list-key => { self.viewport-y = 0px; }
+                                for r in root.rules : Rectangle { height: r.kind == 1 ? 40px : 120px; width: rules-list.visible-width;
+                                    if r.kind == 1 : Rectangle { width: parent.width; height: parent.height; background: T.soft;
+                                        HorizontalLayout { padding-left: 4px; padding-right: 12px; spacing: 8px;
+                                            Action { text: (r.expanded ? "−  " : "+  ") + r.title; quiet: true; align-left: true; horizontal-stretch: 1; clicked => { root.expand-rule-group(r.id); } }
+                                            Label { text: r.size; font-size: 12px; color: T.ink-2; vertical-alignment: center; }
                                         }
-                                        TierTag { tier: a.tier; }
                                     }
-                                    Text {
-                                        text: a.note;
-                                        color: T.ink-4;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                }
-                                Text {
-                                    text: a.size;
-                                    color: T.ink-2;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    min-width: 68px;
-                                    horizontal-alignment: right;
+                                    if r.kind == 2 : RuleCard { width: parent.width; item: r; busy: root.busy; preview: root.preview; toggle(id) => { root.toggle-rule(id); } details(id) => { root.rule-details(id); } }
                                 }
                             }
-                            ahit := TouchArea { clicked => { if (!root.busy) { root.toggle-ai(i); } } }
                         }
                     }
                 }
+            }
+            Label { text: "建议批选仅作用于当前筛选命中的低风险项（含其他应用）；账户、历史、设置和未知用途默认保留。"; font-size: 12px; color: T.ink-2; wrap: word-wrap; }
+        }
+        if root.tab == 2 && root.library-view == 3 : Rectangle { vertical-stretch: 1; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair;
+            if root.review-rows.length == 0 : Label { width: parent.width; height: parent.height; text: "还没有选择任何内容。推荐项目也需要你主动选择。"; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+            selected-list := ListView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
+            for item in root.review-rows : RuleCard { width: selected-list.visible-width; item: item; busy: root.busy; preview: root.preview; toggle(id) => { root.toggle-rule(id); } details(id) => { root.rule-details(id); } }
             }
         }
-
-        // ── tab 2：规则库 ──
-        if root.tab == 2 : VerticalLayout {
-            width: parent.width;
-            vertical-stretch: 1;
-            spacing: 10px;
-
-            HorizontalLayout {
-                width: parent.width;
-                height: 30px;
-                spacing: 14px;
-                Text {
-                    text: "绿标可放心，黄标看一眼，红标只读。";
-                    color: T.ink-3;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    overflow: elide;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text { text: "推荐"; color: #3F7A54; font-size: 11px; vertical-alignment: center; }
-                Text { text: "谨慎"; color: #9A6520; font-size: 11px; vertical-alignment: center; }
-                Text { text: "危险"; color: #A6402C; font-size: 11px; vertical-alignment: center; }
-                Rectangle { width: 8px; }
-                Rectangle {
-                    width: 176px; height: 28px;
-                    HorizontalLayout {
-                        spacing: 7px;
-                        Tick { on: root.rule-selection-state == 2; partial: root.rule-selection-state == 1; }
-                        Text {
-                            text: root.rule-selection-state == 2 ? "可批选项已全选 · 清空" :
-                                  (root.rule-selection-state == 1 ? "可批选项部分已选 · 全选" : "可批选项未选 · 全选");
-                            color: T.ink-3; font-size: 11px; vertical-alignment: center;
-                        }
-                    }
-                    TouchArea { clicked => { if (!root.busy) { root.select-visible-rules(); } } }
-                }
+        if root.tab == 0 : VerticalLayout { vertical-stretch: 1; spacing: 10px;
+            HorizontalLayout { height: 36px; spacing: 8px;
+                Label { text: "用户指定范围，单独计量"; font-size: 13px; horizontal-stretch: 1; vertical-alignment: center; }
+                Action { text: "添加目录"; width: 96px; enabled: !root.busy && !root.preview; clicked => { root.add-dir(); } }
+                Action { text: "添加文件"; width: 96px; enabled: !root.busy && !root.preview; clicked => { root.add-file(); } }
+                Action { text: "添加通配"; width: 96px; enabled: !root.busy && !root.preview; clicked => { root.pattern-on = !root.pattern-on; } }
             }
-
-            // 规则库第二层：Winapp2 五个大类。切到哪一类只留哪一类的卡，
-            // 勾选与体积都按 key 走，不因筛选而串位。
-            Rectangle { height: 1px; background: T.hair; }
-            HorizontalLayout {
-                width: parent.width;
-                height: 40px;
-                spacing: 2px;
-                TabBtn { height: 38px; label: "全部"; active: root.rule-cat == 0; picked => { root.rule-cat = 0; root.pick-cat(0); } }
-                TabBtn { height: 38px; label: "Windows"; active: root.rule-cat == 1; picked => { root.rule-cat = 1; root.pick-cat(1); } }
-                TabBtn { height: 38px; label: "浏览器"; active: root.rule-cat == 2; picked => { root.rule-cat = 2; root.pick-cat(2); } }
-                TabBtn { height: 38px; label: "应用"; active: root.rule-cat == 3; picked => { root.rule-cat = 3; root.pick-cat(3); } }
-                TabBtn { height: 38px; label: "工具"; active: root.rule-cat == 4; picked => { root.rule-cat = 4; root.pick-cat(4); } }
-                TabBtn { height: 38px; label: "其他"; active: root.rule-cat == 5; picked => { root.rule-cat = 5; root.pick-cat(5); } }
-                Rectangle { horizontal-stretch: 1; }
+            if root.pattern-on : HorizontalLayout { height: 36px; spacing: 8px;
+                LineEdit { text <=> root.pattern-text; placeholder-text: "完整路径，最后一段可含 * 或 ?"; horizontal-stretch: 1; }
+                Action { text: "添加"; clicked => { root.add-pattern(root.pattern-text); } }
+                Action { text: "取消"; clicked => { root.pattern-cancel(); } }
             }
-            Rectangle { height: 1px; background: T.hair; }
-
-            Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-
-                rflick := Flickable {
-                    width: parent.width;
-                    height: parent.height;
-                    interactive: true;
-                    viewport-width: self.width;
-                    viewport-height: max(80px * root.rules.length, self.height);
-
-                    VerticalLayout {
-                        width: rflick.viewport-width;
-                        height: max(80px * root.rules.length, rflick.height);
-                        spacing: 6px;
-
-                        if root.rules.length == 0 : Text {
-                            width: rflick.viewport-width;
-                            height: rflick.height;
-                            text: "当前分类没有规则。";
-                            color: T.ink-4;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+            paths-list := ListView { vertical-stretch: 1; viewport-width: self.visible-width;
+                for p[i] in root.paths : Rectangle { height: 84px; width: paths-list.visible-width; background: #FFFFFF;
+                    HorizontalLayout { padding: 12px; spacing: 12px;
+                        CheckBox { checked: p.checked; enabled: !root.busy; toggled => { root.toggle-path(i); } }
+                        VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 5px;
+                            Label { text: p.path; overflow: elide; }
+                            Label { text: p.note; font-size: 12px; color: T.ink-2; overflow: elide; }
                         }
-
-                        for r[i] in root.rules : Rectangle {
-                            height: 74px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: r.danger ? #EBDAD5 : (rhit.has-hover ? #DCD8D1 : T.hair-2);
-                            background: T.card;
-
-                            TierBar { tier: r.tier; x: 0px; y: 10px; height: 54px; }
-
-                            HorizontalLayout {
-                                padding-left: 18px;
-                                padding-right: 14px;
-                                spacing: 12px;
-
-                                Tick { on: r.checked; dim: r.danger; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 4px;
-                                    horizontal-stretch: 1;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Text {
-                                            text: r.title;
-                                            color: r.danger ? T.ink-3 : T.ink;
-                                            font-size: 13.5px;
-                                        }
-                                        TierTag { tier: r.tier; }
-                                    }
-                                    Text {
-                                        text: r.note;
-                                        color: T.ink-4;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                }
-                                Text {
-                                    text: r.size;
-                                    color: r.danger ? T.ink-4 : T.ink;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    min-width: 68px;
-                                    horizontal-alignment: right;
-                                }
-                            }
-                            rhit := TouchArea { clicked => { if (!root.busy && !r.danger) { root.toggle-rule(i); } } }
-                        }
+                        Label { text: p.size; vertical-alignment: center; }
+                        Action { text: "移除"; enabled: !root.busy && !root.preview; clicked => { root.remove(i); } }
                     }
                 }
             }
+            if root.paths.length == 0 : Label { text: "仅添加你明确知道用途的路径，不把整个应用数据目录当成缓存。"; font-size: 13px; color: T.ink-2; wrap: word-wrap; }
         }
-
-        // ── 底条 ──
-        Rectangle { height: 12px; }
+        Label { text: !root.busy && root.measure-state == "结果已过期，请重新扫描" ? "旧体积已过期，重新扫描后再显示建议量；原有勾选保留。" : root.hint; font-size: 12px; color: T.ink-2; overflow: elide; }
         Rectangle { height: 1px; background: T.hair; }
-        Rectangle { height: 10px; }
-
-        HorizontalLayout {
-            height: 44px;
-            spacing: 16px;
-
-            Text {
-                text: root.total;
-                color: T.ink;
-                font-size: 19px;
-                font-family: "OmniSerif";
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.count + " 项已勾选";
-                color: T.ink-4;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-
-            Rectangle { horizontal-stretch: 1; }
-
-            if root.busy : Rectangle {
-                width: 220px;
-                height: 2px;
-                y: (parent.height - 2px) / 2;
-                background: T.hair-2;
-                Rectangle {
-                    width: parent.width * root.progress / 100;
-                    height: parent.height;
-                    background: T.ink;
-                }
-            }
-
-            Rectangle {
-                width: 132px;
-                height: 40px;
-                border-radius: 3px;
-                background: root.busy ? T.ink-3 : T.ink;
-                Text {
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    text: root.busy ? "清理中" : "清理";
-                    color: T.paper;
-                    font-size: 13px;
-                    letter-spacing: 3px;
-                }
-                TouchArea { clicked => { if (!root.busy) { root.run(); } } }
-            }
+        HorizontalLayout { height: 44px; spacing: 12px;
+            Label { text: root.total; font-size: 15px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; overflow: elide; }
+            Action { text: "检查所选（" + root.count + "）"; primary: true; width: 158px; height: 42px; enabled: root.ready && !root.busy && root.count > 0 && !root.preview; clicked => { root.review-on = true; } }
         }
+    }
+    if root.review-on && !root.detail-on : VerticalLayout { padding: 24px; spacing: 14px;
+        HorizontalLayout { height: 42px; spacing: 12px;
+            Label { text: "确认本次清理"; font-size: 24px; font-weight: 700; horizontal-stretch: 1; }
+            Action { text: "返回修改"; width: 108px; clicked => { root.review-on = false; } }
+        }
+        Label { text: "以下是所有来源的已选范围，不受搜索或分类隐藏。可取消项目，点击范围核对确切路径。"; color: T.ink-2; font-size: 13px; wrap: word-wrap; }
+        review-list := ListView { vertical-stretch: 1; viewport-width: self.visible-width;
+            for item in root.review-rows : RuleCard { width: review-list.visible-width; item: item; busy: root.busy; toggle(id) => { root.toggle-rule(id); } details(id) => { root.rule-details(id); } }
+        }
+        Label { text: "清理前会重新检查范围。扫描后文件可能变化，实际释放以执行结果为准；未核实的数据建议取消。"; color: T.caution; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout { height: 44px; spacing: 12px;
+            Label { text: root.total; font-size: 16px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; }
+            Action { text: "确认清理 " + root.count + " 项"; primary: true; width: 166px; height: 42px; enabled: root.count > 0 && !root.busy && !root.preview; clicked => { root.run(); } }
+        }
+    }
+    if root.detail-on : VerticalLayout { padding: 24px; spacing: 14px;
+        HorizontalLayout { height: 42px; spacing: 12px;
+            Label { text: root.detail-title; font-size: 18px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; }
+            Action { text: "返回"; width: 80px; clicked => { root.detail-on = false; } }
+        }
+        TextEdit { text: root.detail-text; read-only: true; vertical-stretch: 1; font-size: 14px; }
     }
 }

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Clone)]
 pub struct CleanResult {
     pub bytes_freed: u64,
+    pub items_cleaned: u64,
+    pub bytes_processed: u64,
     pub errors: Vec<String>,
     /// 被其他进程占用而跳过的条目数
     pub skipped_locked: u64,
@@ -45,6 +47,8 @@ pub enum CleanOption {
     Winapp2Apps,
     Winapp2Tools,
     Winapp2Other,
+    /// One detected Winapp2 entry, identified by its stable catalog hash.
+    Winapp2Item(u64),
     MspFiles,
     RecycleBin,
     LogFilesC,
@@ -90,6 +94,8 @@ impl CleanResult {
     pub(crate) fn new() -> Self {
         CleanResult {
             bytes_freed: 0,
+            items_cleaned: 0,
+            bytes_processed: 0,
             errors: Vec::new(),
             skipped_locked: 0,
             skipped_denied: 0,
@@ -98,7 +104,9 @@ impl CleanResult {
     }
 
     pub(crate) fn add_freed(&mut self, bytes: u64) {
-        self.bytes_freed += bytes;
+        self.bytes_freed = self.bytes_freed.saturating_add(bytes);
+        self.items_cleaned = self.items_cleaned.saturating_add(1);
+        self.bytes_processed = self.bytes_processed.saturating_add(bytes);
     }
 
     pub(crate) fn add_locked(&mut self) {
@@ -118,7 +126,9 @@ impl CleanResult {
     }
 
     pub(crate) fn merge(&mut self, other: CleanResult) {
-        self.bytes_freed += other.bytes_freed;
+        self.bytes_freed = self.bytes_freed.saturating_add(other.bytes_freed);
+        self.items_cleaned = self.items_cleaned.saturating_add(other.items_cleaned);
+        self.bytes_processed = self.bytes_processed.saturating_add(other.bytes_processed);
         self.errors.extend(other.errors);
         self.skipped_locked += other.skipped_locked;
         self.skipped_denied += other.skipped_denied;
@@ -355,7 +365,7 @@ fn disable_hibernation() -> CleanResult {
     {
         Ok(out) => {
             if out.status.success() {
-                result.add_freed(0);
+                // This changes a system setting; it is not a cleaned file.
             } else {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let msg = stderr.trim();
@@ -531,7 +541,8 @@ fn add_option_rules(plan: &mut CleanupPlan, option: CleanOption, result: &mut Cl
         | CleanOption::Winapp2Browser
         | CleanOption::Winapp2Apps
         | CleanOption::Winapp2Tools
-        | CleanOption::Winapp2Other => {}
+        | CleanOption::Winapp2Other
+        | CleanOption::Winapp2Item(_) => {}
     }
 }
 
@@ -546,7 +557,12 @@ pub(crate) fn append_rules_for(plan: &mut CleanupPlan, option: CleanOption) {
         Some(group) => {
             let _ = crate::winapp2::append_file_rules_group(plan, group);
         }
-        None => add_option_rules(plan, option, &mut sink),
+        None => match option {
+            CleanOption::Winapp2Item(id) => {
+                crate::winapp2::append_file_rules_item(plan, id);
+            }
+            _ => add_option_rules(plan, option, &mut sink),
+        },
     }
 }
 
@@ -559,6 +575,7 @@ fn winapp2_group(option: CleanOption) -> Option<Option<usize>> {
         CleanOption::Winapp2Apps => Some(Some(2)),
         CleanOption::Winapp2Tools => Some(Some(3)),
         CleanOption::Winapp2Other => Some(Some(4)),
+        CleanOption::Winapp2Item(_) => None,
         _ => None,
     }
 }
@@ -608,7 +625,16 @@ pub(crate) fn run_clean_options_with(
             Some(group) => {
                 registry_keys.extend(crate::winapp2::append_file_rules_group(&mut plan, group))
             }
-            None => add_option_rules(&mut plan, *option, &mut result),
+            None => match option {
+                CleanOption::Winapp2Item(id) => {
+                    match crate::winapp2::rule_info(*id) {
+                        Some(info) if info.enabled => crate::winapp2::append_file_rules_item(&mut plan, *id),
+                        Some(info) => result.add_error(format!("规则已停用，未执行：{}；请查看范围中的原因", info.name)),
+                        None => result.add_error(format!("未知规则 ID，未执行：winapp2:{id:016x}")),
+                    }
+                }
+                _ => add_option_rules(&mut plan, *option, &mut result),
+            },
         }
     }
     result.merge(match &progress {
@@ -712,6 +738,7 @@ impl CleanOption {
             CleanOption::Winapp2Apps => "规则 · 应用",
             CleanOption::Winapp2Tools => "规则 · 工具",
             CleanOption::Winapp2Other => "规则 · 其他",
+            CleanOption::Winapp2Item(_) => "Winapp2 规则",
             CleanOption::AppsCache => "应用缓存",
             CleanOption::StoreCache => "商店缓存",
             CleanOption::AiModels => "本地模型",

@@ -19,6 +19,19 @@ export struct CleanRow {
     bytes: float,
 }
 
+export struct RuleRow {
+    id: string,
+    kind: int, // 0 application, 1 purpose, 2 rule
+    expanded: bool,
+    title: string,
+    size: string,
+    note: string,
+    checked: bool,
+    danger: bool,
+    tier: int,
+    status: string,
+}
+
 export struct AppRow {
     key: string,
     name: string,

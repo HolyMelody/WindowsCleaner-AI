@@ -1,30 +1,24 @@
-use std::ffi::c_void;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-
-#[repr(C)]
-struct ShFileOpStructW {
-    hwnd: *mut c_void,
-    w_func: u32,
-    p_from: *const u16,
-    p_to: *const u16,
-    f_flags: u16,
-    f_any_operations_aborted: i32,
-    h_name_mappings: *mut c_void,
-    lpsz_progress_title: *const u16,
-}
-
-#[link(name = "shell32")]
+#[link(name = "kernel32")]
 extern "system" {
-    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
+    fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
-const FO_DELETE: u32 = 3;
-const FOF_SILENT: u16 = 0x0004;
-const FOF_NOCONFIRMATION: u16 = 0x0010;
-const FOF_ALLOWUNDO: u16 = 0x0040;
-const FOF_NOERRORUI: u16 = 0x0400;
+const DRIVE_REMOTE: u32 = 4;
+
+fn path_is_network(path: &Path) -> bool {
+    let raw = path.as_os_str().to_string_lossy();
+    if raw.starts_with(r"\\") {
+        return true;
+    }
+    let Some(prefix) = path.components().next() else { return true; };
+    let root = format!("{}\\", prefix.as_os_str().to_string_lossy());
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+}
 
 /// 超出回收站配额。调用方按"跳过"，不要走永久删除兜底。
 pub(crate) fn is_bin_full(error: &io::Error) -> bool {
@@ -167,26 +161,35 @@ fn shell_delete_path(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
-    let from = shell_delete_path(path)?;
-
-    let mut op = ShFileOpStructW {
-        hwnd: std::ptr::null_mut(),
-        w_func: FO_DELETE,
-        p_from: from.as_ptr(),
-        p_to: std::ptr::null(),
-        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-        f_any_operations_aborted: 0,
-        h_name_mappings: std::ptr::null_mut(),
-        lpsz_progress_title: std::ptr::null(),
-    };
-    // The call is synchronous; keeping the buffer alive across it is required.
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code == 0 && op.f_any_operations_aborted == 0 {
-        Ok(())
-    } else {
-        // 保留原始码：classify 靠 32/33 判占用、0x7C01 判桶满，字符串会把这些分支丢掉。
-        let raw = if code != 0 { code } else { 1 };
-        Err(io::Error::from_raw_os_error(raw))
+    let wide = shell_delete_path(path)?;
+    let ordinary = std::ffi::OsString::from_wide(&wide[..wide.len() - 2]);
+    let shell_path = Path::new(&ordinary);
+    if path_is_network(shell_path) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "network paths have no guaranteed local recycle bin"));
+    }
+    let metadata = std::fs::symlink_metadata(shell_path)?;
+    if metadata.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "reparse points are not recycled"));
+    }
+    // Some restricted contexts omit the recycle flag in PreDeleteItem; the
+    // sink vetoes those operations before deletion. A native same-volume move
+    // remains reversible and never falls through to remove_file/remove_dir_all.
+    if let Err(error) = crate::undo::delete_to_bin(shell_path) {
+        if error.kind() != io::ErrorKind::Unsupported { return Err(error); }
+        if metadata.is_file() {
+            crate::move_engine2::purge::recycle_file(shell_path, metadata.len())
+                .map_err(io::Error::other)?;
+        } else if metadata.is_dir() {
+            crate::move_engine2::purge::recycle_tree(shell_path, true)
+                .map_err(io::Error::other)?;
+        } else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported recycle source"));
+        }
+    }
+    match std::fs::symlink_metadata(shell_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::Other, "source remains after recycle operation")),
+        Err(error) => Err(error),
     }
 }
 /// ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process holds it open.

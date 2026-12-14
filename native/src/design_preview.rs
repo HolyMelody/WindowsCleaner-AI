@@ -1,0 +1,186 @@
+//! Read-only design review helpers. These never wire cleaning, restore, or move actions.
+use super::*;
+use std::io::Write;
+static CAPTURE_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn finish(result: Result<(), slint::PlatformError>) -> Result<(), slint::PlatformError> {
+    result?;
+    if CAPTURE_FAILED.load(Ordering::Relaxed) {
+        Err("Preview capture failed; see stderr".into())
+    } else { Ok(()) }
+}
+
+pub(crate) fn configure_motion(ui: &Shell) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, flags: u32) -> i32;
+    }
+    let mut animations = 1i32;
+    // SPI_GETCLIENTAREAANIMATION: follow Windows' accessibility animation preference.
+    if unsafe { SystemParametersInfoW(0x1042, 0, &mut animations, 0) } != 0 {
+        ui.set_reduce_motion(animations == 0);
+    }
+}
+
+pub(crate) fn home_fixture(ui: &Shell) {
+    ui.set_home_frac(0.58);
+    ui.set_home_left("39.0".into());
+    ui.set_home_used("53.9".into());
+    ui.set_home_total("92.9".into());
+    ui.set_home_cleanable("99 MB".into());
+    ui.set_home_hint("只读设计预览 · 容量为示例数据".into());
+    ui.set_home_lotuses(ModelRc::new(VecModel::from(
+        [("D:", 0.83), ("E:", 0.78)].into_iter().map(|(letter, ratio)| {
+            let (live, dead) = gauge::lotus(ratio);
+            LotusRow { letter: letter.into(), live: live.into(), dead: dead.into(), used: format!("{:.0}%", ratio * 100.0).into() }
+        }).collect::<Vec<_>>()
+    )));
+}
+
+pub(crate) fn rules_fixture(ui: &Shell) {
+    ui.set_zidu_ready(true);
+    ui.set_zidu_measure_state("只读预览 · 数值为示例，不代表本机扫描结果".into());
+    ui.set_zidu_detected("3.84 GB · 示例范围".into());
+    ui.set_zidu_recommended("2.10 GB · 示例建议".into());
+    ui.set_zidu_rule_visible_summary("3 个示例应用 · 扫描后显示建议".into());
+    ui.set_zidu_active_app("Google Chrome".into());
+    ui.set_zidu_active_summary("有安装记录 · 使用时间未知 · 示例范围".into());
+    ui.set_zidu_hint("只读界面示例 · 不扫描、不清理".into());
+    let apps = ["Google Chrome", "Microsoft Edge", "网易云音乐"].into_iter().enumerate()
+        .map(|(n, title)| RuleRow { id: format!("preview-app-{n}").into(), kind: 0,
+            expanded: n == 0, title: title.into(), size: "建议 待扫描".into(),
+            note: if n == 2 { "应用缓存".into() } else { "浏览器缓存".into() },
+            checked: false, danger: false, tier: 0, status: "".into() }).collect::<Vec<_>>();
+    ui.set_zidu_rule_apps(ModelRc::new(VecModel::from(apps)));
+    ui.set_zidu_rules(ModelRc::new(VecModel::from(vec![
+        RuleRow { id: "preview-purpose-cache".into(), kind: 1, expanded: true,
+            title: "可再生成的缓存".into(), size: "2.10 GB".into(), note: "".into(),
+            checked: false, danger: false, tier: 0, status: "".into() },
+        RuleRow { id: "preview-rule-cache".into(), kind: 2, expanded: false,
+            title: "Chrome 临时缓存".into(), size: "1.24 GB".into(),
+            note: "仅处理内置定义列出的缓存目录。下次使用可能重新生成缓存，首次加载可能变慢。".into(),
+            checked: false, danger: false, tier: 0, status: "待扫描".into() },
+    ])));
+}
+
+pub(crate) fn wire_navigation(ui: &Shell, args: &[String]) {
+    let dimension = |flag: &str, fallback: f32| args.iter().position(|arg| arg == flag)
+        .and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f32>().ok())
+        .filter(|n| n.is_finite()).unwrap_or(fallback);
+    ui.window().set_size(slint::LogicalSize::new(
+        dimension("--preview-width", 1200.0).clamp(960.0, 2560.0),
+        dimension("--preview-height", 800.0).clamp(620.0, 1600.0),
+    ));
+    let weak = ui.as_weak();
+    ui.on_goto(move |page| {
+        let Some(ui) = weak.upgrade() else { return; };
+        let name = match page {
+            PAGE_HOME => "概览", PAGE_DISK => "C 盘清理", PAGE_ZIDU => "应用清理",
+            PAGE_GUIZANG => "清理记录", PAGE_SETTINGS => "设置", PAGE_ABOUT => "关于",
+            PAGE_HEALTH => "体检", PAGE_MOVE2 => "搬迁", _ => return,
+        };
+        ui.set_page(page);
+        ui.set_page_name(format!("{name} · 只读预览").into());
+    });
+    let weak = ui.as_weak();
+    ui.on_home_pick(move |mode| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_home_mode(mode.clamp(0, 2));
+            apply_gauge(&ui, 0.58, 0.0);
+        }
+    });
+}
+
+/// Capture the actual renderer output, without foreground input or desktop screenshots.
+/// A new BMP is required; existing files are never overwritten.
+pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
+    let Some(path) = args.iter().position(|arg| arg == "--preview-capture")
+        .and_then(|i| args.get(i + 1)).cloned() else { return; };
+    let frames = args.iter().position(|arg| arg == "--preview-capture-frames")
+        .and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1).clamp(1, 4);
+    let captured = Rc::new(Cell::new(0u32));
+    let next_capture = Rc::new(Cell::new(Instant::now()));
+    let ready = Rc::new(Cell::new(false));
+    let complete = Rc::new(Cell::new(false));
+    let weak = ui.as_weak();
+    let capture_ready = ready.clone();
+    let capture_complete = complete.clone();
+    // FemtoVG reads the back buffer. Capture after drawing, before presentation;
+    // a timer alone can read an empty buffer after the surface has been swapped.
+    let notifier = ui.window().set_rendering_notifier(move |state, _| {
+        if !matches!(state, slint::RenderingState::AfterRendering)
+            || !capture_ready.get() || capture_complete.get()
+            || Instant::now() < next_capture.get() { return; }
+        let frame_path = if captured.get() == 0 { std::path::PathBuf::from(&path) }
+            else {
+                let base = std::path::Path::new(&path);
+                base.with_file_name(format!("{}.frame-{:03}.bmp",
+                    base.file_stem().unwrap_or_default().to_string_lossy(), captured.get() + 1))
+            };
+        let result = weak.upgrade().ok_or_else(|| "preview window closed".to_string())
+            .and_then(|ui| ui.window().take_snapshot().map_err(|error| error.to_string()))
+            .and_then(|pixels| {
+                if !pixels.as_slice().iter().any(|p| p.r > 8 || p.g > 8 || p.b > 8) {
+                    return Err("renderer returned an empty frame".into());
+                }
+                write_bitmap(&frame_path.to_string_lossy(), &pixels).map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            CAPTURE_FAILED.store(true, Ordering::Relaxed);
+            eprintln!("Preview capture failed: {error}");
+            capture_complete.set(true);
+        } else {
+            captured.set(captured.get() + 1);
+            capture_complete.set(captured.get() >= frames);
+            next_capture.set(Instant::now() + Duration::from_millis(700));
+        }
+        if capture_complete.get() { let _ = slint::quit_event_loop(); }
+        else {
+            let weak = weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(720), move || {
+                if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
+            });
+        }
+    });
+    if let Err(error) = notifier {
+        CAPTURE_FAILED.store(true, Ordering::Relaxed);
+        eprintln!("Preview capture notifier failed: {error}");
+    }
+    let weak = ui.as_weak();
+    let delay = if ui.get_page() == PAGE_ZIDU { 5000 } else { 1400 };
+    slint::Timer::single_shot(Duration::from_millis(delay), move || {
+        ready.set(true);
+        if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
+    });
+    slint::Timer::single_shot(Duration::from_secs(20), move || {
+        if !complete.get() {
+            CAPTURE_FAILED.store(true, Ordering::Relaxed);
+            eprintln!("Preview capture timed out waiting for a rendered frame");
+            let _ = slint::quit_event_loop();
+        }
+    });
+}
+
+fn write_bitmap(path: &str, pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> std::io::Result<()> {
+    let width = pixels.width();
+    let height = pixels.height();
+    let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4))
+        .filter(|n| *n <= u32::MAX - 54)
+        .ok_or_else(|| std::io::Error::other("preview image is too large"))?;
+    let mut header = Vec::with_capacity(54);
+    header.extend_from_slice(b"BM");
+    header.extend_from_slice(&(54 + bytes).to_le_bytes());
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&54u32.to_le_bytes());
+    header.extend_from_slice(&40u32.to_le_bytes());
+    header.extend_from_slice(&(width as i32).to_le_bytes());
+    header.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&32u16.to_le_bytes());
+    header.extend_from_slice(&[0; 24]);
+    let mut file = std::io::BufWriter::new(std::fs::OpenOptions::new().write(true).create_new(true).open(path)?);
+    file.write_all(&header)?;
+    for pixel in pixels.as_slice() { file.write_all(&[pixel.b, pixel.g, pixel.r, 255])?; }
+    file.flush()
+}

@@ -47,45 +47,6 @@ fn taiji(rot: f32) -> (String, String, String, String) {
     (black, light, circle_cmd(e1x, e1y, er), circle_cmd(e2x, e2y, er))
 }
 
-fn spiral(f: f32) -> String {
-    let q = 3.0f32;
-    let a = 2.0 * std::f32::consts::PI * f / (2.0 * q / (2.0 * q + 1.0));
-    let a0 = -std::f32::consts::PI / 2.0;
-    let n = 200;
-    let mut s = String::new();
-    for i in 0..=n {
-        let t = a0 + a * (i as f32) / (n as f32);
-        let (x, y) = (X + R * t.cos(), Y + R * t.sin());
-        s.push_str(&format!(
-            "{} {:.2} {:.2}",
-            if i == 0 { "M" } else { "L" },
-            x,
-            y
-        ));
-    }
-    for i in (0..=n).rev() {
-        let u = (i as f32) / (n as f32);
-        let r = R * (1.0 - u).powf(q);
-        let t = a0 + a - a * u;
-        let (x, y) = (X + r * t.cos(), Y + r * t.sin());
-        s.push_str(&format!(" L {:.2} {:.2}", x, y));
-    }
-    s.push_str(" Z");
-    s
-}
-
-fn spiral_eyes(f: f32) -> (String, String) {
-    let q = 3.0f32;
-    let a = 2.0 * std::f32::consts::PI * f / (2.0 * q / (2.0 * q + 1.0));
-    let a0 = -std::f32::consts::PI / 2.0;
-    let er = R * 0.075;
-    let hb = a0 - 0.55;
-    let hw = a0 + a - 0.55;
-    let (x1, y1) = (X + R * 0.52 * hb.cos(), Y + R * 0.52 * hb.sin());
-    let (x2, y2) = (X + R * 0.52 * hw.cos(), Y + R * 0.52 * hw.sin());
-    (circle_cmd(x1, y1, er), circle_cmd(x2, y2, er))
-}
-
 // 先天八卦：乾111 兑110 离101 震100 巽011 坎010 艮001 坤000
 const PAT: [[i32; 3]; 8] = [
     [1, 1, 1],
@@ -290,11 +251,12 @@ pub fn frame(mode: i32, frac: f32, spin: f32) -> Frame {
     }
     match mode {
         0 => {
-            let (e1, e2) = spiral_eyes(f);
+            let rot = f * 360.0 - 90.0;
+            let (b, l, e1, e2) = taiji(rot);
             Frame {
                 tris,
-                black: spiral(f),
-                light: String::new(),
+                black: b,
+                light: l,
                 eye_a: e1,
                 eye_b: e2,
                 marker: String::new(),

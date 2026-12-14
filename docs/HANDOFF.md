@@ -1,15 +1,41 @@
 # 交接：Dustless / OmniSweep 当前状态
 
+## 最新状态（2026-12-15）
+
+分支 codex/dustless-restructure，最新提交 52b4251；工作区干净。下列状态覆盖本文件内日期较早的快照和互相冲突的历史记录。
+
+- 最终源码 check、全量测试、debug 和 release 编译均通过；全量测试 111 passed、0 failed、1 ignored。最终 release 详情见下方验收记录。
+- 已从隔离私有桌面查看 1200×800 首页、960×620 窄首页、旋转态首页和示例应用清理页；复核三种太极、八卦、诗句、莲台和底部操作栏。
+- 首页保留甲双鱼、乙太极八卦、丙旋转量规、原诗句和莲台。旋转动效遵循 Windows 减少动画设置；预览示例无清理回调。D/E 莲台点击仍使用纯盘符。
+- 应用规则页使用 owner 反向索引汇总；磁盘容量、应用识别和已知文件夹体积等工作移出 UI 线程。没有帧时间或 UI 响应采样，不能宣称卡顿已经解决或达到顶级速度。
+- 指定的复制/剪切/移动、扫盘、回收站速度、删除可还原性及搬迁安全五类实测仍暂缓。不得运行真实清理、回收站清空、还原、搬迁或论文基准。
+- Cargo.lock 构建前后哈希一致：7A39BA39CF959B0FDBA8265F1A0435B4492C8A0E587AEC6E2E7C33BC8CD6973D。
+
+最终验收结果：最终源码的 native check 通过；全量单测 111 passed、0 failed、1 ignored。规则界面隔离预览使用示例数据，未连接扫描和清理动作；已目视复核甲双鱼旋转帧、乙八卦、丙指针、紧凑首页及完整应用清理页面。Debug 与 release 的 AI 协议检查都通过，报告将 p5_live_progress_stream_verified 标为 false；这不是长任务进度流验收。
+
+- 最终 release：D:/Wu/_build/omnisweep-release-20261215/omnisweep-native.exe，SHA-256 8A29F0F76257E7D5467FEC266BCB4696F9ED41D2F340379EE9CA63ED2034096B，大小 19,456,000 字节。release 编译耗时 15m49s。
+- 构建前后 Cargo.lock 字节哈希一致：7A39BA39CF959B0FDBA8265F1A0435B4492C8A0E587AEC6E2E7C33BC8CD6973D。git diff --check 通过。
+- 只读动画检查的三张 700ms 间隔帧具有不同图像哈希；这证明状态在变化，不作为帧率或流畅度基准。
+- 仍未测 UI 响应延迟、帧时间、复制/移动速度、扫盘速度、回收站速度、删除可还原性及搬迁安全。不得把结构优化或编译成功表述成性能纪录或安全验收。
+
+> **当前工作区快照（2026-12-14）**：分支 `codex/dustless-restructure`，HEAD `d2dfe2559396d0e7effd642141473dfe25ed8b83`，未提交工作全部保留、未暂存。规则库重组和正式构建入口已继续实现；能力接线及缺口见 PRODUCT-BLUEPRINT.md。
+>
+> 正式桌面入口确认为 `native/` 的 Rust + Slint 程序。根目录 React/Vite 与 `src-tauri/` 是另一套完整实现，现阶段冻结功能开发，待逐项映射后才判断删除。旧 `move_engine` 和事务 `move_engine2` 均有现存入口及账本兼容，暂不删除。
+>
+> 本轮收尾：规则页已改为左侧应用、右侧用途分组和规则、独立范围详情。`native-dev.ps1 -Action check` 及 `-Action test -Filter rule_` 通过（15 项）；`git diff --check` 通过，Cargo.lock 已恢复开工字节。新布局已链接至 `D:/Wu/_build/dustless-review/dustless-rules-redesign.exe`，用 `--rules-preview` 打开隔离预览；原顶层 exe 被旧预览占用，标准 build 最后复制失败。用户按 Esc 停止界面操作，新布局尚未视觉验收，卡顿改善尚未实测。下方旧快照中的分支及“尚未构建”仅为历史记录。
+>
+> 指定的五类实测全部 `[暂缓，未运行]`：复制/剪切/移动速度、扫盘速度、回收站清理速度、删除可还原性、搬迁安全。基本功能和架构完成并获用户明确同意前，不运行这些测试、校准或相关烟测。
+
 测量纪律：每份 NDJSON 的首字段必须带 ctx=bin 或 ctx=perm。删除路由取决于执行上下文，两种口径分开落盘、分开报表，不混算、不跨日直接相除。
 
 写给下一个接手的人。这一份只讲**现在是什么样、还差什么、怎么继续**，不重复论文里的论证。
-唯一的事实来源：仓库 `D:\Wu\OmniSweep`，分支 `feat/ui-v24`。
+唯一的事实来源：仓库 `D:\Wu\OmniSweep`，当前分支 `codex/dustless-restructure`。
 
 ---
 
 ## 0. 一句话现状
 
-产品侧 P0/P1/P2/P4 已提交；P3 分类 tab、P5 NDJSON 进度与 P6 仍待集成验收，当前没有构建任务在运行。P6 真实长任务校准尚未完成；G2 占用进程查询、E2 USN 增量已有实现，待真实验收。代码侧未提交改动只有 `native/src/recycle.rs`；交接文档也有本次状态更新。
+历史会话状态如下方旧快照所述；它与当前开工工作区状态不一致，请以本文件开头及文末新快照为准。
 实测侧 X1 恢复税定价已完成（`5d73180`）：交替口径把逐件删除拆成 `$I` 1.815 / 跨目录改名 2.974 / 句柄 0.600 ms，自建回收站比系统桶贵 26%，「自己做更快」被证伪。
 论文 §7.5.2 已回写产品侧；§6.4.3、§7.1、§7.8 已按 X1 回写。T1 执行上下文订正已提交（`545b40e`、`e9a61e3`）。GitHub / Gitee 已推送至 `486f1cb`，新版 release 待构建验收。
 
@@ -17,7 +43,7 @@
 
 ## 1. 仓库与 Git
 
-- 仓库：`D:\Wu\OmniSweep`，分支 `feat/ui-v24`。工作区正在集成，修改前先确认 `git status --short`，不得 reset 或覆盖。
+- 仓库：`D:\Wu\OmniSweep`，当前分支 `codex/dustless-restructure`。工作区正在集成，修改前先确认 `git status --short`，不得 reset 或覆盖。
 - 远端：
   - `origin` = https://github.com/HolyMelody/WindowsCleaner-AI
   - `gitee` = https://gitee.com/xyh0817/WindowsCleaner-AI
@@ -329,3 +355,28 @@ X1 数字：交替口径 `$I` 1.815 / 改名 2.974 / 句柄 0.600 ms，实测 un
 - 进度烟测 `native/testlogs/product-progress-2026-12-14.ndjson` 中 6,000 项全部因系统错误 124 失败，成功数为 0，不能作为 ETA 校准样本。
 - 本轮可见的三个子代理均已结束，没有代理仍在运行。静态审查建议产品记录明确写 `product_route: send_to_bin`，并以 `bin_delta` 验证实际进桶。
 - 当前剩余优先顺序、下一步命令和可复制提示词见 `docs/NEXT-SESSION-PROMPT.md`。时间仅为粗估：可用版本收尾约 1–2 个工作日，论文实测欠账整体还需数个工作日，均非承诺。
+
+## 10. 当前工作区快照（本轮盘点后）
+
+本节覆盖上面的旧快照和旧“接手建议”。当前分支为 `feat/ui-v24`，HEAD 为 `d2dfe2559396d0e7effd642141473dfe25ed8b83`。开工时没有 staged 差异。
+
+已有工作区内容如下，全部保留且尚未由本轮改写：
+
+- 已修改：`native/src/custom_paths.rs`、`file_cleanup.rs`、`main.rs`、`move_engine2/purge.rs`、`product_check.rs`、`progress.rs`、`recycle.rs`、`undo.rs`。
+- 未跟踪：`native/src/recycle_sink.rs`、`scripts/verify-ai-protocol.ps1`、`native/testlogs/product-recycle-2026-12-14-com01-ctx-perm.ndjson`、`com02`、`com03` 三份记录。
+- 开工 diff 统计为 838 行新增、154 行删除（8 个已修改文件）。未对其做 reset、清理、暂存或覆盖。
+
+本轮只读盘点确认 `native/` 为正式 Rust + Slint 桌面入口。React/Tauri `src-tauri/` 包含完整 UI、独立 Rust 后端、CLI/MCP 和额外能力，当前不能当作无入口重复代码删除；参见 `docs/PRODUCT-BLUEPRINT.md`。`move_engine` 仍连接旧软件搬家页面，`move_engine2` 有独立事务 UI 且读取旧 manifest，也不能直接删。
+
+当前构建/测试状态：开工后尚未运行构建、测试或 UI 检查。历史 handoff 中构建通过记录早于上述工作区差异；旧 recycle 失败记录仍是失败记录，不代表本轮安全验收。
+
+指定的五类测试均保持 `[暂缓，未运行]`：复制/剪切/移动速度、扫盘速度、回收站清理速度、删除是否能还原、搬迁是否安全。产品基本功能与架构完成且用户明确同意前，不运行测试、长任务校准、清理/还原/搬迁烟测。
+
+## 11. 应用清理重构续接（2026-12-14，覆盖旧状态）
+
+- 实时分支 `codex/dustless-restructure`，HEAD `d2dfe2559396d0e7effd642141473dfe25ed8b83`；保留全部已有改动，无暂存、推送或发布。
+- 应用清理改为应用/用途双层列表，推荐、全部、残留线索和全局已选视图；确切路径在详情，执行前核对所有来源的已选范围。
+- 计量修复 FileKey 根目录通配符未展开与原时间截止；应用规则、AI 和已有内置缓存共享 owner-set 去重。单后台任务，可取消、批次更新；自定义路径仍单独估算。
+- 发现量不代表安装大小或全盘垃圾总量。权限/取消/盘根范围限制会保留下限；硬链接未按文件身份去重。未知用途、账号/历史数据默认保留。
+- desktop-tree PrintWindow 成功读取真实 Dustless，并核验“全部应用”切换；后续窗口被最小化，未恢复或抢焦点。完整导航、窄窗口、键盘和执行路线仍需 UI 验收。
+- 五类实测仍全部 `[未运行]`，未执行清理、还原或搬迁。回退参考 `D:/Wu/_build/dustless-application-before-1797256416984/`，只逐项对比撤回本轮，不重置工作区。
