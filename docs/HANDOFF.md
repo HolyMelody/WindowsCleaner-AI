@@ -9,7 +9,7 @@
 
 ## 0. 一句话现状
 
-产品侧 P0/P1/P2/P4 已提交；P3 分类 tab、P5 NDJSON 进度与 P6 正在集成，统一构建正在运行，尚未验收通过。P6 真实长任务校准尚未完成；G2 占用进程查询、E2 USN 增量已有实现，待真实验收。工作区修改以 `git status --short` 为准。
+产品侧 P0/P1/P2/P4 已提交；P3 分类 tab、P5 NDJSON 进度与 P6 仍待集成验收，当前没有构建任务在运行。P6 真实长任务校准尚未完成；G2 占用进程查询、E2 USN 增量已有实现，待真实验收。代码侧未提交改动只有 `native/src/recycle.rs`；交接文档也有本次状态更新。
 实测侧 X1 恢复税定价已完成（`5d73180`）：交替口径把逐件删除拆成 `$I` 1.815 / 跨目录改名 2.974 / 句柄 0.600 ms，自建回收站比系统桶贵 26%，「自己做更快」被证伪。
 论文 §7.5.2 已回写产品侧；§6.4.3、§7.1、§7.8 已按 X1 回写。T1 执行上下文订正已提交（`545b40e`、`e9a61e3`）。GitHub / Gitee 已推送至 `486f1cb`，新版 release 待构建验收。
 
@@ -73,9 +73,9 @@ cargo.exe build --offline --release
 - `cargo test`：54 passed / 0 failed / 1 ignored（P2 之后跑过，7.54 s）。
 - **已知未处理**：启动时 `ICU4X data error: No segmentation model for complex script: Chinese/Japanese` 刷屏（`--help` 也会刷几十行）；debug 启动 10–15 秒。
 
-**2026-12-14 本轮进度与安全状态**：本轮增量 debug 构建通过（Rust 1.100.1，1m07s，147 条 warning）。`--ai list` 返回 JSON 且退出 0；无效 item / budget 返回 stdout JSON 且退出 2。当前 PowerShell 探针记录为 `ctx=perm`，40 次普通删除、binΔ=0、1.339 ms/件，见 `native/testlogs/context-probe-2026-12-14-ctx-perm.ndjson`。
+**2026-12-14 本轮进度与安全状态**：此前增量 debug 构建通过（Rust 1.100.1，1m07s，147 条 warning）。`--ai list` 返回 JSON 且退出 0；无效 item / budget 返回 stdout JSON 且退出 2。当前 PowerShell 探针记录为 `ctx=perm`，40 次普通删除、binΔ=0、1.339 ms/件，见 `native/testlogs/context-probe-2026-12-14-ctx-perm.ndjson`。该探针只标记普通删除调用的上下文，不证明产品删除路径安全。
 
-**回收站烟测失败，禁止据此宣称删除可还原**：`product-recycle-2026-12-14-5d5057dbe2884589a66376df9a7d7543.ndjson` 记录显式删除 API 报 `moved=1`，但 binΔ=0，测试源文件已消失。该烟测使用的 COM 实现随后已从代码退回 `SHFileOperationW + FOF_ALLOWUNDO`，这只恢复到既有实现，未证明在 `ctx=perm` 下不会静默永久删除。`symlink_metadata` 仅检查源路径状态，也不能证明落入回收站。未建立无损恢复验证前，不再运行删除烟测；默认删除的可还原保证仍未验收。
+**回收站烟测失败，禁止据此宣称删除可还原**：`product-recycle-2026-12-14-5d5057dbe2884589a66376df9a7d7543.ndjson` 记录显式删除 API 报 `moved=1`，但 binΔ=0，测试源文件已消失。后续已退回 `SHFileOperationW + FOF_ALLOWUNDO`。当前未提交的 `native/src/recycle.rs` 增加网络路径拒绝和源路径状态检查；源路径消失仍不能证明文件已进桶。需要先建立可核实的无损回收与恢复验证，再运行产品删除烟测。默认删除的可还原保证仍未验收。
 
 **P6 清理长任务烟测未通过**：`native/testlogs/product-progress-2026-12-14.ndjson` 记录 6,000 项全部失败，首个错误为 `SHFileOperationW` 返回系统错误 124，完成数为 0，不能用于 ETA 校准。修复回收路径后再用新 root 复测，命令为 `& 'D:\Wu\_build\tgt-dbg\debug\omnisweep-native.exe' --product-check progress --root 'E:\DustlessTarget\product-check-progress-next' --out 'native\testlogs\product-progress-<date>-ctx-<bin-or-perm>.ndjson'`；执行前先记录 ctx 与盘况。
 
@@ -229,7 +229,7 @@ omnisweep --ai clean --items a,b [--dry-run] [--budget-ms N]
 
 ### P6 进度与剩余时间（实现未验收，长任务校准未完成）
 
-需求：滑动中位 + 区间 + 「正在估算」+ 阶段重置。工作区 `progress.rs` 等文件已有未提交实现，判据仍是 30% 处预测与真实剩余偏差 ≤ 30%（论文 F1）。
+需求：滑动中位 + 区间 + 「正在估算」+ 阶段重置。相关实现已在近期提交中集成，当前工作区只有 `native/src/recycle.rs` 未提交。验收判据仍是 30% 处预测与真实剩余偏差 ≤ 30%（论文 F1）。
 
 **为什么尚未验收**：这条只能用几千件、几分钟的真实长任务反复校准。短夹具测不出偏差，编个数出来就是假的。做它需要：
 1. 造一个 5,000–10,000 件的夹具（约 2–4 GB）；
@@ -241,7 +241,7 @@ omnisweep --ai clean --items a,b [--dry-run] [--budget-ms N]
 
 ### P3 分类 tab（卡已提交，tab 待验收）
 
-五类卡与 `TabBtn` 已存在。当前工作区对 `ui/zidu.slint` 有未提交改动，需构建并确认分类切换、筛选和勾选状态后再判完成。
+五类卡与 `TabBtn` 已存在。需构建并确认五类切换、卡片筛选和勾选状态后再判完成。
 
 ### 论文实测欠账（唯一状态以 `docs/TASKS.md` 为准）
 
@@ -314,7 +314,18 @@ X1 数字：交替口径 `$I` 1.815 / 改名 2.974 / 句柄 0.600 ms，实测 un
 
 ## 8. 接手第一步建议
 
-1. 先读 `docs/TASKS.md`（唯一任务入口，`NEXT-STEPS.md` 已标为历史），再确认 `git status --short` 并备份/保留现有 9 个代码改动。
-2. 按 HANDOFF §2 的离线构建命令验证当前代码，核对 P3/P5/P6 后逐项提交。
+1. 先读 `docs/NEXT-SESSION-PROMPT.md` 与 `docs/TASKS.md`，再确认 `git status --short`。不得覆盖当前 `native/src/recycle.rs` 未提交改动。
+2. 按 HANDOFF §2 的离线构建命令验证当前代码，核对回收安全、P3/P5/P6 后逐项提交。
 3. 依 `docs/TASKS.md` 的顺序完成 E1-B 与 T3 配对测量，再处理 A2 send_to_bin、G1 旧版、G3 桶梯度和其他未完成项。每份 NDJSON 首字段写 ctx 标签。
 4. 最后构建 release、更新版本说明，再推送 `origin`/`gitee` 并发 release。
+
+## 9. 2026-12-14 会话切换快照
+
+- 仓库：`D:\Wu\OmniSweep`，分支 `feat/ui-v24`，快照 HEAD `3df8f6e`。
+- 当前工作区包含本轮文档修改，以及此前已有的 `native/src/recycle.rs` 未提交差异。不要 reset、checkout 覆盖或清理这些内容。
+- 最近一次已记录的增量 debug 构建在本轮回收代码改动前通过。本次会话没有运行构建或测试，也没有后台构建进程。
+- 最新普通删除探针为 `ctx=perm`，40 项、binΔ=0、1.33927 ms/项，原始记录 `native/testlogs/context-probe-2026-12-14-ctx-perm.ndjson`。这只说明该 shell 的普通删除探针口径，不能证明产品路径安全。
+- 产品回收烟测失败记录：`native/testlogs/product-recycle-2026-12-14-5d5057dbe2884589a66376df9a7d7543.ndjson`。报告 `moved=1`、binΔ=0 且测试源路径消失，不能宣称可还原。当前 `recycle.rs` 增加网络路径拒绝与源路径状态检查，仍缺少可靠的进桶确认和无损恢复验证。
+- 进度烟测 `native/testlogs/product-progress-2026-12-14.ndjson` 中 6,000 项全部因系统错误 124 失败，成功数为 0，不能作为 ETA 校准样本。
+- 本轮可见的三个子代理均已结束，没有代理仍在运行。静态审查建议产品记录明确写 `product_route: send_to_bin`，并以 `bin_delta` 验证实际进桶。
+- 当前剩余优先顺序、下一步命令和可复制提示词见 `docs/NEXT-SESSION-PROMPT.md`。时间仅为粗估：可用版本收尾约 1–2 个工作日，论文实测欠账整体还需数个工作日，均非承诺。
