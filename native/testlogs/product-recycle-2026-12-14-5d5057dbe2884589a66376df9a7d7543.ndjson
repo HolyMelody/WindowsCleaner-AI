@@ -1,0 +1,5 @@
+{"ctx":"perm","bin_before":348758,"bin_delta":0,"environment":{"build":"debug","cpu_pct":30.0,"free_bytes":39493443584,"pid":17232,"unix_ms":1797218219532},"event":"probe","ok":40,"per_item_ms":0.160355,"sys_ms":6.4142}
+{"ctx":"perm","bin_before":348758,"environment":{"build":"debug","cpu_pct":25.0,"free_bytes":39493439488,"pid":17232,"unix_ms":1797218220086},"event":"start","n":1}
+{"ctx":"perm","current":"","done_bytes":0,"done_items":0,"estimating":true,"eta_high_s":null,"eta_low_s":null,"event":"progress","frac":0.0,"stage":"删除","t_ms":0,"total_bytes":1024,"total_items":1}
+{"ctx":"perm","current":"","done_bytes":0,"done_items":0,"estimating":true,"eta_high_s":null,"eta_low_s":null,"event":"progress","frac":0.0,"stage":"删除","t_ms":251,"total_bytes":1024,"total_items":1}
+{"ctx":"perm","bin_delta":0,"environment":{"build":"debug","cpu_pct":8.75,"free_bytes":39493443584,"pid":17232,"unix_ms":1797218221034},"event":"recycle-smoke","fail":[],"ok":1,"pass":false,"per_item_ms":289.47499999999997,"sys_ms":289.47499999999997}

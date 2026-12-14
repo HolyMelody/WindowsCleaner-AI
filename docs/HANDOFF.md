@@ -55,23 +55,25 @@ cd D:\Wu\OmniSweep\native
 **debug（增量 50–110 s）**
 
 ```powershell
-$env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-dbg'
 cargo.exe build --offline
-# 产物 D:\Wu\_build\tgt-dbg\debug\omnisweep-native.exe
+# 共用仓库本地缓存 native\target；产物 native\target\debug\omnisweep-native.exe
 ```
 
 **release（全量约 16 分钟）**
 
 ```powershell
-$env:CARGO_TARGET_DIR='D:\Wu\_build\tgt-rel'
 cargo.exe build --offline --release
-# 产物 D:\Wu\_build\tgt-rel\release\omnisweep-native.exe
+# 与 debug 共用 native\target，release 产物 native\target\release\omnisweep-native.exe
 ```
 
 - **一律带 `--offline`**：裸 `cargo build` 会静默卡在索引更新上空转十几分钟，看起来像卡死，实际什么都没编。
 - 编译产物有 **145 条 warning**，全是既有的 unused 之类，不是本轮引入的，不要试图一次清完。
 - `cargo test`：54 passed / 0 failed / 1 ignored（P2 之后跑过，7.54 s）。
 - **已知未处理**：启动时 `ICU4X data error: No segmentation model for complex script: Chinese/Japanese` 刷屏（`--help` 也会刷几十行）；debug 启动 10–15 秒。
+
+**2026-12-14 本轮进度与安全状态**：本轮增量 debug 构建通过（Rust 1.100.1，1m07s，147 条 warning）。`--ai list` 返回 JSON 且退出 0；无效 item / budget 返回 stdout JSON 且退出 2。当前 PowerShell 探针记录为 `ctx=perm`，40 次普通删除、binΔ=0、1.339 ms/件，见 `native/testlogs/context-probe-2026-12-14-ctx-perm.ndjson`。
+
+**回收站烟测失败，禁止据此宣称删除可还原**：`product-recycle-2026-12-14-5d5057dbe2884589a66376df9a7d7543.ndjson` 记录显式删除 API 报 `moved=1`，但 binΔ=0，测试源文件已消失。该烟测使用的 COM 实现随后已从代码退回 `SHFileOperationW + FOF_ALLOWUNDO`，这只恢复到既有实现，未证明在 `ctx=perm` 下不会静默永久删除。`symlink_metadata` 仅检查源路径状态，也不能证明落入回收站。未建立无损恢复验证前，不再运行删除烟测；默认删除的可还原保证仍未验收。
 
 ### PowerShell 陷阱（踩过，会静默出错）
 
