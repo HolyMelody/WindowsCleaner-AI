@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -384,28 +384,38 @@ fn parse_record(data: &[u8]) -> Option<(String, u64)> {
     }
     let version = u64::from_le_bytes(data.get(0..8)?.try_into().ok()?);
     let size = u64::from_le_bytes(data.get(8..16)?.try_into().ok()?);
-    let (offset, chars) = if version == 2 {
-        let chars = u32::from_le_bytes(data.get(24..28)?.try_into().ok()?) as usize;
-        (28usize, chars)
-    } else {
-        (24usize, 260usize)
+    let (offset, chars) = match version {
+        2 => {
+            let chars = u32::from_le_bytes(data.get(24..28)?.try_into().ok()?) as usize;
+            (28usize, chars)
+        }
+        // Version 1 normally reserves 260 UTF-16 units. Accept shorter records
+        // produced by earlier builds only if the complete path is terminated.
+        1 => (24usize, data.len().checked_sub(24)?.checked_div(2)?),
+        _ => return None,
     };
     if chars == 0 {
         return None;
     }
-    let mut len = chars * 2;
-    if offset + len > data.len() {
-        len = data.len().saturating_sub(offset);
-    }
-    let units: Vec<u16> = data[offset..offset + len]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .take_while(|u| *u != 0)
-        .collect();
-    if units.is_empty() {
+    let end = offset.checked_add(chars.checked_mul(2)?)?;
+    let path_bytes = data.get(offset..end)?;
+    if version == 1 && data.len().checked_sub(offset)? % 2 != 0 {
         return None;
     }
-    Some((String::from_utf16_lossy(&units), size))
+    let units: Vec<u16> = path_bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let terminator = units.iter().position(|unit| *unit == 0)?;
+    if terminator == 0 || (version == 2 && terminator + 1 != units.len()) {
+        return None;
+    }
+    let original = String::from_utf16(&units[..terminator]).ok()?;
+    let path = Path::new(&original);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return None;
+    }
+    Some((original, size))
 }
 
 struct CreatedFile {
@@ -441,6 +451,7 @@ impl CopyReceipt {
 }
 
 fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
+    reject_reparse_point(from)?;
     let mut source = File::open(from)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).share_mode(0);
@@ -456,6 +467,7 @@ fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Resul
 }
 
 fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
+    reject_reparse_point(from)?;
     // create_dir 拒绝已存在的根目标，禁止合并进现有目录。
     fs::create_dir(to)?;
     receipt.dirs.push(CreatedDir {
@@ -464,6 +476,7 @@ fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result
     });
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        reject_reparse_point(&entry.path())?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             // 子目录同名冲突同样失败，由 receipt 回滚本次创建的部分副本。
@@ -471,6 +484,17 @@ fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result
         } else {
             copy_file_new(&entry.path(), &target, receipt)?;
         }
+    }
+    Ok(())
+}
+
+fn reject_reparse_point(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "复制恢复不遍历重解析点，原件保留在回收站",
+        ));
     }
     Ok(())
 }
@@ -489,6 +513,7 @@ fn restore_candidate(original: &Path, suffix: u32) -> PathBuf {
 }
 
 fn copy_payload_new(payload: &Path, dest: &Path) -> io::Result<CopyReceipt> {
+    reject_reparse_point(payload)?;
     let mut receipt = CopyReceipt::default();
     let result = if payload.is_dir() {
         copy_dir_all(payload, dest, &mut receipt)
@@ -595,6 +620,80 @@ fn scan_bin(mtime: Option<SystemTime>) -> Vec<BinItem> {
     out
 }
 
+/// The recycle-bin $I format is owned by Windows, so keep fallback-copy state
+/// in app data. The key includes the record bytes to avoid stale hits.
+fn copy_restore_marker_in(state_dir: &Path, i_file: &Path, record: &[u8]) -> PathBuf {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in i_file
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .chain([0xff])
+        .chain(record.iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    state_dir.join(format!("{hash:016x}.done"))
+}
+
+fn copy_restore_done_at(state_dir: &Path, i_file: &Path, record: &[u8]) -> Option<PathBuf> {
+    let marker = copy_restore_marker_in(state_dir, i_file, record);
+    let data = fs::read(marker).ok()?;
+    serde_json::from_slice::<String>(&data).ok().map(PathBuf::from)
+}
+
+fn copy_restore_done(i_file: &Path, record: &[u8]) -> Option<PathBuf> {
+    let state_dir = manifest_path()?.parent()?.join("restore-copy-state");
+    copy_restore_done_at(&state_dir, i_file, record)
+}
+
+fn mark_copy_restore_done_at(
+    state_dir: &Path,
+    i_file: &Path,
+    record: &[u8],
+    destination: &Path,
+) -> io::Result<()> {
+    let marker = copy_restore_marker_in(state_dir, i_file, record);
+    let parent = marker
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "marker has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let contents = serde_json::to_vec(&destination.to_string_lossy().to_string())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&marker) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            match copy_restore_done_at(state_dir, i_file, record) {
+                Some(saved) if saved == destination => return Ok(()),
+                Some(saved) if !saved.exists() => {
+                    fs::remove_file(&marker)?;
+                    return mark_copy_restore_done_at(state_dir, i_file, record, destination);
+                }
+                _ => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let result = file.write_all(&contents).and_then(|()| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(&marker);
+    }
+    result
+}
+
+fn mark_copy_restore_done(
+    i_file: &Path,
+    record: &[u8],
+    destination: &Path,
+) -> io::Result<()> {
+    let state_dir = manifest_path()
+        .and_then(|path| path.parent().map(|parent| parent.join("restore-copy-state")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA unavailable"))?;
+    mark_copy_restore_done_at(&state_dir, i_file, record, destination)
+}
+
 /// 按范围复生：scope=None 表示全部；否则只收来源等于 scope 的条目。
 pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
     let mut report = RestoreReport {
@@ -629,8 +728,37 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
             report.skipped += 1;
             continue;
         }
+        let record = match fs::read(&item.i_file) {
+            Ok(record) => record,
+            Err(_) => {
+                report.skipped += 1;
+                continue;
+            }
+        };
+        if let Some(destination) = copy_restore_done(&item.i_file, &record) {
+            if destination.exists() {
+                report.skipped += 1;
+                report.items.push(format!(
+                    "{}（已复制恢复到 {}）",
+                    item.original,
+                    destination.display()
+                ));
+                continue;
+            }
+        }
         if let Some(actual) = restore_one(&item.payload, &item.original) {
-            if !item.payload.exists() {
+            if item.payload.exists() {
+                if let Err(error) = mark_copy_restore_done(&item.i_file, &record, &actual) {
+                    report.skipped += 1;
+                    report.items.push(format!(
+                        "{}（副本已写入 {}，但去重标记失败：{}）",
+                        item.original,
+                        actual.display(),
+                        error
+                    ));
+                    continue;
+                }
+            } else {
                 let _ = fs::remove_file(&item.i_file);
             }
             report.restored += 1;
@@ -664,9 +792,19 @@ pub(crate) fn restore_record(i_file: &Path) -> Result<(String, u64), String> {
     if !payload.exists() {
         return Err("$R 不存在".to_string());
     }
+    if let Some(destination) = copy_restore_done(i_file, &data) {
+        if destination.exists() {
+            return Ok((destination.display().to_string(), size));
+        }
+    }
     let actual = restore_one(&payload, &original).ok_or_else(|| "还原失败".to_string())?;
     if !payload.exists() {
         fs::remove_file(i_file).map_err(|e| format!("$R 已还原但 $I 删不掉：{e}"))?;
+    } else if let Err(error) = mark_copy_restore_done(i_file, &data, &actual) {
+        return Err(format!(
+            "副本已写入 {}，但去重标记失败：{error}",
+            actual.display()
+        ));
     }
     Ok((actual.display().to_string(), size))
 }
@@ -700,7 +838,10 @@ pub(crate) fn last_clean_entry_count() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_payload_new, parse_record, restore_one_with, ShellMoveResult};
+    use super::{
+        copy_payload_new, copy_restore_done_at, copy_restore_marker_in,
+        mark_copy_restore_done_at, parse_record, restore_one_with, ShellMoveResult,
+    };
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
@@ -861,6 +1002,106 @@ mod tests {
     #[test]
     fn rejects_short_record() {
         assert!(parse_record(&[2, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn rejects_unknown_and_truncated_recycle_records() {
+        let mut unknown = build_v2(r"E:\temp\x.log", 128);
+        unknown[..8].copy_from_slice(&3u64.to_le_bytes());
+        assert!(parse_record(&unknown).is_none());
+
+        let mut truncated = build_v2(r"E:\temp\x.log", 128);
+        truncated.pop();
+        assert!(parse_record(&truncated).is_none());
+
+        assert!(parse_record(&build_v2(r"relative\x.log", 128)).is_none());
+    }
+
+    #[test]
+    fn copy_restore_marker_makes_same_record_idempotent() {
+        let fixture = Fixture::new();
+        let i_file = fixture.0.join("$Irecord");
+        let state = fixture.0.join("state");
+        let record = b"record bytes";
+        let destination = fixture.0.join("restored.bin");
+        let marker = copy_restore_marker_in(&state, &i_file, record);
+        assert!(!marker.exists());
+        assert_eq!(copy_restore_done_at(&state, &i_file, record), None);
+        mark_copy_restore_done_at(&state, &i_file, record, &destination).unwrap();
+        assert_eq!(
+            copy_restore_done_at(&state, &i_file, record).as_deref(),
+            Some(destination.as_path())
+        );
+        mark_copy_restore_done_at(&state, &i_file, record, &destination).unwrap();
+        assert_ne!(
+            marker,
+            copy_restore_marker_in(&state, &i_file, b"changed record")
+        );
+        fs::write(&destination, b"restored payload").unwrap();
+        assert!(mark_copy_restore_done_at(
+            &state,
+            &i_file,
+            record,
+            &fixture.0.join("another.bin")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn stale_copy_restore_marker_can_be_replaced() {
+        let fixture = Fixture::new();
+        let i_file = fixture.0.join("$Irecord");
+        let state = fixture.0.join("state");
+        let record = b"record bytes";
+        let stale_destination = fixture.0.join("removed.bin");
+        let current_destination = fixture.0.join("restored-again.bin");
+
+        fs::write(&stale_destination, b"old restore").unwrap();
+        mark_copy_restore_done_at(&state, &i_file, record, &stale_destination).unwrap();
+        fs::remove_file(&stale_destination).unwrap();
+        mark_copy_restore_done_at(&state, &i_file, record, &current_destination).unwrap();
+
+        assert_eq!(
+            copy_restore_done_at(&state, &i_file, record).as_deref(),
+            Some(current_destination.as_path())
+        );
+    }
+
+    #[test]
+    fn copy_restore_marker_write_failure_leaves_no_partial_marker() {
+        let fixture = Fixture::new();
+        let i_file = fixture.0.join("$Irecord");
+        let state_file = fixture.0.join("state-file");
+        fs::write(&state_file, b"not a directory").unwrap();
+        let marker = copy_restore_marker_in(&state_file, &i_file, b"record bytes");
+
+        assert!(mark_copy_restore_done_at(
+            &state_file,
+            &i_file,
+            b"record bytes",
+            &fixture.0.join("restored.bin")
+        )
+        .is_err());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn copy_fallback_rejects_reparse_points_and_keeps_payload() {
+        let fixture = Fixture::new();
+        let target = fixture.0.join("target");
+        let junction = fixture.0.join("payload-link");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("outside.txt"), b"outside payload").unwrap();
+        fs::create_dir(&junction).unwrap();
+        crate::move_engine2::link::create_junction(&junction, &target)
+            .expect("创建本地测试 junction");
+
+        let result = copy_payload_new(&junction, &fixture.0.join("restored"));
+
+        assert!(result.is_err());
+        assert!(junction.exists());
+        assert_eq!(fs::read(target.join("outside.txt")).unwrap(), b"outside payload");
+        let _ = crate::move_engine2::link::remove_junction(&junction);
     }
 
     #[test]
