@@ -9,15 +9,15 @@
 
 ## 0. 一句话现状
 
-产品侧 P0/P1/P2/P4 已提交；P3 五类卡已提交，分类 tab 尚待验收。P5 的 JSON 单发与退出码已提交，NDJSON 进度流待 P6。当前工作区有 9 个未提交 Rust/Slint 文件，涉及清理、进度、回收站/撤销和 UI，须先保护现状、构建并逐项核验。P6 的滑动中位、区间、估算状态和阶段重置正在工作区改动中，真实长任务校准尚未完成。
+产品侧 P0/P1/P2/P4 已提交；P3 分类 tab、P5 NDJSON 进度与 P6 正在集成，统一构建正在运行，尚未验收通过。P6 真实长任务校准尚未完成；G2 占用进程查询、E2 USN 增量已有实现，待真实验收。工作区修改以 `git status --short` 为准。
 实测侧 X1 恢复税定价已完成（`5d73180`）：交替口径把逐件删除拆成 `$I` 1.815 / 跨目录改名 2.974 / 句柄 0.600 ms，自建回收站比系统桶贵 26%，「自己做更快」被证伪。
-论文 §7.5.2 已回写产品侧；§6.4.3、§7.1、§7.8 已按 X1 回写。T1 执行上下文订正已提交（`545b40e`、`e9a61e3`）。release 产物仍是旧版，自 v0.23.1 起均未 push。
+论文 §7.5.2 已回写产品侧；§6.4.3、§7.1、§7.8 已按 X1 回写。T1 执行上下文订正已提交（`545b40e`、`e9a61e3`）。GitHub / Gitee 已推送至 `486f1cb`，新版 release 待构建验收。
 
 ---
 
 ## 1. 仓库与 Git
 
-- 仓库：`D:\Wu\OmniSweep`，分支 `feat/ui-v24`。当前有 9 个未提交代码文件，修改前先确认 `git status --short`，不得 reset 或覆盖。
+- 仓库：`D:\Wu\OmniSweep`，分支 `feat/ui-v24`。工作区正在集成，修改前先确认 `git status --short`，不得 reset 或覆盖。
 - 远端：
   - `origin` = https://github.com/HolyMelody/WindowsCleaner-AI
   - `gitee` = https://gitee.com/xyh0817/WindowsCleaner-AI
@@ -25,7 +25,7 @@
 - 署名固定：`git -c user.name=HolyMelody -c user.email=2798425127@qq.com commit`。提交前**只 add 自己负责的路径**（文档线只有 `docs/**`），禁止 `git add -A` 把别人的半成品带进来。
 - "LF will be replaced by CRLF" 是正常提示，不是错误。
 - push 需要 `HTTPS_PROXY=http://127.0.0.1:7890`；调 GitHub API 需要 `NO_PROXY=api.github.com,github.com,uploads.github.com`。
-- 未 push、未发 release：v0.23.1、v0.23.2、合并、0.24.0。
+- GitHub / Gitee 已推送至 `486f1cb`；新版 release 尚未发布。
 
 历史产品与论文提交：
 
