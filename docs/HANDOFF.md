@@ -1,5 +1,7 @@
 # 交接：Dustless / OmniSweep 当前状态
 
+> 2026-12-15 19:50（UTC+08:00）更新：下文构建路径、SHA 和“最终验收”均为历史快照。当前滚动状态以 `docs/REALTIME-RECOVERY-AUDIT.md` 为准。冻结源码 `6cf1c04` 的 known-folder 四项定向测试已全部通过（退出码 0，编译 8m23s）；包含新安全修复的 Release 尚未构建，勿把旧 exe 当作当前版本。新 Release 必须带相邻 `.build.json`，并使用 `scripts/test-native-ui-readiness.ps1 -Exe <路径> -ExpectedSourceCommit <完整SHA>` 核对后再做 GUI 验收。
+
 ## 最新状态（2026-12-15）
 
 ### 2026-12-15 后续迭代
