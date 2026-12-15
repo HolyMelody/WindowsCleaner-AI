@@ -202,7 +202,7 @@ export component GuizangPane inherits Rectangle {
                         width: 196px;
                         height: 196px;
                         border-radius: 98px;
-                        background: #F2EFE8;
+                        background: T.soft;
                     }
                     Sword {
                         x: (parent.width - self.width) / 2;
@@ -220,7 +220,7 @@ export component GuizangPane inherits Rectangle {
                     width: 136px;
                     height: 38px;
                     border-radius: 4px;
-                    background: root.busy ? T.ink-3 : (gate.has-hover ? #2C2C33 : T.ink);
+                    background: root.busy ? T.ink-3 : (gate.has-hover ? T.ink : T.ink);
                     Text {
                         width: parent.width;
                         height: parent.height;
@@ -248,7 +248,7 @@ export component GuizangPane inherits Rectangle {
                 height: 14px;
                 horizontal-alignment: center;
                 text: "缓存直接删的项不过回收站，这里也找不回来";
-                color: #A6402C;
+                color: T.zhu;
                 font-size: 9.5px;
             }
 

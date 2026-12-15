@@ -578,6 +578,21 @@ pub(crate) fn select_filtered(ui: &Shell) {
         set_checked(i, checks.get(&i.id).copied().unwrap_or(false));
     }
 }
+pub(crate) fn select_all_recommended(ui: &Shell) {
+    if ui.get_zidu_busy() || !measurement_is_fresh() {
+        ui.set_zidu_hint("请先完成扫描，再全选已发现的低风险建议；原有勾选保留".into());
+        return;
+    }
+    let mut checks = all_checks();
+    let sizes = zidu_rule_sizes().lock().unwrap().clone();
+    let all = items();
+    let refs: Vec<_> = all.iter().collect();
+    let eligible = bulk_candidates(&refs, &sizes, true);
+    bulk_toggle(&mut checks, &eligible);
+    for item in eligible {
+        set_checked(item, checks.get(&item.id).copied().unwrap_or(false));
+    }
+}
 fn amount(group: &[&Item], index: &OwnerIndex) -> u64 {
     index.union(group.iter().filter(|item| !item.disabled).map(|item| &item.owner))
 }
@@ -656,6 +671,7 @@ pub(crate) fn refresh(ui: &Shell) {
         .is_some_and(|at| at.elapsed() > Duration::from_secs(300));
     let measured = ZIDU_MEASURED.load(Ordering::Relaxed) && !expired;
     let complete = ZIDU_RULE_SCAN_COMPLETE.load(Ordering::Relaxed) && !ui.get_zidu_measuring();
+    ui.set_zidu_recommendations_ready(measured && complete && !ui.get_zidu_busy());
     let checks = all_checks();
     let sizes = zidu_rule_sizes().lock().unwrap().clone();
     let index = OWNER_INDEX.lock().unwrap().clone().unwrap_or_default();
@@ -665,6 +681,9 @@ pub(crate) fn refresh(ui: &Shell) {
     });
     let all: Vec<_> = items().iter().collect();
     let safe: Vec<_> = all.iter().copied().filter(|i| suggested(i)).collect();
+    let all_eligible = bulk_candidates(&all, &sizes, measured && complete && !ui.get_zidu_busy());
+    let all_on = !all_eligible.is_empty() && all_eligible.iter().all(|i| checked(i, &checks));
+    ui.set_zidu_recommendation_selection_state(if all_eligible.is_empty() { -1 } else if all_on { 2 } else { 0 });
     let selected: Vec<_> = all
         .iter()
         .copied()

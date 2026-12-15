@@ -263,6 +263,11 @@ fn scan_cache() -> &'static std::sync::Mutex<std::collections::HashMap<i32, u64>
     SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+static SWEEP_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<u64>>> = std::sync::OnceLock::new();
+fn sweep_cache() -> &'static std::sync::Mutex<Option<u64>> {
+    SWEEP_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 /// 拂拭到底会清哪些：快捷项里推荐清、且不是只读的那些。
 fn sweep_options() -> Vec<CleanOption> {
     clean::quick_options()
@@ -274,23 +279,20 @@ fn sweep_options() -> Vec<CleanOption> {
 
 /// 首页拂拭右边那行小字：可清多少。没扫过就给「—」，绝不假装知道。
 fn sweep_cleanable() -> Option<u64> {
+    *sweep_cache().lock().ok()?
+}
+
+fn update_sweep_cache_from_scan() {
     let all = all_options();
-    let cache = scan_cache().lock().ok()?;
+    let Ok(cache) = scan_cache().lock() else { return };
     let mut total = 0u64;
-    let mut seen = false;
-    for opt in sweep_options() {
-        if let Some(i) = all.iter().position(|o| *o == opt) {
-            if let Some(b) = cache.get(&(i as i32)) {
-                seen = true;
-                total = total.saturating_add(*b);
-            }
-        }
+    for option in sweep_options() {
+        let Some(index) = all.iter().position(|candidate| *candidate == option) else { return };
+        let Some(bytes) = cache.get(&(index as i32)) else { return };
+        total = total.saturating_add(*bytes);
     }
-    if seen {
-        Some(total)
-    } else {
-        None
-    }
+    drop(cache);
+    if let Ok(mut cached) = sweep_cache().lock() { *cached = Some(total); }
 }
 
 fn refresh_cleanable(ui: &Shell) {
@@ -984,6 +986,14 @@ fn wire_zidu(ui: &Shell) {
             rule_library::refresh(&ui);
         });
     }
+    {
+        let weak = ui.as_weak();
+        ui.on_zidu_select_all_recommended(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            rule_library::select_all_recommended(&ui);
+            rule_library::refresh(&ui);
+        });
+    }
 
     // 移除一条
     {
@@ -1428,24 +1438,10 @@ fn load_guizang(weak: slint::Weak<Shell>, tab: i32) {
         });
     });
 }
-/// 首页那行「可清」要有个数：黄庭没扫过就快速量一遍，每项 200 ms、封顶 2 秒。
+/// 首页建议量使用统一规则计划一次遍历去重，预算耗尽时只显示下界。
 fn seed_cache(opts: &[CleanOption]) -> u64 {
-    let all = all_options();
-    let mut total = 0u64;
-    let deadline = Instant::now() + Duration::from_millis(2000);
-    for opt in opts {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let bytes = clean::measure_within(*opt, left.min(Duration::from_millis(200)));
-        total = total.saturating_add(bytes);
-        if let Some(i) = all.iter().position(|o| o == opt) {
-            if let Ok(mut cache) = scan_cache().lock() {
-                cache.insert(i as i32, bytes);
-            }
-        }
-    }
+    let total = clean::measure_options(opts, Duration::from_secs(2));
+    if let Ok(mut cache) = sweep_cache().lock() { *cache = Some(total); }
     total
 }
 
@@ -2603,7 +2599,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let cancel = Arc::new(AtomicBool::new(false));
             CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel.clone()));
 
-            // 总量：黄庭扫过就直接用，没扫过就快速量一遍（每项 200 ms，封顶 2 s）
+            // 不在清理前估算：直接进入清理队列，未知总量显示「正在估算」。
             let cached_total = sweep_cleanable();
             let p = progress::Progress::new();
             p.set_total(cached_total.unwrap_or(0));
@@ -2655,9 +2651,6 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak2 = ui.as_weak();
             let cancel_run = cancel.clone();
             std::thread::spawn(move || {
-                if cached_total.is_none() && !cancel_run.load(Ordering::SeqCst) {
-                    p.set_total(seed_cache(&opts));
-                }
                 manifest::set_source("涤除");
                 let r = clean::run_with_cancel(&opts, p.clone(), cancel_run.clone());
                 let done_b = p.snapshot().done_bytes;
@@ -2717,6 +2710,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if let Ok(mut cache) = scan_cache().lock() {
                             cache.clear();
                         }
+                        if let Ok(mut cache) = sweep_cache().lock() { *cache = None; }
                         refresh_cleanable(&ui);
                         // 清完再悄悄量一遍，拂拭右边那串数字跟着落到新的值
                         let weak3 = ui.as_weak();
@@ -4540,6 +4534,7 @@ fn start_scan(weak: slint::Weak<Shell>, all: Arc<Vec<CleanOption>>, show_areas: 
                 }
             });
         }
+        update_sweep_cache_from_scan();
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {

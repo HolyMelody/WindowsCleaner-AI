@@ -31,9 +31,9 @@ component NavRow inherits Rectangle {
     accessible-action-default => { root.picked(); }
     forward-focus: nav-key;
     border-width: nav-key.has-focus ? 2px : 0px;
-    border-color: #A8CFC4;
+    border-color: T.accent;
     // 选中：底下一层极淡的白 + 左侧石青竖线；悬停只给一点点
-    background: root.active ? #FFFFFF12 : (hit.has-hover ? #FFFFFF08 : transparent);
+    background: root.active ? T.rail-active : (hit.has-hover ? T.soft : transparent);
 
     hit := TouchArea { clicked => { nav-key.focus(); root.picked(); } }
     nav-key := FocusScope { width: 0px;
@@ -105,7 +105,7 @@ component WinBtn inherits Rectangle {
 
     width: 44px;
     height: 40px;
-    background: hit.has-hover ? (root.danger ? #A6402C : #00000008) : transparent;
+    background: hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
     accessible-role: button;
     accessible-label: root.tip;
     accessible-action-default => { root.act(); }
@@ -237,6 +237,8 @@ export component Shell inherits Window {
     in-out property <int> zidu-rule-selection-state: 0;
     in-out property <string> zidu-rule-visible-summary: "";
     in-out property <bool> zidu-rules-selected-only: false;
+    in-out property <bool> zidu-recommendations-ready: false;
+    in-out property <int> zidu-recommendation-selection-state: 0;
     in-out property <bool> zidu-busy: false;
     in-out property <float> zidu-progress: 0;
     in-out property <string> zidu-hint: "";
@@ -371,6 +373,7 @@ export component Shell inherits Window {
     callback zidu-rule-details(string);
     callback zidu-cancel();
     callback zidu-select-visible-rules();
+    callback zidu-select-all-recommended();
     callback zidu-pick-selected-only(bool);
     callback zidu-import-ai();
     callback zidu-remove(int);
@@ -457,9 +460,9 @@ export component Shell inherits Window {
                 width: 108px;
                 height: 26px;
                 border-radius: 13px;
-                background: root.admin ? #EEF3F0 : (adm-box.has-hover ? T.hair-2 : transparent);
+                background: root.admin ? T.selected : (adm-box.has-hover ? T.soft : transparent);
                 border-width: 1px;
-                border-color: root.admin ? #CFE0D8 : T.hair;
+                border-color: root.admin ? T.accent-hair : T.hair;
                 animate background { duration: 120ms; }
 
                 Text {
@@ -490,7 +493,7 @@ export component Shell inherits Window {
                 height: parent.height;
                 vertical-alignment: center;
                 text: "DUSTLESS";
-                color: #F0F5FA;
+                color: T.rail-strong;
                 font-size: 14px;
                 font-weight: 600;
                 letter-spacing: 1px;
@@ -502,8 +505,8 @@ export component Shell inherits Window {
                 y: (parent.height - 30px) / 2;
                 width: 30px;
                 height: 30px;
-                border-radius: 6px;
-                background: fold-open.has-hover ? #FFFFFF10 : transparent;
+    border-radius: 8px;
+                background: fold-open.has-hover ? T.soft : transparent;
 
                 Text {
                     width: parent.width;
@@ -511,7 +514,7 @@ export component Shell inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     text: "≡";
-                    color: fold-open.has-hover ? T.rail-strong : #6E6A64;
+                    color: fold-open.has-hover ? T.rail-strong : T.rail-text;
                     font-size: 15px;
                 }
                 fold-open := TouchArea { clicked => { root.rail-toggle(); } }
@@ -524,7 +527,7 @@ export component Shell inherits Window {
                 width: 30px;
                 height: 30px;
                 border-radius: 6px;
-                background: fold.has-hover ? #0000000A : transparent;
+                background: fold.has-hover ? T.soft : transparent;
 
                 Text {
                     width: parent.width;
@@ -543,9 +546,9 @@ export component Shell inherits Window {
                 height: parent.height;
                 vertical-alignment: center;
                 text: root.page-name;
-                color: T.ink-4;
-                font-size: 10px;
-                letter-spacing: 2.6px;
+                color: T.ink-2;
+                font-size: 13px;
+                letter-spacing: 0.2px;
             }
 
             // 拖拽区已上移，这里不再重复
@@ -635,7 +638,7 @@ export component Shell inherits Window {
                     Rectangle {
                         height: 1px;
                         width: parent.width - 8px;
-                        background: #FFFFFF10;
+                        background: T.hair;
                     }
                     Rectangle { height: 24px; }
                     Text {
@@ -658,7 +661,7 @@ export component Shell inherits Window {
                     Rectangle {
                         height: 1px;
                         width: parent.width - 8px;
-                        background: #FFFFFF10;
+                        background: T.hair;
                     }
                     Rectangle { height: 10px; }
 
@@ -673,7 +676,7 @@ export component Shell inherits Window {
                         spacing: 6px;
                         Text {
                             text: "时时勤拂拭";
-                            color: #A5AFAC;
+                            color: T.rail-text;
                             font-size: 11px;
                             font-family: "OmniSerif";
                             letter-spacing: 1.2px;
@@ -682,7 +685,7 @@ export component Shell inherits Window {
                         }
                         Text {
                             text: "Sweep each day,\nlest dust gather.";
-                            color: #89958F;
+                            color: T.rail-text-2;
                             font-size: 9.5px;
                             font-family: "OmniSerif Italic";
                             letter-spacing: 0.2px;
@@ -784,6 +787,8 @@ export component Shell inherits Window {
                     detail-text: root.zidu-detail-text;
                     rule-selection-state: root.zidu-rule-selection-state;
                     rule-visible-summary: root.zidu-rule-visible-summary;
+                    recommendations-ready: root.zidu-recommendations-ready;
+                    recommendation-selection-state: root.zidu-recommendation-selection-state;
                     rules-selected-only <=> root.zidu-rules-selected-only;
                     rule-total: root.zidu-rule-total;
                     busy: root.zidu-busy;
@@ -810,6 +815,7 @@ export component Shell inherits Window {
                     rule-details(id) => { root.zidu-rule-details(id); }
                     cancel-task => { root.zidu-cancel(); }
                     select-visible-rules => { root.zidu-select-visible-rules(); }
+                    select-all-recommended => { root.zidu-select-all-recommended(); }
                     pick-selected-only(value) => { root.zidu-pick-selected-only(value); }
                     remove(i) => { root.zidu-remove(i); }
                     scan => { root.zidu-scan(); }

@@ -78,6 +78,8 @@ export component ZiduPane inherits Rectangle {
     in-out property <string> rule-search: ""; in-out property <bool> detail-on: false; in-out property <bool> review-on: false;
     in property <string> detail-title: ""; in property <string> detail-text: "";
     in property <int> rule-selection-state: 0; in property <string> rule-visible-summary: "";
+    in property <bool> recommendations-ready: false;
+    in property <int> recommendation-selection-state: 0;
     in property <bool> busy: false; in property <int> rule-total: 0; in property <float> progress: 0;
     in property <string> hint: ""; in property <string> total: "—"; in property <int> count: 0;
     in property <string> scanned: "未测量"; in-out property <bool> pattern-on: false;
@@ -88,7 +90,7 @@ export component ZiduPane inherits Rectangle {
     callback toggle-path(int); callback toggle-ai(int); callback toggle-rule(string);
     callback search-rules(string); callback expand-rule-group(string); callback pick-app(string); callback rule-details(string);
     callback cancel-task(); callback remove(int); callback scan(); callback run(); callback import-ai();
-    callback pick-cat(int); callback pick-selected-only(bool); callback select-visible-rules();
+    callback pick-cat(int); callback pick-selected-only(bool); callback select-visible-rules(); callback select-all-recommended();
     callback pick-view(int); callback pick-sort(int);
     if !root.detail-on && !root.review-on : VerticalLayout {
         width: root.width; height: root.height;
@@ -134,10 +136,11 @@ export component ZiduPane inherits Rectangle {
             HorizontalLayout { height: 32px; spacing: 8px;
                 Label { text: root.library-view == 2 ? "只读线索：未确认卸载，不批量删除注册表或应用数据。" : root.rule-visible-summary; color: T.ink-2; font-size: 12px; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; }
                 if root.library-view == 1 : Action { text: "导入建议"; width: 88px; height: 32px; enabled: !root.busy && !root.preview; clicked => { root.import-ai(); } }
+                if root.library-view == 0 : Action { text: root.recommendation-selection-state == 2 ? "取消全选" : "全选建议"; width: 100px; height: 32px; enabled: root.ready && !root.busy && root.recommendations-ready; clicked => { root.select-all-recommended(); } }
                 if root.library-view != 2 : Action { text: root.rule-selection-state == 2 ? "取消筛选内建议" : "选择筛选内建议"; width: 150px; height: 32px; enabled: root.ready && !root.busy && root.rule-selection-state >= 0; clicked => { root.select-visible-rules(); } }
             }
             HorizontalLayout { vertical-stretch: 1; min-height: 100px; spacing: 12px;
-                Rectangle { width: root.width < 820px ? 208px : 248px; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair; clip: true;
+                Rectangle { width: root.width < 820px ? 208px : 248px; background: #FFFFFF; border-radius: 10px; border-width: 1px; border-color: T.hair; clip: true;
                     VerticalLayout { padding: 8px; spacing: 4px;
                         Label { text: root.applications.length + " 个应用分组"; height: 26px; font-size: 12px; color: T.ink-2; vertical-alignment: center; }
                         apps-list := ListView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
@@ -145,7 +148,7 @@ export component ZiduPane inherits Rectangle {
                         }
                     }
                 }
-                Rectangle { horizontal-stretch: 1; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair; clip: true;
+                Rectangle { horizontal-stretch: 1; background: #FFFFFF; border-radius: 10px; border-width: 1px; border-color: T.hair; clip: true;
                     VerticalLayout { spacing: 0px;
                         VerticalLayout { padding: 12px; spacing: 4px; height: 64px;
                             Label { text: root.active-app; font-size: 18px; font-weight: 600; overflow: elide; }
@@ -173,7 +176,7 @@ export component ZiduPane inherits Rectangle {
             }
             Label { text: "建议批选仅作用于当前筛选命中的低风险项（含其他应用）；账户、历史、设置和未知用途默认保留。"; font-size: 12px; color: T.ink-2; wrap: word-wrap; }
         }
-        if root.tab == 2 && root.library-view == 3 : Rectangle { vertical-stretch: 1; background: #FFFFFF; border-radius: 8px; border-width: 1px; border-color: T.hair;
+        if root.tab == 2 && root.library-view == 3 : Rectangle { vertical-stretch: 1; background: T.card; border-radius: 10px; border-width: 1px; border-color: T.hair;
             if root.review-rows.length == 0 : Label { width: parent.width; height: parent.height; text: "还没有选择任何内容。推荐项目也需要你主动选择。"; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
             selected-list := ListView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
             for item in root.review-rows : RuleCard { width: selected-list.visible-width; item: item; busy: root.busy; preview: root.preview; toggle(id) => { root.toggle-rule(id); } details(id) => { root.rule-details(id); } }

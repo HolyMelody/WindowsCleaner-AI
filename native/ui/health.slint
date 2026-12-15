@@ -109,8 +109,8 @@ export component HealthPane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 40px;
-        padding-right: 40px;
+        padding-left: 28px;
+        padding-right: 28px;
         padding-top: 20px;
         padding-bottom: 16px;
         spacing: 0px;
@@ -121,9 +121,9 @@ export component HealthPane inherits Rectangle {
             Text {
                 text: "通用体检";
                 color: T.ink;
-                font-size: 30px;
+                font-size: 26px;
                 font-family: "OmniSerif";
-                letter-spacing: 5px;
+                letter-spacing: 0.5px;
                 vertical-alignment: center;
             }
             Rectangle { width: 2px; }
@@ -140,7 +140,7 @@ export component HealthPane inherits Rectangle {
                 height: 26px;
                 border-radius: 4px;
                 border-width: 1px;
-                border-color: #DCD8D1;
+                border-color: T.hair;
                 Text {
                     width: parent.width;
                     height: parent.height;
@@ -159,7 +159,7 @@ export component HealthPane inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     text: "深度重扫";
-                    color: root.busy ? #C6C3BD : T.ink-3;
+                    color: root.busy ? T.ink-4 : T.ink-3;
                     font-size: 11.5px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -262,7 +262,7 @@ export component HealthPane inherits Rectangle {
                 width: 96px;
                 border-radius: 4px;
                 border-width: 1px;
-                border-color: #DCD8D1;
+                border-color: T.hair;
                 Text {
                     width: parent.width;
                     height: parent.height;
@@ -310,7 +310,7 @@ export component HealthPane inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             background: T.card;
-            border-radius: 6px;
+            border-radius: 10px;
             border-width: 1px;
             border-color: T.hair;
 
@@ -362,7 +362,7 @@ export component HealthPane inherits Rectangle {
 
                             for row[i] in root.rows : Rectangle {
                                 height: 46px;
-                                background: row.selected ? #F3F1EC : transparent;
+                                background: row.selected ? T.selected : transparent;
                                 Rectangle {
                                     y: parent.height - 1px;
                                     width: parent.width;
@@ -475,7 +475,7 @@ export component HealthPane inherits Rectangle {
                                         height: 24px;
                                         border-radius: 4px;
                                         border-width: 1px;
-                                        border-color: row.fixable ? #DCD8D1 : T.hair-2;
+                                        border-color: row.fixable ? T.hair : T.hair-2;
                                         Text {
                                             width: parent.width;
                                             height: parent.height;
@@ -499,8 +499,8 @@ export component HealthPane inherits Rectangle {
         Rectangle { height: 8px; }
         Rectangle {
             height: 40px;
-            border-radius: 6px;
-            background: root.sel-count > 0 ? #F3F1EC : transparent;
+            border-radius: 10px;
+            background: root.sel-count > 0 ? T.selected : transparent;
             border-width: root.sel-count > 0 ? 1px : 0px;
             border-color: T.hair;
             HorizontalLayout {
@@ -520,7 +520,7 @@ export component HealthPane inherits Rectangle {
                     height: 26px;
                     border-radius: 4px;
                     border-width: 1px;
-                    border-color: #DCD8D1;
+                    border-color: T.hair;
                     visible: root.sel-count > 0;
                     Text {
                         width: parent.width;

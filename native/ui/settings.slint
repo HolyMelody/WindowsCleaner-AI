@@ -29,8 +29,8 @@ export component SettingsPane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 40px;
-        padding-right: 40px;
+        padding-left: 28px;
+        padding-right: 28px;
         padding-top: 24px;
         padding-bottom: 18px;
         spacing: 0px;
@@ -40,9 +40,9 @@ export component SettingsPane inherits Rectangle {
             Text {
                 text: "设置";
                 color: T.ink;
-                font-size: 30px;
+                font-size: 26px;
                 font-family: "OmniSerif";
-                letter-spacing: 5px;
+                letter-spacing: 0.5px;
                 vertical-alignment: center;
             }
             Rectangle { width: 2px; }
@@ -72,7 +72,7 @@ export component SettingsPane inherits Rectangle {
                 width: 44px;
                 height: 24px;
                 border-radius: 13px;
-                background: root.fast-cache ? T.accent : #DDD8D1;
+                background: root.fast-cache ? T.accent : T.worn;
                 Rectangle {
                     width: 17px;
                     height: 17px;
@@ -101,7 +101,7 @@ export component SettingsPane inherits Rectangle {
                 width: 44px;
                 height: 24px;
                 border-radius: 13px;
-                background: root.temp-subtree ? T.accent : #DDD8D1;
+                background: root.temp-subtree ? T.accent : T.worn;
                 Rectangle {
                     width: 17px;
                     height: 17px;
@@ -130,7 +130,7 @@ export component SettingsPane inherits Rectangle {
                 width: 44px;
                 height: 24px;
                 border-radius: 13px;
-                background: root.recycle ? T.accent : #DDD8D1;
+                background: root.recycle ? T.accent : T.worn;
                 Rectangle {
                     width: 17px;
                     height: 17px;
@@ -159,7 +159,7 @@ export component SettingsPane inherits Rectangle {
                 width: 44px;
                 height: 24px;
                 border-radius: 13px;
-                background: root.manifest ? T.accent : #DDD8D1;
+                background: root.manifest ? T.accent : T.worn;
                 Rectangle {
                     width: 17px;
                     height: 17px;
@@ -188,7 +188,7 @@ export component SettingsPane inherits Rectangle {
                 width: 44px;
                 height: 24px;
                 border-radius: 13px;
-                background: root.tray-on-close ? T.accent : #DDD8D1;
+                background: root.tray-on-close ? T.accent : T.worn;
                 Rectangle {
                     width: 17px;
                     height: 17px;
@@ -308,7 +308,7 @@ export component SettingsPane inherits Rectangle {
                 border-radius: 3px;
                 border-width: 1px;
                 border-color: T.hair;
-                background: cac-hit.has-hover ? #00000008 : transparent;
+                background: cac-hit.has-hover ? T.soft : transparent;
                 VerticalLayout {
                     Text {
                         text: "清除";
@@ -336,14 +336,14 @@ export component SettingsPane inherits Rectangle {
                 horizontal-stretch: 1;
                 Text {
                     text: "重置全部数据";
-                    color: root.confirm-reset ? #A6402C : T.ink-2;
+                    color: root.confirm-reset ? T.zhu : T.ink-2;
                     font-size: 13px;
                 }
                 Text {
                     text: root.confirm-reset
                         ? "已搬的目录仍在目标盘、指针仍在，清掉记录后将无法一键搬回"
                         : "连搬迁记录一起清。搬迁记录是账本，不是缓存";
-                    color: root.confirm-reset ? #A6402C : T.ink-3;
+                    color: root.confirm-reset ? T.zhu : T.ink-3;
                     font-size: 11px;
                     overflow: elide;
                 }
@@ -353,8 +353,8 @@ export component SettingsPane inherits Rectangle {
                 height: 26px;
                 border-radius: 3px;
                 border-width: 1px;
-                border-color: root.confirm-reset ? #A6402C : T.hair;
-                background: root.confirm-reset ? #A6402C : (rst-hit.has-hover ? #00000008 : transparent);
+                border-color: root.confirm-reset ? T.zhu : T.hair;
+                background: root.confirm-reset ? T.zhu : (rst-hit.has-hover ? T.soft : transparent);
                 Text {
                     text: root.confirm-reset ? "再点一次" : "重置";
                     color: root.confirm-reset ? T.paper : T.ink-3;

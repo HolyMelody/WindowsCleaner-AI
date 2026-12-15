@@ -28,8 +28,8 @@ export component MovePane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 40px;
-        padding-right: 40px;
+        padding-left: 28px;
+        padding-right: 28px;
         padding-top: 24px;
         padding-bottom: 20px;
         spacing: 0px;
@@ -39,9 +39,9 @@ export component MovePane inherits Rectangle {
             Text {
                 text: "应用搬家";
                 color: T.ink;
-                font-size: 30px;
+                font-size: 26px;
                 font-family: "OmniSerif";
-                letter-spacing: 5px;
+                letter-spacing: 0.5px;
                 vertical-alignment: center;
             }
             Rectangle { width: 2px; }
@@ -55,7 +55,7 @@ export component MovePane inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.busy ? "处理中…" : "重新扫描";
-                color: root.busy ? #C6C3BD : T.ink-2;
+                color: root.busy ? T.ink-4 : T.ink-2;
                 font-size: 12.5px;
                 letter-spacing: 1px;
                 vertical-alignment: center;
@@ -75,7 +75,7 @@ export component MovePane inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 background: T.card;
-                border-radius: 6px;
+                border-radius: 10px;
                 border-width: 1px;
                 border-color: T.hair;
 
@@ -113,7 +113,7 @@ export component MovePane inherits Rectangle {
                                 for a[i] in root.apps : Rectangle {
                                     height: 50px;
                                     border-radius: 4px;
-                                    background: root.picked == i ? #F3F0EB : (hit-a.has-hover ? #F8F6F2 : transparent);
+                                    background: root.picked == i ? T.selected : (hit-a.has-hover ? T.soft : transparent);
 
                                     HorizontalLayout {
                                         padding-left: 8px;
@@ -166,7 +166,7 @@ export component MovePane inherits Rectangle {
                                 visible: flick-a.viewport-height > flick-a.height;
                                 height: max(20px, parent.height * (flick-a.height / flick-a.viewport-height));
                                 y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick-a.viewport-y / (flick-a.viewport-height - flick-a.height)));
-                                background: #DCD8D1;
+                                background: T.hair;
                             }
                         }
                     }
@@ -177,7 +177,7 @@ export component MovePane inherits Rectangle {
             Rectangle {
                 width: 320px;
                 background: T.card;
-                border-radius: 6px;
+                border-radius: 10px;
                 border-width: 1px;
                 border-color: T.hair;
 
@@ -200,7 +200,7 @@ export component MovePane inherits Rectangle {
                             width: 54px;
                             height: 34px;
                             border-radius: 4px;
-                            background: root.drive-index == j ? T.ink : #F4F1EC;
+                            background: root.drive-index == j ? T.ink : T.soft;
                             Text {
                                 width: parent.width;
                                 height: parent.height;
@@ -258,8 +258,8 @@ export component MovePane inherits Rectangle {
 
                     Rectangle {
                         height: 44px;
-                        border-radius: 6px;
-                        background: (root.busy || root.picked < 0) ? #EFECE7 : (go.has-hover ? #2C2C33 : T.ink);
+                        border-radius: 10px;
+                        background: (root.busy || root.picked < 0) ? T.soft : (go.has-hover ? T.ink : T.ink);
                         Text {
                             width: parent.width;
                             height: parent.height;
@@ -363,7 +363,7 @@ export component MovePane inherits Rectangle {
                             height: 26px;
                             border-radius: 4px;
                             border-width: 1px;
-                            border-color: #DCD8D1;
+                            border-color: T.hair;
                             Text {
                                 width: parent.width;
                                 height: parent.height;
@@ -526,8 +526,8 @@ export component Move2Pane inherits Rectangle {
 
         body := VerticalLayout {
         width: flick.viewport-width;
-        padding-left: 40px;
-        padding-right: 40px;
+        padding-left: 28px;
+        padding-right: 28px;
         padding-top: 16px;
         padding-bottom: 12px;
         spacing: 0px;
@@ -538,9 +538,9 @@ export component Move2Pane inherits Rectangle {
             Text {
                 text: "搬迁";
                 color: T.ink;
-                font-size: 30px;
+                font-size: 26px;
                 font-family: "OmniSerif";
-                letter-spacing: 5px;
+                letter-spacing: 0.5px;
                 vertical-alignment: center;
             }
             Rectangle { width: 2px; }
@@ -556,7 +556,7 @@ export component Move2Pane inherits Rectangle {
             }
             Text {
                 text: root.running ? "处理中…" : "重新读取";
-                color: root.running ? #C6C3BD : T.ink-2;
+                color: root.running ? T.ink-4 : T.ink-2;
                 font-size: 12.5px;
                 letter-spacing: 1px;
                 vertical-alignment: center;
@@ -578,7 +578,7 @@ export component Move2Pane inherits Rectangle {
         Rectangle {
             height: 34px;
             background: T.card;
-            border-radius: 6px;
+            border-radius: 10px;
             border-width: 1px;
             border-color: T.hair;
             HorizontalLayout {
@@ -690,7 +690,7 @@ export component Move2Pane inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 background: T.card;
-                border-radius: 6px;
+                border-radius: 10px;
                 border-width: 1px;
                 border-color: T.hair;
 
@@ -781,7 +781,7 @@ export component Move2Pane inherits Rectangle {
                                 for a[i] in root.apps : Rectangle {
                                     height: 50px;
                                     border-radius: 4px;
-                                    background: root.app-picked == i ? #F3F0EB : (hit-a.has-hover ? #F8F6F2 : transparent);
+                                    background: root.app-picked == i ? T.selected : (hit-a.has-hover ? T.soft : transparent);
 
                                     HorizontalLayout {
                                         padding-left: 8px;
@@ -841,7 +841,7 @@ export component Move2Pane inherits Rectangle {
                                 visible: flick-a.viewport-height > flick-a.height;
                                 height: max(20px, parent.height * (flick-a.height / flick-a.viewport-height));
                                 y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick-a.viewport-y / (flick-a.viewport-height - flick-a.height)));
-                                background: #DCD8D1;
+                                background: T.hair;
                             }
                         }
                     }
@@ -851,7 +851,7 @@ export component Move2Pane inherits Rectangle {
             Rectangle {
                 width: 320px;
                 background: T.card;
-                border-radius: 6px;
+                border-radius: 10px;
                 border-width: 1px;
                 border-color: T.hair;
 
@@ -874,7 +874,7 @@ export component Move2Pane inherits Rectangle {
                             width: 54px;
                             height: 34px;
                             border-radius: 4px;
-                            background: root.app-drive == j ? T.ink : #F4F1EC;
+                            background: root.app-drive == j ? T.ink : T.soft;
                             Text {
                                 width: parent.width;
                                 height: parent.height;
@@ -933,8 +933,8 @@ export component Move2Pane inherits Rectangle {
 
                     Rectangle {
                         height: 44px;
-                        border-radius: 6px;
-                        background: (root.app-busy || root.app-picked < 0 || root.app-moved) ? #EFECE7 : T.ink;
+                        border-radius: 10px;
+                        background: (root.app-busy || root.app-picked < 0 || root.app-moved) ? T.soft : T.ink;
                         Text {
                             width: parent.width;
                             height: parent.height;
@@ -986,7 +986,7 @@ export component Move2Pane inherits Rectangle {
                         width: parent.width - 346px;
                         height: 400px;
                         background: T.card;
-                        border-radius: 6px;
+                        border-radius: 10px;
                         border-width: 1px;
                         border-color: T.hair;
                         clip: true;
@@ -1142,7 +1142,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "选一个目录…";
-                                        color: root.busy ? #C6C3BD : T.ink;
+                                        color: root.busy ? T.ink-4 : T.ink;
                                         font-size: 12.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1159,7 +1159,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "重新检查";
-                                        color: root.busy ? #C6C3BD : T.ink;
+                                        color: root.busy ? T.ink-4 : T.ink;
                                         font-size: 12.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1176,7 +1176,7 @@ export component Move2Pane inherits Rectangle {
                         x: parent.width - 320px;
                         height: 400px;
                         background: T.card;
-                        border-radius: 6px;
+                        border-radius: 10px;
                         border-width: 1px;
                         border-color: T.hair;
                         clip: true;
@@ -1216,7 +1216,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "换一个根…";
-                                        color: root.busy ? #C6C3BD : T.ink-2;
+                                        color: root.busy ? T.ink-4 : T.ink-2;
                                         font-size: 11.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1233,7 +1233,7 @@ export component Move2Pane inherits Rectangle {
                                     height: 34px;
                                     width: 54px;
                                     border-radius: 4px;
-                                    background: (root.root-now != "" && r.label == root.root-now) ? T.ink : #F4F1EC;
+                                    background: (root.root-now != "" && r.label == root.root-now) ? T.ink : T.soft;
                                     Text {
                                         width: parent.width - 8px;
                                         x: 4px;
@@ -1293,8 +1293,8 @@ export component Move2Pane inherits Rectangle {
 
                             Rectangle {
                                 height: 44px;
-                                border-radius: 6px;
-                                background: (root.busy || root.sel-path == "" || root.busy-procs.length > 0) ? #EFECE7 : T.ink;
+                                border-radius: 10px;
+                                background: (root.busy || root.sel-path == "" || root.busy-procs.length > 0) ? T.soft : T.ink;
                                 Text {
                                     width: parent.width;
                                     height: parent.height;
@@ -1343,7 +1343,7 @@ export component Move2Pane inherits Rectangle {
                         width: parent.width - 346px;
                         height: 400px;
                         background: T.card;
-                        border-radius: 6px;
+                        border-radius: 10px;
                         border-width: 1px;
                         border-color: T.hair;
                         clip: true;
@@ -1426,7 +1426,7 @@ export component Move2Pane inherits Rectangle {
 
                             for f[j] in root.folders : Rectangle {
                                 height: 46px;
-                                background: root.known-picked == j ? #F3F0EB : transparent;
+                                background: root.known-picked == j ? T.selected : transparent;
                                 border-radius: 4px;
 
                                 Rectangle {
@@ -1486,7 +1486,7 @@ export component Move2Pane inherits Rectangle {
                         x: parent.width - 320px;
                         height: 400px;
                         background: T.card;
-                        border-radius: 6px;
+                        border-radius: 10px;
                         border-width: 1px;
                         border-color: T.hair;
                         clip: true;
@@ -1526,7 +1526,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "换一个根…";
-                                        color: root.busy ? #C6C3BD : T.ink-2;
+                                        color: root.busy ? T.ink-4 : T.ink-2;
                                         font-size: 11.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1543,7 +1543,7 @@ export component Move2Pane inherits Rectangle {
                                     height: 34px;
                                     width: 54px;
                                     border-radius: 4px;
-                                    background: (root.root-now != "" && r.label == root.root-now) ? T.ink : #F4F1EC;
+                                    background: (root.root-now != "" && r.label == root.root-now) ? T.ink : T.soft;
                                     Text {
                                         width: parent.width - 8px;
                                         x: 4px;
@@ -1606,8 +1606,8 @@ export component Move2Pane inherits Rectangle {
 
                             Rectangle {
                                 height: 44px;
-                                border-radius: 6px;
-                                background: (root.busy || root.pick-row.name == "") ? #EFECE7 : T.ink;
+                                border-radius: 10px;
+                                background: (root.busy || root.pick-row.name == "") ? T.soft : T.ink;
                                 Text {
                                     width: parent.width;
                                     height: parent.height;
@@ -1656,7 +1656,7 @@ export component Move2Pane inherits Rectangle {
             Rectangle {
                 height: 424px;
                 background: T.card;
-                border-radius: 6px;
+                border-radius: 10px;
                 border-width: 1px;
                 border-color: T.hair;
                 clip: true;
@@ -1754,13 +1754,13 @@ export component Move2Pane inherits Rectangle {
                                     height: 24px;
                                     border-radius: 4px;
                                     border-width: 1px;
-                                    border-color: #DCD8D1;
+                                    border-color: T.hair;
                                     visible: t.can-resume;
                                     Text {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "接着搬";
-                                        color: root.busy ? #C6C3BD : T.ink-2;
+                                        color: root.busy ? T.ink-4 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1772,13 +1772,13 @@ export component Move2Pane inherits Rectangle {
                                     height: 24px;
                                     border-radius: 4px;
                                     border-width: 1px;
-                                    border-color: #DCD8D1;
+                                    border-color: T.hair;
                                     visible: t.can-rollback;
                                     Text {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "退干净";
-                                        color: root.busy ? #C6C3BD : T.zhu;
+                                        color: root.busy ? T.ink-4 : T.zhu;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1790,13 +1790,13 @@ export component Move2Pane inherits Rectangle {
                                     height: 24px;
                                     border-radius: 4px;
                                     border-width: 1px;
-                                    border-color: #DCD8D1;
+                                    border-color: T.hair;
                                     visible: t.can-back;
                                     Text {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "搬回";
-                                        color: root.busy ? #C6C3BD : T.ink-2;
+                                        color: root.busy ? T.ink-4 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1890,12 +1890,12 @@ export component Move2Pane inherits Rectangle {
                                     height: 24px;
                                     border-radius: 4px;
                                     border-width: 1px;
-                                    border-color: #DCD8D1;
+                                    border-color: T.hair;
                                     Text {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "撤回";
-                                        color: root.app-busy ? #C6C3BD : T.ink-2;
+                                        color: root.app-busy ? T.ink-4 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
