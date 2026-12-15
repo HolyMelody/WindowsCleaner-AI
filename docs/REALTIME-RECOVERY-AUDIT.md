@@ -2,6 +2,24 @@
 
 Baseline: commit 6a1bbf46. This report combines static review, isolated log analysis, and proposed fault-injection cases. It contains no real-user-path deletion results and no measured UI frame-time results.
 
+## Rolling integration status — 2026-12-15
+
+This section records later implementation; the findings below describe the baseline.
+
+| Owner | Exclusive scope | Upstream / assumption | Delivered or next minimal result | Stop condition |
+| --- | --- | --- | --- | --- |
+| A0 coordinator | Main worktree; native build scripts and integration | Frozen executor commits; one heavy validation slot | UI `6da29bb`, build identity `dda879e` + mutex `9f76448`, Tauri safety `12d630e` + `d45407a`, native recovery `dca7fe0` integrated | Candidate tests and Release artifact with matching build record, then read-only UI acceptance |
+| A1 | UI worktree, `native/ui/*.slint`; read-only A2 review | Exact final native artifact needed for GUI | UI compile check passed; frozen native patch static review found no new safety blocker | Runtime UI check after artifact is supplied; no extra build |
+| A2 | I/O worktree, `move_engine2/{mod,journal,known_txn}.rs` | Known-folder operations tested through injected adapters | Frozen `3bd8341`; first two tests passed; final four-test suite includes missing-entry/type/empty-directory and pointer-failure cases | Final combined targeted test; no claim of throughput improvement |
+| A3 / A0 takeover | Scan worktree production changes copied into A0; Tauri `advanced`, `analysis`, `recycle` | Full Tauri offline build cannot resolve `tauri`; A3 session failed after first commit | Fail-closed recycling, correct success accounting, durable move record, offline/third-path Undo refusal, process mutex and Shell path conversion | Helper validation and static command-call ordering; do not present it as native or Tauri end-to-end acceptance |
+| A4 | Audit worktree; isolated verification script only | Production helpers and original tests; no real registry/bin calls | Independent static review complete; reusable helper harness being prepared | Report precise test scope and output; do not re-audit unchanged code |
+
+Native validation command: `CARGO_BUILD_JOBS=1`, then `pwsh -NoProfile -File scripts/native-dev.ps1 -Action test -Filter known_txn::tests::`. The first two earlier tests completed on December 15 at 19:10:11 (UTC+08:00): 2 passed, 0 failed; build 24m16s, runtime 3.74s. The final four-test candidate has not yet been run.
+
+Delivered production changes are committed locally and integrated incrementally. Heavy builds/tests are serialized; read-only reviews and independent script preparation continue in parallel. GitHub uploads are paused. The existing Gitee remote was verified; this status does not claim a remote push.
+
+Remaining acceptance gaps: final native test/build, actual UI runtime check, real Shell recoverability, measured UI frame intervals, and credible before/after throughput comparisons. Known-folder external-write races and journal-write failures after successful source removal remain conservative recovery limitations; data preservation is not a proof of automatic recovery.
+
 ## Product paths
 
 - The local default in scripts/build-local.ps1 describes Dustless as the Rust + Slint app and invokes scripts/native-dev.ps1 -Action release. The native crate produces omnisweep-native.exe and copies it to Dustless.exe.
