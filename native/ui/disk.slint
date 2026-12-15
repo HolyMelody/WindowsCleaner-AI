@@ -1,4 +1,4 @@
-// C 盘清理（黄庭）：纸白 + 墨，清单为主。
+// 文件与空间工作区（黄庭）：纸白 + 墨，清单为主。
 // 进页面不扫盘：先给一句古语和一颗按钮，人点了才逐项量体积。
 import { T } from "theme.slint";
 import { CleanRow } from "types.slint";
@@ -7,9 +7,8 @@ import "../fonts/ui-serif.ttf";
 export component DiskPane inherits Rectangle {
     background: transparent;
 
-    in-out property <string> title: "C盘清理";
+    in-out property <string> title: "文件与空间";
     in-out property <bool> areas-on: true;
-    in property <bool> focus-recycle: false;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
     in-out property <string> left: "—";
@@ -22,6 +21,7 @@ export component DiskPane inherits Rectangle {
     in-out property <string> selection: "没有勾选";
     in-out property <bool> scanned: false;
     in-out property <string> progress-text: "";
+    in property <string> speed: "";
     in-out property <string> current: "";
 
     callback toggle(int);
@@ -178,7 +178,7 @@ export component DiskPane inherits Rectangle {
                 width: parent.width;
                 height: 18px;
                 horizontal-alignment: center;
-                text: root.busy ? "正在逐项量体积，别关窗口…" : root.focus-recycle ? "回收站清空后不可恢复；扫描后它位于清单首项，需你手动勾选。" : "逐项测量清理范围；扫描不会删除文件。";
+                text: root.busy ? "正在逐项测量清理范围…" : "临时文件、系统缓存与回收站统一扫描，逐项选择后清理。";
                 color: T.ink-4;
                 font-size: 11.5px;
             }
@@ -189,10 +189,11 @@ export component DiskPane inherits Rectangle {
         // ── 扫过之后：空间分布 + 清单 ──
         if root.scanned : VerticalLayout {
             vertical-stretch: 1;
+            min-height: 0px;
             spacing: 0px;
 
             if root.areas-on && root.areas.length > 0 : VerticalLayout {
-                height: 30px + 23px * root.areas.length;
+                height: 38px + 23px * root.areas.length;
                 alignment: start;
                 Text {
                     text: "空间都去哪了";
@@ -244,6 +245,7 @@ export component DiskPane inherits Rectangle {
             // ── 列表 ──
             Rectangle {
                 vertical-stretch: 1;
+                min-height: 0px;
                 clip: true;
 
                 flick := Flickable {
@@ -269,8 +271,12 @@ export component DiskPane inherits Rectangle {
                             }
 
                             HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
                                 padding-left: 2px;
                                 padding-right: 12px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
                                 spacing: 14px;
 
                                 Rectangle {
@@ -295,17 +301,22 @@ export component DiskPane inherits Rectangle {
 
                                 Text {
                                     text: row.title;
+                                    min-width: 112px;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
                                     color: row.danger ? T.ink-3 : T.ink;
                                     font-size: 14px;
                                     vertical-alignment: center;
                                 }
                                 Text {
                                     text: row.note;
+                                    min-width: 0px;
+                                    horizontal-stretch: 2;
+                                    overflow: elide;
                                     color: T.ink-3;
                                     font-size: 11.5px;
                                     vertical-alignment: center;
                                 }
-                                Rectangle { horizontal-stretch: 1; }
                                 Text {
                                     text: row.size == "" ? "—" : row.size;
                                     color: row.checked ? T.ink : T.ink-2;
@@ -317,18 +328,10 @@ export component DiskPane inherits Rectangle {
                             }
 
                             hit := TouchArea {
-                                clicked => { if (!row.danger) { root.toggle(i); } }
+                                clicked => { if (!root.busy && !row.danger) { root.toggle(i); } }
                             }
                         }
                     }
-                }
-
-                // 裁断的那一行用纸色收口，不是渲染坏了
-                Rectangle {
-                    y: parent.height - 40px;
-                    width: parent.width;
-                    height: 40px;
-                    background: @linear-gradient(180deg, #00000000 0%, T.paper 72%);
                 }
 
                 Rectangle {
@@ -342,12 +345,12 @@ export component DiskPane inherits Rectangle {
             }
 
             // ── 清理进度：一根墨线 + 一行小字 ──
-            if root.busy : VerticalLayout {
-                height: 44px;
-                spacing: 6px;
-                padding-top: 9px;
+            if root.busy : Rectangle {
+                height: 72px;
 
                 Rectangle {
+                    y: 9px;
+                    width: parent.width;
                     height: 1px;
                     background: T.hair;
                     Rectangle {
@@ -357,22 +360,39 @@ export component DiskPane inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
-                    height: 16px;
+                    y: 20px;
+                    width: parent.width;
+                    height: 18px;
                     spacing: 10px;
                     Text {
                         text: root.progress-text;
                         color: T.ink-2;
                         font-size: 11.5px;
                         vertical-alignment: center;
+                        min-width: 0px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
                     }
-                    Rectangle { horizontal-stretch: 1; }
                     Text {
-                        text: root.current;
-                        color: T.ink-4;
-                        font-size: 11px;
+                        text: root.speed;
+                        color: T.accent;
+                        font-size: 12px;
+                        font-weight: 600;
                         vertical-alignment: center;
                         overflow: elide;
+                        min-width: 0px;
+                        horizontal-alignment: right;
                     }
+                }
+                Text {
+                    y: 44px;
+                    width: parent.width;
+                    text: root.current;
+                    height: 16px;
+                    min-width: 0px;
+                    color: T.ink-4;
+                    font-size: 11px;
+                    overflow: elide;
                 }
             }
 

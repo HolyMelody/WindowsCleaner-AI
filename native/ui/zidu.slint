@@ -97,7 +97,7 @@ export component ZiduPane inherits Rectangle {
         padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 12px; spacing: 8px;
         HorizontalLayout { height: 48px; spacing: 12px;
             VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
-                Label { text: root.tab == 0 ? "自定义清理" : "应用清理"; font-size: 24px; font-weight: 700; }
+                Label { text: "应用与自定义清理"; font-size: 24px; font-weight: 700; }
                 Label { text: root.preview ? "只读预览 · 不执行扫描或清理" : root.busy ? root.hint : root.measure-state; color: T.ink-2; font-size: 12px; overflow: elide; }
             }
             Action { text: "覆盖说明"; width: 88px; quiet: true; clicked => { root.rule-details("coverage"); } }
@@ -120,13 +120,13 @@ export component ZiduPane inherits Rectangle {
             }
         }
         HorizontalLayout { height: 36px; spacing: 6px;
-            Action { text: "推荐清理"; width: 100px; selected: root.tab == 2 && root.library-view == 0; clicked => { root.tab = 2; root.pick-view(0); } }
-            Action { text: "全部应用"; width: 100px; selected: root.tab == 2 && root.library-view == 1; clicked => { root.tab = 2; root.pick-view(1); } }
-            Action { text: "残留线索"; width: 100px; selected: root.tab == 2 && root.library-view == 2; clicked => { root.tab = 2; root.pick-view(2); } }
-            Action { text: "已选清单"; width: 100px; selected: root.tab == 2 && root.library-view == 3; clicked => { root.tab = 2; root.pick-view(3); } }
-            Action { text: "AI 应用"; width: 82px; selected: root.tab == 2 && root.rule-cat == 6; clicked => { root.tab = 2; root.rule-cat = 6; root.pick-cat(6); root.pick-view(1); } }
+            Action { text: "推荐清理"; width: 90px; selected: root.tab == 2 && root.library-view == 0; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(0); } }
+            Action { text: "全部应用"; width: 90px; selected: root.tab == 2 && root.library-view == 1 && root.rule-cat != 6; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(1); } }
+            Action { text: "残留线索"; width: 90px; selected: root.tab == 2 && root.library-view == 2; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(2); } }
+            Action { text: "已选清单"; width: 90px; selected: root.tab == 2 && root.library-view == 3; clicked => { root.tab = 2; root.pick-view(3); } }
+            Action { text: "AI 应用"; width: 82px; selected: root.tab == 2 && root.library-view == 1 && root.rule-cat == 6; clicked => { root.tab = 2; root.rule-cat = 6; root.pick-cat(6); root.pick-view(1); } }
             Rectangle { horizontal-stretch: 1; }
-            Action { text: "自定义路径"; width: 108px; selected: root.tab == 0; quiet: root.tab != 0; clicked => { root.tab = 0; } }
+            Action { text: "自定义路径"; width: 100px; selected: root.tab == 0; quiet: root.tab != 0; clicked => { root.tab = 0; } }
         }
         if root.tab == 2 && root.library-view != 3 : VerticalLayout { vertical-stretch: 1; min-height: 0px; spacing: 8px;
             HorizontalLayout { height: 36px; spacing: 8px;

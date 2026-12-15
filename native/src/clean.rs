@@ -985,6 +985,7 @@ fn clean_recycle_bins(
     };
 
     let mut pending: Vec<(String, u64)> = Vec::new();
+    hint("正在核实各盘回收站容量");
     for root in fixed_drives() {
         let size = recycle_bin_size_of(&root);
         if size > 0 {
@@ -998,7 +999,8 @@ fn clean_recycle_bins(
     let skip_uac = std::env::var_os("OMNI_NO_UAC").is_some();
     if is_elevated() {
         for (root, size_before) in &pending {
-            let deleted = purge_recycle_dir(root);
+            hint(&format!("正在清空 {root} 回收站"));
+            let deleted = purge_recycle_dir_observed(root, progress.map(|p| p.as_ref()));
             let left = recycle_bin_size_of(root);
             result.bytes_freed = result
                 .bytes_freed
@@ -1026,10 +1028,13 @@ fn clean_recycle_bins(
     }
 
     // 先打招呼再弹窗，不然用户看见一个凭空的「要允许此应用更改」会以为中毒
-    hint("回收站要清空得用管理员权限，马上会弹一次确认，请点「是」");
+    hint("独立权限任务：等待回收站清空结果，速度暂不可用");
     match elevate_purge_recycle() {
         Ok(freed) => {
             result.bytes_freed = freed;
+            if let Some(p) = progress {
+                p.finish_item(freed, "回收站权限任务完成");
+            }
         }
         Err(why) => {
             result.add_error(format!(
@@ -1161,21 +1166,28 @@ pub fn is_elevated() -> bool {
 /// 直接删 `X:\$Recycle.Bin\<SID>\` 下的全部条目，返回真正释放的字节数。
 /// 只在管理员身份下走这条路：普通权限删 `$R` 会被 ACL 挡住。
 ///
-/// 不用 `rd /s /q`：本机实测 3 万个 1 KB 小文件，`rd` 108.64 秒（276 件/秒）、
-/// `Remove-Item -Recurse` 123.61 秒（243 件/秒），都比下面这套并行删慢一个数量级
-/// （同一台机器上多线程删是 2748 件/秒）。`rd` 只在「少量超大文件」上占优，
-/// 而且它是个外部进程，失败只剩一个退出码，拿不到哪一件被锁、哪一件没权限。
+/// 先枚举顶层条目，再逐项删除平铺的 `$R`/`$I` 文件，以便取得逐项结果并报告进度。
+/// 本机旧基准中，30,000 个 1 KB 小文件用串行删除约 301 件/秒，
+/// 8 线程约 182 件/秒；这些是单机历史数据，不能代表其他磁盘或系统。
+/// `rd /s /q` 只返回整体退出码，无法指出具体失败项，因此这里保留逐项删除。
 pub(crate) fn purge_recycle_dir(root: &str) -> u64 {
+    purge_recycle_dir_observed(root, None)
+}
+
+fn purge_recycle_dir_observed(root: &str, progress: Option<&crate::progress::Progress>) -> u64 {
     let base = format!("{}$Recycle.Bin", root);
+    let Ok(meta) = std::fs::symlink_metadata(&base) else { return 0 };
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 { return 0; }
     let Ok(sids) = std::fs::read_dir(&base) else {
         return 0;
     };
 
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    let mut freed = 0u64;
 
     for sid in sids.flatten() {
+        let Ok(meta) = std::fs::symlink_metadata(sid.path()) else { continue };
+        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 { continue; }
         let Ok(entries) = std::fs::read_dir(sid.path()) else {
             continue;
         };
@@ -1183,33 +1195,35 @@ pub(crate) fn purge_recycle_dir(root: &str) -> u64 {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            // Never descend into or remove a reparse target from the recycle tree.
+            if meta.file_attributes() & 0x400 != 0 { continue; }
             if kind.is_dir() {
                 dirs.push(entry.path());
             } else {
-                if let Ok(meta) = entry.metadata() {
-                    freed = freed.saturating_add(meta.len());
-                }
-                files.push(entry.path());
+                // Cache the enumeration size once instead of stat'ing the full list again.
+                // $I contains metadata; only $R payload contributes logical processed bytes.
+                let bytes = if entry.file_name().to_string_lossy().starts_with("$R") {
+                    meta.len()
+                } else { 0 };
+                files.push((entry.path(), bytes));
             }
         }
     }
 
-    // 文件并行删：回收站里绝大数是平铺的 `$R`/`$I`，一个目录下上万个很常见。
-    let (bytes, failed) = parallel_remove_files(&files);
-    if failed > 0 {
-        freed = 0; // 交给外层用 SHQueryRecycleBinW 的前后差值记账
-    } else {
-        freed = freed.min(bytes);
-    }
+    // 回收站里绝大数是平铺的 `$R`/`$I`，一个目录下上万个很常见。
+    // 顺序删除避免争抢同一目录的元数据锁，并保留每个条目的成功/失败状态。
+    let (freed, _) = remove_sized_files(&files, progress);
 
     // 目录（原来整个文件夹被删进回收站的那种）只能自底向上逐个清，数量少，串行够用。
     for dir in dirs {
         let _ = std::fs::remove_dir_all(&dir);
+        if let Some(p) = progress { p.tick(&dir, 0); }
     }
     freed
 }
 
-/// 删一批文件，返回（声称释放的字节数, 失败件数）。
+/// 删一批文件，返回（成功删除的逻辑字节数, 失败件数）。
 ///
 /// 故意串行。本机实测 3 万个 1 KB 平铺文件（Defender 实时保护开着）：
 /// 8 线程 182 件/秒、单线程 301 件/秒、`cmd /c rd /s /q` 308 件/秒。
@@ -1217,23 +1231,29 @@ pub(crate) fn purge_recycle_dir(root: &str) -> u64 {
 /// 反而比串行慢四成。串行还有个好处：哪一件被锁、哪一件没权限，逐条都能记下来，
 /// `rd` 只回一个退出码。
 pub(crate) fn parallel_remove_files(files: &[std::path::PathBuf]) -> (u64, usize) {
-    // 先把大小加起来（删除之后就问不到了）
-    let bytes: u64 = files
+    let sized: Vec<_> = files
         .iter()
-        .filter_map(|p| std::fs::symlink_metadata(p).ok())
-        .map(|m| m.len())
-        .fold(0u64, |a, b| a.saturating_add(b));
+        .map(|path| (path.clone(), std::fs::symlink_metadata(path).ok()
+            .filter(|m| m.file_attributes() & 0x400 == 0)
+            .map(|m| m.len()).unwrap_or(0)))
+        .collect();
+    remove_sized_files(&sized, None)
+}
 
+fn remove_sized_files(files: &[(PathBuf, u64)], progress: Option<&crate::progress::Progress>) -> (u64, usize) {
+    let mut bytes = 0u64;
     let mut failed = 0usize;
-    for path in files {
-        if std::fs::remove_file(path).is_err() {
-            failed += 1;
-        }
+    for (path, size) in files {
+        let removed = match std::fs::remove_file(path) {
+            Ok(()) => { bytes = bytes.saturating_add(*size); *size }
+            Err(_) => { failed += 1; 0 }
+        };
+        if let Some(p) = progress { p.tick(path, removed); }
     }
     (bytes, failed)
 }
 
-/// 目录里所有文件加起来多大。回收站清理已经改成并行删 + 系统差值记账，
+/// 目录里所有文件加起来多大。回收站清理使用成功字节与前后差值记账，
 /// 这里留着给别处量单个目录用。
 #[allow(dead_code)]
 fn dir_size(path: &std::path::Path) -> u64 {
@@ -1252,4 +1272,31 @@ fn dir_size(path: &std::path::Path) -> u64 {
         });
     }
     total
+}
+
+#[cfg(test)]
+mod recycle_progress_tests {
+    use super::*;
+
+    #[test]
+    fn recycle_file_progress_counts_only_successful_bytes() {
+        let root = std::env::temp_dir().join(format!("dustless-progress-test-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let fixture = Fixture(root);
+        let success = fixture.0.join("success");
+        let missing = fixture.0.join("missing");
+        std::fs::write(&success, [1u8; 128]).unwrap();
+        let p = crate::progress::Progress::new();
+        let (bytes, failed) = remove_sized_files(&[(success.clone(), 128), (missing, 999)], Some(&p));
+        assert_eq!((bytes, failed), (128, 1));
+        let snap = p.snapshot();
+        assert_eq!((snap.done_bytes, snap.done_items), (128, 2));
+        assert!(!success.exists());
+    }
 }

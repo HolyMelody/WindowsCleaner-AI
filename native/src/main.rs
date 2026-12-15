@@ -349,6 +349,8 @@ fn progress_json(snap: &progress::Snapshot, elapsed_ms: u128) -> serde_json::Val
         "total_items": snap.total_items,
         "done_bytes": snap.done_bytes,
         "total_bytes": snap.total_bytes,
+        "bytes_per_sec": snap.bytes_per_sec,
+        "items_per_sec": snap.items_per_sec,
         "frac": snap.frac,
         "estimating": snap.estimating,
         "eta_low_s": snap.eta_low,
@@ -370,6 +372,17 @@ fn eta_text(snap: &progress::Snapshot) -> String {
             }
         }
         _ => String::new(),
+    }
+}
+
+fn speed_text(snap: &progress::Snapshot) -> String {
+    if snap.stage.starts_with("独立权限任务") { return "权限任务中 · 速度暂不可用".into(); }
+    match (snap.bytes_per_sec, snap.items_per_sec) {
+        (Some(bytes), Some(items)) => {
+            let amount = if bytes < 1.0 { "0 MB".to_string() } else { human(bytes as u64) };
+            format!("{amount}/s · {items:.0} 项/s")
+        }
+        _ => "正在测量速度".to_string(),
     }
 }
 fn apply_gauge(ui: &Shell, frac: f32, spin: f32) {
@@ -1173,13 +1186,13 @@ fn wire_zidu(ui: &Shell) {
                     ui.set_zidu_progress(snap.frac.unwrap_or(0.0));
                     ui.set_zidu_hint(
                         format!(
-                            "{}{}",
+                            "{} · {}{}",
                             if snap.current.is_empty() {
                                 "清理中…".to_string()
                             } else {
                                 snap.current.clone()
                             },
-                            eta_text(snap)
+                            speed_text(snap), eta_text(snap)
                         )
                         .into(),
                     );
@@ -2427,7 +2440,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Isolated, read-only UI review. It has no scan/run/file-mutation callbacks
     // and does not contend with the user's running production instance.
-    if args.iter().any(|arg| arg == "--rules-preview") {
+    if args.iter().any(|arg| arg == "--rules-preview" || arg == "--disk-preview") {
         let ui = Shell::new()?;
         design_preview::configure_motion(&ui);
         ui.set_rules_preview(true);
@@ -2437,6 +2450,11 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_page(PAGE_ZIDU);
         ui.set_zidu_tab(2);
         design_preview::rules_fixture(&ui);
+        if args.iter().any(|arg| arg == "--disk-preview") {
+            ui.set_page(PAGE_DISK);
+            ui.set_page_name("文件与空间 · 只读预览".into());
+            design_preview::disk_fixture(&ui, args.iter().any(|arg| arg == "--preview-busy"));
+        }
         design_preview::schedule_capture(&ui, &args);
         let weak = ui.as_weak();
         ui.on_win_cmd(move |command| {
@@ -2650,7 +2668,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let left_b = denom.saturating_sub(snap.done_bytes);
                     format!("约剩 {}", human(left_b.max(1024 * 1024)))
                 };
-                ui.set_home_progress_text(format!("已清 {} · {rest}", done_txt).into());
+                ui.set_home_progress_text(format!("已清 {} · {} · {rest}", done_txt, speed_text(snap)).into());
                 ui.set_home_progress_item(snap.current.clone().into());
                 ui.set_home_item_w(text_width_px(&snap.current).into());
             });
@@ -4230,12 +4248,12 @@ fn goto(ui: &Shell, page: i32) {
             ui.set_page_name("概览".into());
         }
         PAGE_DISK => {
-            ui.set_page_name("清理与回收站".into());
+            ui.set_page_name("文件与空间".into());
             fill_disk_usage(ui);
             refresh_selection(ui);
         }
         PAGE_ZIDU => {
-            ui.set_page_name("应用与 AI 清理".into());
+            ui.set_page_name("应用与自定义".into());
             fill_zidu(ui);
         }
         PAGE_MOVE => {
@@ -4382,6 +4400,7 @@ fn wire_disk(ui: &Shell) {
             ui.set_disk_hint(format!("正在清理 {} 项…", opts.len()).into());
             ui.set_disk_progress(0.0);
             ui.set_disk_progress_text("正在数…".into());
+            ui.set_disk_speed("正在测量速度".into());
             ui.set_disk_current("".into());
 
             let total: u64 = ui
@@ -4410,7 +4429,9 @@ fn wire_disk(ui: &Shell) {
                         eta_text(snap)
                     )
                     .into());
-                    ui.set_disk_current(snap.current.clone().into());
+                    ui.set_disk_speed(speed_text(snap).into());
+                    ui.set_disk_current(if snap.stage.is_empty() { snap.current.clone() }
+                        else { format!("{} · {}", snap.stage, snap.current) }.into());
                 });
             }
             let weak2 = ui.as_weak();
@@ -4421,7 +4442,9 @@ fn wire_disk(ui: &Shell) {
                 let r2 = r.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        // 清完把已清的行归零
+                        // A partial failure cannot prove that every selected range is empty.
+                        let incomplete = !r2.errors.is_empty() || r2.skipped_locked > 0
+                            || r2.skipped_denied > 0 || r2.skipped_full > 0;
                         let keys: Vec<i32> = ui
                             .get_disk_rows()
                             .iter()
@@ -4431,14 +4454,15 @@ fn wire_disk(ui: &Shell) {
                         let mut rows: Vec<CleanRow> = ui.get_disk_rows().iter().collect();
                         for row in rows.iter_mut() {
                             if keys.contains(&row.key) {
-                                row.size = "".into();
-                                row.bytes = 0.0;
+                                row.size = if incomplete { "待复查" } else { "已处理" }.into();
+                                if !incomplete { row.bytes = 0.0; }
                                 row.checked = false;
                             }
                         }
                         ui.set_disk_rows(ModelRc::new(VecModel::from(rows)));
                         ui.set_disk_busy(false);
-                        ui.set_disk_hint(summary(&r2).into());
+                        ui.set_disk_hint(format!("{}{}", summary(&r2),
+                            if incomplete { " · 请重新扫描确认剩余项目" } else { "" }).into());
                         fill_disk_usage(&ui);
                         fill_home(&ui);
                         refresh_selection(&ui);
@@ -4463,6 +4487,7 @@ fn wire_disk(ui: &Shell) {
             ui.set_disk_progress(0.0);
             ui.set_disk_current("".into());
             ui.set_disk_progress_text("".into());
+            ui.set_disk_speed("".into());
             ui.set_disk_hint("正在扫描…".into());
             if let Ok(mut cache) = scan_cache().lock() {
                 cache.clear();

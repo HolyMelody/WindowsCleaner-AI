@@ -32,6 +32,7 @@ struct RatePoint {
 
 struct RateState {
     points: VecDeque<RatePoint>,
+    throughput_points: VecDeque<RatePoint>,
     stage: u64,
     last_median: Option<f64>,
     last_items: u64,
@@ -42,6 +43,7 @@ impl RateState {
     fn new() -> Self {
         Self {
             points: VecDeque::new(),
+            throughput_points: VecDeque::from([RatePoint { at: Instant::now(), items: 0, bytes: 0 }]),
             stage: 0,
             last_median: None,
             last_items: 0,
@@ -76,6 +78,10 @@ pub struct Snapshot {
     pub eta_high: Option<u32>,
     /// 样本不足或速率突变，界面应显示「正在估算」而不是数字
     pub estimating: bool,
+    /// Recent successful logical bytes/s; this is not physical disk write bandwidth.
+    pub bytes_per_sec: Option<f64>,
+    /// Recent completed items/s, including failed/skipped items.
+    pub items_per_sec: Option<f64>,
 }
 
 impl Default for Progress {
@@ -122,6 +128,12 @@ impl Progress {
         self.stage_seq.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut rate) = self.rate.lock() {
             rate.points.clear();
+            rate.throughput_points.clear();
+            rate.throughput_points.push_back(RatePoint {
+                at: Instant::now(),
+                items: self.done_items.load(Ordering::Relaxed),
+                bytes: self.done_bytes.load(Ordering::Relaxed),
+            });
             rate.last_median = None;
             rate.last_items = 0;
             rate.hold_until = None;
@@ -222,6 +234,8 @@ impl Progress {
         };
         let (eta_low, eta_high, estimating) =
             self.eta(done_bytes, done_items, total_bytes, total_items);
+        let (bytes_per_sec, items_per_sec) =
+            self.throughput_at(Instant::now(), done_items, done_bytes);
         Snapshot {
             total_bytes,
             done_bytes,
@@ -233,7 +247,28 @@ impl Progress {
             eta_low,
             eta_high,
             estimating,
+            bytes_per_sec,
+            items_per_sec,
         }
+    }
+
+    /// The UI timer samples counters, so pauses decay to zero without adding locks
+    /// or messages to the per-file worker path. A two-second window smooths bursts.
+    fn throughput_at(&self, now: Instant, items: u64, bytes: u64) -> (Option<f64>, Option<f64>) {
+        let Ok(mut rate) = self.rate.lock() else { return (None, None) };
+        let points = &mut rate.throughput_points;
+        if points.back().is_none_or(|last| now.saturating_duration_since(last.at) >= Duration::from_millis(100)) {
+            points.push_back(RatePoint { at: now, items, bytes });
+        }
+        while points.len() > 2 && points.get(1).is_some_and(|point|
+            now.saturating_duration_since(point.at) >= Duration::from_secs(2)) {
+            points.pop_front();
+        }
+        let Some(first) = points.front().copied() else { return (None, None) };
+        let span = now.saturating_duration_since(first.at).as_secs_f64();
+        if span < 0.25 { return (None, None) }
+        (Some(bytes.saturating_sub(first.bytes) as f64 / span),
+         Some(items.saturating_sub(first.items) as f64 / span))
     }
 
     /// 剩余时间：用最近 12 秒内的分段速度取中位，区间取 25/75 分位。
@@ -455,6 +490,8 @@ mod tests {
             eta_low: None,
             eta_high: None,
             estimating: true,
+            bytes_per_sec: None,
+            items_per_sec: None,
         };
         assert_eq!(snap.eta_secs(30.0), None);
     }
@@ -490,5 +527,20 @@ mod tests {
         assert!(!p.snapshot().estimating);
         p.set_stage("删除");
         assert!(p.snapshot().estimating);
+    }
+
+    #[test]
+    fn throughput_tracks_success_bytes_and_decays_during_stalls() {
+        let p = Progress::new();
+        let t0 = Instant::now();
+        p.rate.lock().unwrap().throughput_points.clear();
+        assert_eq!(p.throughput_at(t0, 0, 0), (None, None));
+        let sample = p.throughput_at(t0 + Duration::from_secs(1), 20, 2 * 1024 * 1024);
+        assert_eq!(sample, (Some(2.0 * 1024.0 * 1024.0), Some(20.0)));
+        p.throughput_at(t0 + Duration::from_secs(2), 20, 2 * 1024 * 1024);
+        let stalled = p.throughput_at(t0 + Duration::from_secs(4), 20, 2 * 1024 * 1024);
+        assert_eq!(stalled, (Some(0.0), Some(0.0)));
+        p.set_stage("next");
+        assert_eq!(p.snapshot().bytes_per_sec, None);
     }
 }

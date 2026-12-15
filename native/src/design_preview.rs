@@ -66,6 +66,30 @@ pub(crate) fn rules_fixture(ui: &Shell) {
     ])));
 }
 
+pub(crate) fn disk_fixture(ui: &Shell, busy: bool) {
+    ui.set_disk_scanned(true);
+    ui.set_disk_busy(busy);
+    ui.set_disk_left("39.0".into());
+    ui.set_disk_sub("92.9 GB · 示例磁盘".into());
+    ui.set_disk_pct(58.0);
+    ui.set_disk_hint("只读预览 · 示例数据".into());
+    ui.set_disk_count(3);
+    ui.set_disk_selection("已选 3 项 · 2.4 GB".into());
+    ui.set_disk_progress(0.42);
+    ui.set_disk_progress_text("已处理 1.0 GB / 2.4 GB · 约剩 18–26 秒".into());
+    ui.set_disk_speed("200 MB/s · 1,280 项/s".into());
+    ui.set_disk_current(r"C:\Users\…\Cache\very-long-name-that-should-never-overlap-the-speed-label.cache".into());
+    let rows = ["回收站", "用户临时文件", "Windows 临时文件", "浏览器缓存", "缩略图缓存", "着色器缓存", "开发工具缓存", "应用日志", "Windows 错误报告", "下载优化缓存", "AI 工具缓存", "微软商店缓存"];
+    ui.set_disk_rows(ModelRc::new(VecModel::from(rows.into_iter().enumerate().map(|(index, title)| CleanRow {
+        title: title.into(), size: "240 MB".into(),
+        note: if index == 0 { "清空后无法恢复 · 需手动选择".into() } else { "已核实的示例范围 · 不执行文件操作".into() },
+        checked: index > 0 && index < 4, danger: false, tier: 0, key: index as i32, bytes: 0.0,
+    }).collect::<Vec<_>>())));
+    ui.set_disk_areas(ModelRc::new(VecModel::from(["系统与应用", "个人文件", "其他占用"].into_iter().map(|title| CleanRow {
+        title: title.into(), size: "18.0 GB".into(), ..Default::default()
+    }).collect::<Vec<_>>())));
+}
+
 pub(crate) fn wire_navigation(ui: &Shell, args: &[String]) {
     let dimension = |flag: &str, fallback: f32| args.iter().position(|arg| arg == flag)
         .and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f32>().ok())
@@ -78,7 +102,7 @@ pub(crate) fn wire_navigation(ui: &Shell, args: &[String]) {
     ui.on_goto(move |page| {
         let Some(ui) = weak.upgrade() else { return; };
         let name = match page {
-            PAGE_HOME => "概览", PAGE_DISK => "C 盘清理", PAGE_ZIDU => "应用清理",
+            PAGE_HOME => "概览", PAGE_DISK => "文件与空间", PAGE_ZIDU => "应用与自定义",
             PAGE_GUIZANG => "清理记录", PAGE_SETTINGS => "设置", PAGE_ABOUT => "关于",
             PAGE_HEALTH => "体检", PAGE_MOVE2 => "搬迁", _ => return,
         };

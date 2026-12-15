@@ -64,8 +64,8 @@ component NavRow inherits Rectangle {
                 y: (parent.height - 18px) / 2; width: 18px; height: 18px;
                 viewbox-width: 24; viewbox-height: 24;
                 commands: root.short == "概" ? "M3 10 L12 3 L21 10 L21 21 L14 21 L14 14 L10 14 L10 21 L3 21 Z" :
-                    root.short == "C" ? "M3 7 L9 7 L11 4 L16 4 L18 7 L21 7 L21 21 L3 21 Z M3 11 L21 11" :
-                    root.short == "规" ? "M3 3 L9 3 L9 9 L3 9 Z M15 3 L21 3 L21 9 L15 9 Z M3 15 L9 15 L9 21 L3 21 Z M15 15 L21 15 L21 21 L15 21 Z" :
+                    root.short == "清" ? "M3 7 L9 7 L11 4 L16 4 L18 7 L21 7 L21 21 L3 21 Z M3 11 L21 11" :
+                    root.short == "用" ? "M3 3 L9 3 L9 9 L3 9 Z M15 3 L21 3 L21 9 L15 9 Z M3 15 L9 15 L9 21 L3 21 Z M15 15 L21 15 L21 21 L15 21 Z" :
                     root.short == "搬" ? "M3 3 L21 3 L21 9 L3 9 Z M3 15 L21 15 L21 21 L3 21 Z M7 6 L10 6 M7 18 L10 18" :
                     root.short == "检" ? "M4 3 L20 3 L20 21 L4 21 Z M7 12 L10 15 L17 8" :
                     root.short == "记" ? "M5 5 L19 5 L19 21 L5 21 Z M9 2 L15 2 L15 7 L9 7 Z M8 12 L16 12 M8 16 L14 16" :
@@ -202,10 +202,9 @@ export component Shell inherits Window {
     in-out property <float> home-spin: 0;
     in-out property <length> home-item-w: 0px;
 
-    // ── C 盘清理 ──
-    in-out property <string> disk-title: "清理与回收站";
+    // ── 文件与空间 ──
+    in-out property <string> disk-title: "文件与空间";
     in-out property <bool> disk-areas-on: true;
-    in-out property <bool> disk-focus-recycle: false;
     in-out property <[CleanRow]> disk-rows: [];
     in-out property <[CleanRow]> disk-areas: [];
     in-out property <string> disk-left: "—";
@@ -218,6 +217,7 @@ export component Shell inherits Window {
     in-out property <string> disk-selection: "没有勾选";
     in-out property <bool> disk-scanned: false;
     in-out property <string> disk-progress-text: "";
+    in-out property <string> disk-speed: "";
     in-out property <string> disk-current: "";
 
     // ── 自定义清理 ──
@@ -641,11 +641,11 @@ export component Shell inherits Window {
                         min-height: 0px;
                         interactive: true;
                         viewport-width: self.width;
-                        viewport-height: max(self.height, 650px);
+                        viewport-height: max(self.height, 520px);
 
                         VerticalLayout {
                             width: nav-scroll.viewport-width;
-                            height: max(nav-scroll.height, 650px);
+                            height: max(nav-scroll.height, 520px);
                             spacing: 3px;
 
                             if root.rail-open : Text {
@@ -662,19 +662,9 @@ export component Shell inherits Window {
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "快速清理"; short: "扫"; wide: root.rail-open; active: root.page == 1 && !root.disk-focus-recycle; picked => { root.disk-focus-recycle = false; root.goto(1); } }
-                            NavRow { label: "回收站清理"; short: "桶"; wide: root.rail-open; active: root.page == 1 && root.disk-focus-recycle; picked => { root.disk-focus-recycle = true; root.goto(1); if !root.disk-scanned && !root.disk-busy { root.disk-rescan(); } } }
+                            NavRow { label: "文件与空间"; short: "清"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
 
-                            Rectangle { height: 5px; }
-                            Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
-                            if root.rail-open : Text {
-                                height: 24px; text: "应用清理"; color: T.rail-text-2;
-                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
-                                vertical-alignment: center;
-                            }
-                            NavRow { label: "自定义路径"; short: "自"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 0; picked => { root.zidu-tab = 0; root.goto(2); } }
-                            NavRow { label: "应用清理规则"; short: "规"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 2 && root.zidu-rule-cat != 6; picked => { root.zidu-tab = 2; root.zidu-rule-cat = 0; root.zidu-pick-cat(0); root.zidu-pick-view(1); root.goto(2); } }
-                            NavRow { label: "AI 应用清理"; short: "AI"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 2 && root.zidu-rule-cat == 6; picked => { root.zidu-tab = 2; root.zidu-rule-cat = 6; root.zidu-pick-cat(6); root.zidu-pick-view(1); root.goto(2); } }
+                            NavRow { label: "应用与自定义"; short: "用"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
 
                             Rectangle { height: 5px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
@@ -773,8 +763,7 @@ export component Shell inherits Window {
                 if root.page == 1 : DiskPane {
                     width: content.width;
                     height: content.height;
-                    title: root.disk-focus-recycle ? "回收站清理" : root.disk-title;
-                    focus-recycle: root.disk-focus-recycle;
+                    title: root.disk-title;
                     areas-on: root.disk-areas-on;
                     rows: root.disk-rows;
                     areas: root.disk-areas;
@@ -788,6 +777,7 @@ export component Shell inherits Window {
                     selection: root.disk-selection;
                     scanned: root.disk-scanned;
                     progress-text: root.disk-progress-text;
+                    speed: root.disk-speed;
                     current: root.disk-current;
                     toggle(i) => { root.disk-toggle(i); }
                     run => { root.disk-run(); }
