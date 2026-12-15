@@ -96,6 +96,18 @@ pub struct Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
+    pub(super) fn create_in(root: &Path, snapshot: &Snapshot) -> Result<Journal, String> {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let journal = Journal {
+            id: snapshot.id.clone(),
+            path: root.join(format!("{}.jsonl", snapshot.id)),
+        };
+        journal.write_snapshot(snapshot)?;
+        journal.append("plan", serde_json::json!({"source": snapshot.source}))?;
+        Ok(journal)
+    }
+
     pub fn for_id(id: &str) -> Journal {
         Journal {
             id: id.to_string(),
@@ -145,11 +157,12 @@ impl Journal {
     }
 
     pub fn snapshot_path(&self) -> PathBuf {
-        journal_dir().join(format!("{}.snapshot.json", self.id))
+        self.path.with_extension("snapshot.json")
     }
 
     pub fn write_snapshot(&self, snap: &Snapshot) -> Result<(), String> {
-        fs::create_dir_all(journal_dir()).map_err(|e| format!("建 journal 目录失败：{e}"))?;
+        fs::create_dir_all(self.path.parent().ok_or("journal 缺少父目录")?)
+            .map_err(|e| format!("建 journal 目录失败：{e}"))?;
         let text = serde_json::to_string_pretty(snap).map_err(|e| e.to_string())?;
         let tmp = self.snapshot_path().with_extension("json.tmp");
         fs::write(&tmp, text).map_err(|e| e.to_string())?;

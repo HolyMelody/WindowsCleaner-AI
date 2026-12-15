@@ -19,6 +19,7 @@ pub mod copy;
 pub mod guard;
 pub mod journal;
 pub mod known;
+mod known_txn;
 pub mod link;
 pub mod purge;
 pub mod target;
@@ -427,6 +428,9 @@ fn trace(at: &str, source: &Path, staged: &Path, dest: &Path) {
 
 /// 从 after_stage 的下一步开始跑。resume 与首次执行共用。
 fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<(), String> {
+    if snap.kind == "known_folder" {
+        return Err("默认目录事务不能走联接目录恢复；请检查系统路径并执行回滚".into());
+    }
     let _pg = ProgressGuard;
     let source = PathBuf::from(&snap.source);
     let staged = PathBuf::from(&snap.staged);
@@ -609,6 +613,9 @@ fn is_empty_dir(path: &Path) -> bool {
 
 /// 回滚：按逆序把东西放回去。原则是「宁可留着数据，也别留半截指针」。
 pub fn rollback(journal: &Journal, snap: &Snapshot) -> Result<(), String> {
+    if snap.kind == "known_folder" {
+        return known_txn::rollback(journal, snap);
+    }
     let source = PathBuf::from(&snap.source);
     let staged = PathBuf::from(&snap.staged);
     let dest = PathBuf::from(&snap.dest);
@@ -1033,7 +1040,7 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     };
     let snap = snapshot_of(&plan, "known_folder");
     let journal = Journal::create(&id, &snap).map_err(|e| format!("建 journal 失败：{e}"))?;
-    let _ = journal.append("reserved", serde_json::json!({"known_folder": folder.id}));
+    journal.append("reserved", serde_json::json!({"known_folder": folder.id}))?;
 
     // 复制 → 校验 → 指过去 → 通知 → 删旧
     let _pg = ProgressGuard;
@@ -1059,29 +1066,21 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     }
     let _ = journal.append("verify_done", serde_json::json!({"files": stats.files}));
     if util::exists(&dest) {
-        let _ = remove_tree(&dest);
+        return Err(format!("目标已存在，拒绝覆盖：{}", dest.display()));
     }
     if let Err(e) = rename_long(&dest_staging, &dest) {
         let _ = journal.append("failed", serde_json::json!({"stage": "rename", "error": e}));
         return Err(format!("改名失败：{e}"));
     }
     let _ = journal.append("rename_done", serde_json::json!({"dest": plan.dest}));
-    match known::point_to(folder, &dest) {
-        Ok(()) => {
-            let _ = journal.append("link_created", serde_json::json!({"known_folder": folder.id, "dest": plan.dest}));
-        }
-        Err(e) => {
-            let _ = journal.append("failed", serde_json::json!({"stage": "point", "error": e}));
-            // 路径没改成功，把副本挪回去：不能让用户看到「两份」
-            let _ = rename_long(&dest, &dest_staging);
-            return Err(format!("设置路径失败，已撤回副本：{e}"));
-        }
-    }
-    match remove_tree(&current) {
-        Ok(()) => {
-            let _ = journal.append("backup_removed", serde_json::json!({"removed": plan.source}));
-            let _ = journal.append("done", serde_json::json!({"known_folder": folder.id}));
-            Ok(format!(
+    known_txn::finish_move(
+        &journal,
+        &snap,
+        folder.id,
+        |path| known::point_to(folder, path),
+        remove_tree,
+    )?;
+    Ok(format!(
                 "完成：{} 已指到 {}（{} / {} 个文件{}），旧目录已删",
                 folder.name,
                 dest.display(),
@@ -1089,12 +1088,6 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
                 files,
                 note
             ))
-        }
-        Err(e) => Ok(format!(
-            "路径已改，但旧目录没删干净：{e}（手动删 {} 即可）",
-            current.display()
-        )),
-    }
 }
 
 fn cmd_browser_cache(root: &str) {
