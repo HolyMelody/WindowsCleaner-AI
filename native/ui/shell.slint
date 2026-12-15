@@ -109,7 +109,8 @@ component WinBtn inherits Rectangle {
     width: 44px;
     height: 40px;
     border-radius: T.radius-pill;
-        background: hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
+    background: hit.pressed ? (root.danger ? T.zhu : T.selected) : hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
+    animate background { duration: 120ms; }
     accessible-role: button;
     accessible-label: root.tip;
     accessible-action-default => { root.act(); }
@@ -121,14 +122,17 @@ component WinBtn inherits Rectangle {
     win-key := FocusScope { width: 0px;
         key-pressed(event) => { if event.text == " " || event.text == "\n" { root.act(); return accept; } return reject; }
     }
-    Text {
-        width: parent.width;
-        height: parent.height;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: root.glyph;
-        color: hit.has-hover && root.danger ? T.paper : T.ink-3;
-        font-size: 13px;
+    Path {
+        x: (parent.width - 16px) / 2;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph == "—" ? "M5 12 L19 12" : root.glyph == "□" ? "M6 6 L18 6 L18 18 L6 18 Z" : "M6 6 L18 18 M18 6 L6 18";
+        fill: transparent;
+        stroke: hit.has-hover && root.danger ? T.paper : T.ink-3;
+        stroke-width: 1.6px;
     }
     // 悬停文案：右对齐按钮右边缘，浮在内容区之上
     if hit.has-hover && root.tip != "" : Rectangle {

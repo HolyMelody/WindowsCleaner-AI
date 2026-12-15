@@ -260,7 +260,8 @@ export component MovePane inherits Rectangle {
                     Rectangle {
                         height: 44px;
                         border-radius: 16px;
-                        background: (root.busy || root.picked < 0) ? T.soft : (go.has-hover ? T.ink : T.ink);
+                        background: (root.busy || root.picked < 0) ? T.soft : go.pressed ? T.accent : go.has-hover ? T.ink-2 : T.ink;
+                        animate background { duration: 120ms; }
                         Text {
                             width: parent.width;
                             height: parent.height;

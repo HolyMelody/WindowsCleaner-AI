@@ -99,7 +99,7 @@ export component ZiduPane inherits Rectangle {
         padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 14px; spacing: 9px;
         HorizontalLayout { height: 48px; spacing: 12px;
             VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
-                Label { text: "应用与自定义清理"; font-family: "OmniSerif"; font-size: 25px; font-weight: 700; letter-spacing: 0.5px; }
+                Label { text: "应用与自定义清理"; font-family: T.font-title; font-size: 26px; font-weight: 400; letter-spacing: 0.5px; }
                 Label { text: root.preview ? "只读预览 · 不执行扫描或清理" : root.busy ? root.hint : root.measure-state; color: T.ink-2; font-size: 12px; overflow: elide; }
             }
             Action { text: "覆盖说明"; width: 88px; quiet: true; clicked => { root.rule-details("coverage"); } }

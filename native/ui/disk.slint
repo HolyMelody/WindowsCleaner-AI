@@ -165,7 +165,8 @@ export component DiskPane inherits Rectangle {
                     width: 136px;
                     height: 44px;
                     border-radius: 22px;
-                    background: root.busy ? T.ink-3 : (scan-hit.has-hover ? T.ink : T.ink);
+                    background: root.busy ? T.ink-3 : scan-hit.pressed ? T.accent : scan-hit.has-hover ? T.ink-2 : T.ink;
+                    animate background { duration: 120ms; }
                     Text {
                         width: parent.width;
                         height: parent.height;
@@ -426,7 +427,8 @@ export component DiskPane inherits Rectangle {
                         width: 132px;
                         height: 40px;
                         border-radius: 10px;
-                        background: root.busy ? T.soft : (btn.has-hover ? T.ink : T.ink);
+                        background: root.busy ? T.soft : btn.pressed ? T.accent : btn.has-hover ? T.ink-2 : T.ink;
+                        animate background { duration: 120ms; }
                         Text {
                             width: parent.width;
                             height: parent.height;

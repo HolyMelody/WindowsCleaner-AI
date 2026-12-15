@@ -220,7 +220,8 @@ export component GuizangPane inherits Rectangle {
                     width: 136px;
                     height: 38px;
                     border-radius: 12px;
-                    background: root.busy ? T.ink-3 : (gate.has-hover ? T.ink : T.ink);
+                    background: root.busy ? T.ink-3 : gate.pressed ? T.accent : gate.has-hover ? T.ink-2 : T.ink;
+                    animate background { duration: 120ms; }
                     Text {
                         width: parent.width;
                         height: parent.height;
