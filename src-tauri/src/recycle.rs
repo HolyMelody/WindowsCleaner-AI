@@ -59,7 +59,7 @@ fn delete_with_policy<T>(recycle_enabled: bool, send_to_bin: impl FnOnce() -> io
 
 #[cfg(test)]
 mod tests {
-    use super::delete_with_policy;
+    use super::{delete_with_policy, shell_path_buffer};
     use std::fs;
     use std::io;
     use std::path::PathBuf;
@@ -96,17 +96,48 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"keep me");
         fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn shell_path_buffer_normalizes_canonical_drive_and_unc_paths() {
+        for (input, expected) in [
+            (r"\\?\C:\fixture\folder", r"C:\fixture\folder"),
+            (r"\\?\UNC\server\share\folder", r"\\server\share\folder"),
+            (r"C:\fixture\folder", r"C:\fixture\folder"),
+        ] {
+            let buffer = shell_path_buffer(std::path::Path::new(input)).unwrap();
+            let mut expected: Vec<u16> = expected.encode_utf16().collect();
+            expected.extend([0, 0]);
+            assert_eq!(buffer, expected);
+        }
+    }
 }
 
-fn send_to_bin(path: &Path) -> io::Result<()> {
+fn shell_path_buffer(path: &Path) -> io::Result<Vec<u16>> {
     let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
     if from.contains(&0) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has nul"));
     }
+    // canonicalize returns extended-length paths on Windows, but the legacy
+    // Shell API accepts ordinary drive/UNC paths. Preserve UTF-16 code units.
+    let extended: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc: Vec<u16> = r"UNC\".encode_utf16().collect();
+    if from.starts_with(&extended) {
+        from.drain(..extended.len());
+        if from.starts_with(&unc) {
+            from.drain(..unc.len());
+            from.splice(..0, [b'\\' as u16, b'\\' as u16]);
+        } else if from.get(1) != Some(&(b':' as u16)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported Shell path prefix"));
+        }
+    }
     // SHFileOperation expects a double-null terminated list.
     from.push(0);
     from.push(0);
+    Ok(from)
+}
 
+fn send_to_bin(path: &Path) -> io::Result<()> {
+    let from = shell_path_buffer(path)?;
     let mut op = ShFileOpStructW {
         hwnd: std::ptr::null_mut(),
         w_func: FO_DELETE,

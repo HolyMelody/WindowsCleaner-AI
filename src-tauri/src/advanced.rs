@@ -496,6 +496,28 @@ fn resolve_undo_original_path_at(
     }
 }
 
+static FOLDER_MOVE_OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn try_folder_move_operation(
+    lock: &std::sync::Mutex<()>,
+) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    lock.try_lock().map_err(|_| "已有文件夹迁移或还原正在执行，请稍后重试".to_string())
+}
+
+fn validate_undo_current_path_at(
+    path: &std::path::Path,
+    key: &str,
+    current: &str,
+) -> Result<(), String> {
+    let record = folder_move_record_at(path, key)?
+        .ok_or_else(|| "没有找到该文件夹的迁移记录".to_string())?;
+    if current.trim().eq_ignore_ascii_case(record.current_path.trim()) {
+        Ok(())
+    } else {
+        Err("当前用户文件夹位置与迁移记录不匹配，保留记录并停止还原".into())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum MoveCommitFailure {
     Record(String),
@@ -619,6 +641,7 @@ pub async fn move_user_folder(
     target_drive: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _operation = try_folder_move_operation(&FOLDER_MOVE_OPERATION)?;
         let src_str = read_user_shell_folder(&folder_key)?;
         let src = std::path::Path::new(&src_str);
 
@@ -723,11 +746,13 @@ pub async fn undo_user_folder(
     original_path: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _operation = try_folder_move_operation(&FOLDER_MOVE_OPERATION)?;
         // 界面没传原路径时，用迁移记录里存的那份，避免重启后撤不回去
         let record_path = folder_moves_file()
             .ok_or_else(|| "APPDATA is unavailable for folder move records".to_string())?;
         let original_path = resolve_undo_original_path_at(&record_path, &folder_key, &original_path)?;
         let current_path = read_user_shell_folder(&folder_key)?;
+        validate_undo_current_path_at(&record_path, &folder_key, &current_path)?;
         let src = std::path::Path::new(&current_path);
         let dst = std::path::Path::new(&original_path);
         // Check both volumes before changing the registry or record. In particular,
@@ -929,6 +954,37 @@ mod folder_move_safety_tests {
         })
         .unwrap();
         assert_eq!(*checked.borrow(), [PathBuf::from(r"Z:\"), PathBuf::from(r"C:\")]);
+    }
+
+    #[test]
+    fn folder_move_lock_rejects_competing_operation_and_releases_on_error() {
+        let lock = std::sync::Mutex::new(());
+        let result = (|| -> Result<(), String> {
+            let _guard = try_folder_move_operation(&lock)?;
+            assert!(try_folder_move_operation(&lock).is_err());
+            Err("fixture operation failed".into())
+        })();
+        assert!(result.is_err());
+        assert!(try_folder_move_operation(&lock).is_ok());
+    }
+
+    #[test]
+    fn changed_current_folder_rejects_undo_and_preserves_fixture_and_record() {
+        let fixture = Fixture::new();
+        let record_path = fixture.0.join("folder-moves.json");
+        let recorded = fixture.0.join("recorded-target");
+        let third = fixture.0.join("externally-redirected-target");
+        fs::create_dir(&recorded).unwrap();
+        fs::create_dir(&third).unwrap();
+        fs::write(third.join("payload.bin"), b"keep external data").unwrap();
+        let mut moved = record();
+        moved.current_path = recorded.to_string_lossy().into_owned();
+        write_folder_moves_at(&record_path, &[moved]).unwrap();
+        let before = fs::read(&record_path).unwrap();
+        assert!(validate_undo_current_path_at(&record_path, "Personal", &third.to_string_lossy()).is_err());
+        assert!(validate_undo_current_path_at(&record_path, "Personal", &recorded.to_string_lossy()).is_ok());
+        assert_eq!(fs::read(third.join("payload.bin")).unwrap(), b"keep external data");
+        assert_eq!(fs::read(&record_path).unwrap(), before);
     }
 
     #[test]
