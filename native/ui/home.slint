@@ -52,7 +52,7 @@ export component HomePane inherits Rectangle {
     callback to-tray();
     callback dismiss();
 
-    // 盘的大小跟着窗口高度走：常规窗口 300，铺满时最多 420
+    // 盘的大小跟着窗口高度走：留出三分之一圆环作呼吸空间
     property <length> ts: min(378px, root.height * 0.45);
 
     VerticalLayout {
@@ -168,8 +168,8 @@ export component HomePane inherits Rectangle {
                 VerticalLayout {
                     spacing: 6px;
                     for m in [0, 1, 2] : Rectangle {
-                        height: 32px;
-                        border-radius: 16px;
+                        height: 36px;
+                        border-radius: 18px;
                         background: root.mode == m ? T.selected : transparent;
                         border-width: mode-key.has-focus ? 2px : 1px;
                         border-color: mode-key.has-focus ? T.accent : root.mode == m ? T.accent-hair : T.hair;
@@ -186,7 +186,7 @@ export component HomePane inherits Rectangle {
                             text: m == 0 ? "甲 · 双鱼" : (m == 1 ? "乙 · 八卦" : "丙 · 量规");
                             color: root.mode == m ? T.accent : T.ink-2;
                             font-family: "OmniSerif";
-                            font-size: 11px;
+                            font-size: 11.5px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -225,18 +225,34 @@ export component HomePane inherits Rectangle {
         }
 
         HorizontalLayout {
-            height: 22px;
+            height: 28px;
             alignment: center;
-            spacing: 22px;
-            HorizontalLayout {
-                spacing: 6px;
-                Rectangle { width: 9px; height: 9px; border-radius: 5px; background: T.ink; }
-                Text { text: "黑 · 已用 " + root.used-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+            spacing: 8px;
+            Rectangle {
+                height: 28px;
+                border-radius: 14px;
+                background: T.card;
+                border-width: 1px;
+                border-color: T.hair-2;
+                HorizontalLayout {
+                    height: parent.height;
+                    padding-left: 11px; padding-right: 11px; spacing: 7px;
+                    Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 5px; background: T.ink; }
+                    Text { height: parent.height; text: "黑 · 已用 " + root.used-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+                }
             }
-            HorizontalLayout {
-                spacing: 6px;
-                Rectangle { width: 9px; height: 9px; border-radius: 5px; background: T.paper; border-width: 1px; border-color: T.ink-3; }
-                Text { text: "白 · 可用 " + root.free-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+            Rectangle {
+                height: 28px;
+                border-radius: 14px;
+                background: T.card;
+                border-width: 1px;
+                border-color: T.hair-2;
+                HorizontalLayout {
+                    height: parent.height;
+                    padding-left: 11px; padding-right: 11px; spacing: 7px;
+                    Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 5px; background: T.paper; border-width: 1px; border-color: T.ink-3; }
+                    Text { height: parent.height; text: "白 · 可用 " + root.free-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+                }
             }
         }
 
@@ -244,17 +260,17 @@ export component HomePane inherits Rectangle {
 
         // ── 拂拭：右边挂可清多少，不抢按钮的意境 ──
         Rectangle {
-            height: 48px;
+            height: 52px;
             width: parent.width;
 
             Rectangle {
-                x: (parent.width - 164px) / 2;
-                width: 164px;
-                height: 46px;
-                border-radius: 23px;
-                border-width: sweep-key.has-focus ? 2px : 1px;
+                x: (parent.width - 176px) / 2;
+                width: 176px;
+                height: 48px;
+                border-radius: 24px;
+                border-width: sweep-key.has-focus ? 2px : 0px;
                 border-color: T.accent;
-                background: root.busy ? T.selected : sweep-hit.has-hover ? T.selected : T.paper;
+                background: root.busy ? T.selected : sweep-hit.has-hover ? T.ink : T.accent;
                 forward-focus: sweep-key;
                 accessible-role: button;
                 accessible-label: root.preview ? "拂拭预览，仅展示界面" : root.busy ? "正在拂拭" : "拂拭推荐清理项";
@@ -263,11 +279,12 @@ export component HomePane inherits Rectangle {
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    text: root.busy ? "拂 拭 中" : "拂 拭";
-                    color: T.accent;
+                    text: root.busy ? "拂 · 拭 · 中" : "拂  拭";
+                    color: root.busy ? T.accent : T.card;
                     font-family: "OmniSerif";
                     font-size: 18px;
-                    letter-spacing: 3px;
+                    letter-spacing: 2px;
+                    font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -280,14 +297,24 @@ export component HomePane inherits Rectangle {
                 }
             }
 
-            Text {
-                x: (parent.width - 164px) / 2 + 164px + 18px;
-                y: (parent.height - 14px) / 2;
-                height: 14px;
-                text: root.cleanable + " · 预计可清理";
-                color: T.ink-3;
-                font-size: 12px;
-                vertical-alignment: center;
+            Rectangle {
+                x: (parent.width - 176px) / 2 + 176px + 14px;
+                y: (parent.height - 30px) / 2;
+                width: 150px;
+                height: 30px;
+                border-radius: 15px;
+                background: T.card;
+                border-width: 1px;
+                border-color: T.hair-2;
+                Text {
+                    x: 6px; width: parent.width - 12px; height: parent.height;
+                    text: root.cleanable + " · 预计可清理";
+                    color: T.ink-3;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
 
@@ -295,7 +322,7 @@ export component HomePane inherits Rectangle {
 
         // ── 进度：一条会渗的墨线，下面两行小字，再一行状态 ──
         if root.clean-state != 0 : VerticalLayout {
-            height: 72px;
+            height: 76px;
             padding-left: 60px;
             padding-right: 60px;
             spacing: 6px;
@@ -303,23 +330,23 @@ export component HomePane inherits Rectangle {
             // 落墨计时：墨按进度往右浸，末端积出一滴墨脚；清完那一滴掉下去。
             // 全是同一根条的形状变化，不新增图层、不做模糊。
             ink := Rectangle {
-                height: 3px;
-                border-radius: 2px;
-                background: T.hair;
+                height: 5px;
+                border-radius: 3px;
+                background: T.hair-2;
 
                 Rectangle {
                     width: max(3px, parent.width * root.progress);
                     height: parent.height;
-                    border-radius: 2px;
+                    border-radius: 3px;
                     background: T.accent;
                 }
                 // 墨脚
                 Rectangle {
                     x: max(0px, parent.width * root.progress - 3px);
                     y: -2px;
-                    width: 6px;
-                    height: 7px;
-                    border-radius: 3px;
+                    width: 7px;
+                    height: 8px;
+                    border-radius: 4px;
                     background: T.accent;
                     opacity: root.clean-state == 1 ? 0.9 : 1;
                 }
@@ -367,8 +394,8 @@ export component HomePane inherits Rectangle {
             }
             // 状态行：清理中给「收进托盘 / 停止」，清完给「关闭」
             HorizontalLayout {
-                height: 16px;
-                spacing: 12px;
+                height: 26px;
+                spacing: 8px;
                 Text {
                     text: root.clean-state == 2
                         ? "清理完成 · 现在可以关了"
@@ -383,39 +410,45 @@ export component HomePane inherits Rectangle {
                     overflow: elide;
                 }
                 if root.clean-state == 1 : Rectangle {
-                    width: 62px;
-                    height: 16px;
-                    background: transparent;
+                    width: 76px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: T.soft;
                     Text {
                         text: "收进托盘";
                         color: T.ink-3;
-                        font-size: 10.5px;
+                        font-size: 11px;
+                        font-family: "OmniSerif";
                         vertical-alignment: center;
                         horizontal-alignment: center;
                     }
                     TouchArea { clicked => { root.to-tray(); } }
                 }
                 if root.clean-state == 1 : Rectangle {
-                    width: 46px;
-                    height: 16px;
-                    background: transparent;
+                    width: 50px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: root.stopping ? T.soft : T.selected;
                     Text {
                         text: root.stopping ? "停止中" : "停止";
                         color: root.stopping ? T.ink-3 : T.accent;
-                        font-size: 10.5px;
+                        font-size: 11px;
+                        font-family: "OmniSerif";
                         vertical-alignment: center;
                         horizontal-alignment: center;
                     }
                     TouchArea { clicked => { if !root.stopping { root.stop(); } } }
                 }
                 if root.clean-state == 2 : Rectangle {
-                    width: 40px;
-                    height: 16px;
-                    background: transparent;
+                    width: 48px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: T.selected;
                     Text {
                         text: "关闭";
                         color: T.accent;
-                        font-size: 10.5px;
+                        font-size: 11px;
+                        font-family: "OmniSerif";
                         vertical-alignment: center;
                         horizontal-alignment: center;
                     }
@@ -452,6 +485,16 @@ export component HomePane inherits Rectangle {
                     width: 104px;
                     height: 78px;
                     background: transparent;
+
+                    // 莲台落在淡淡的圆印里，与太极仪盘形成呼应。
+                    Rectangle {
+                        x: 21px; y: 3px; width: 62px; height: 62px;
+                        border-radius: 31px;
+                        border-width: 1px;
+                        border-color: T.accent-hair;
+                        background: transparent;
+                        opacity: 0.6;
+                    }
 
                     Path {
                         x: 17px; y: 0;

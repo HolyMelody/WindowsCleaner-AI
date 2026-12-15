@@ -24,7 +24,7 @@ component NavRow inherits Rectangle {
     callback picked();
 
     height: 44px;
-    border-radius: 7px;
+    border-radius: T.radius-pill;
     accessible-role: button;
     accessible-label: root.label;
     accessible-checkable: true;
@@ -34,7 +34,7 @@ component NavRow inherits Rectangle {
     forward-focus: nav-key;
     border-width: nav-key.has-focus ? 2px : 0px;
     border-color: T.accent;
-    // 选中：底下一层极淡的白 + 左侧石青竖线；悬停只给一点点
+    // 选中态用圆润的石青纸色胶囊，标记改成小圆印。
     background: !root.enabled ? transparent : root.active ? T.rail-active : (hit.has-hover ? T.soft : transparent);
 
     hit := TouchArea { enabled: root.enabled; clicked => { nav-key.focus(); root.picked(); } }
@@ -46,10 +46,11 @@ component NavRow inherits Rectangle {
     }
 
     Rectangle {
-        x: 1px;
-        y: 10px;
-        width: 2px;
-        height: parent.height - 20px;
+        x: 7px;
+        y: (parent.height - 6px) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
         background: T.accent-2;
         opacity: root.active ? 1 : 0;
         animate opacity { duration: 140ms; }
@@ -82,7 +83,7 @@ component NavRow inherits Rectangle {
             horizontal-stretch: 1;
             color: !root.enabled ? T.rail-text-2 : root.active ? T.rail-strong : (hit.has-hover ? T.rail-strong : T.rail-text);
             font-size: 15px;
-            font-family: "Microsoft YaHei";
+            font-family: T.font-action;
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             animate color { duration: 140ms; }
@@ -107,7 +108,8 @@ component WinBtn inherits Rectangle {
 
     width: 44px;
     height: 40px;
-    background: hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
+    border-radius: T.radius-pill;
+        background: hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
     accessible-role: button;
     accessible-label: root.tip;
     accessible-action-default => { root.act(); }
@@ -135,7 +137,7 @@ component WinBtn inherits Rectangle {
         y: parent.height + 6px;
         width: 158px;
         height: 22px;
-        border-radius: 3px;
+        border-radius: 11px;
         background: #1C1A17F0;
         Text {
             width: parent.width;
@@ -462,10 +464,10 @@ export component Shell inherits Window {
             // 权限胶囊：普通权限时是「提权」，点了弹 UAC 重启自己；已经是管理员就只报状态
             Rectangle {
                 x: parent.width - 248px;
-                y: (parent.height - 26px) / 2;
+                y: (parent.height - 30px) / 2;
                 width: 108px;
-                height: 26px;
-                border-radius: 13px;
+                height: 30px;
+                border-radius: T.radius-pill;
                 background: root.admin ? T.selected : (adm-box.has-hover ? T.soft : transparent);
                 border-width: 1px;
                 border-color: root.admin ? T.accent-hair : T.hair;
@@ -479,7 +481,8 @@ export component Shell inherits Window {
                     horizontal-alignment: center;
                     overflow: elide;
                     wrap: no-wrap;
-                    font-size: 11px;
+                    font-size: 11.5px;
+                    font-family: T.font-action;
                     letter-spacing: 0.2px;
                     color: root.admin ? T.accent : (root.admin-note == "" ? T.ink-2 : T.zhu);
                     text: root.admin ? "· 管理员" : (root.admin-asking ? "请求中…" : (root.admin-note == "" ? "普通权限 · 提权" : "未提权 · 再试"));
@@ -511,7 +514,7 @@ export component Shell inherits Window {
                 y: (parent.height - 30px) / 2;
                 width: 30px;
                 height: 30px;
-    border-radius: 8px;
+                border-radius: T.radius-pill;
                 background: fold-open.has-hover ? T.soft : transparent;
 
                 Text {
@@ -532,7 +535,7 @@ export component Shell inherits Window {
                 y: (parent.height - 30px) / 2;
                 width: 30px;
                 height: 30px;
-                border-radius: 6px;
+                border-radius: T.radius-pill;
                 background: fold.has-hover ? T.soft : transparent;
 
                 Text {
@@ -553,8 +556,9 @@ export component Shell inherits Window {
                 vertical-alignment: center;
                 text: root.page-name;
                 color: T.ink-2;
-                font-size: 13px;
-                letter-spacing: 0.2px;
+                font-size: 15px;
+                font-family: T.font-title;
+                letter-spacing: 0.4px;
             }
 
             // 拖拽区已上移，这里不再重复
@@ -594,7 +598,7 @@ export component Shell inherits Window {
                 y: parent.height + 8px;
                 width: 380px;
                 height: 40px;
-                border-radius: 6px;
+                border-radius: 14px;
                 background: T.card;
                 border-width: 1px;
                 border-color: T.hair;

@@ -10,7 +10,7 @@ component GzTab inherits Rectangle {
     callback picked();
 
     height: 26px;
-    border-radius: 3px;
+    border-radius: 12px;
     background: root.active ? T.ink : transparent;
     border-width: 1px;
     border-color: root.active ? T.ink : T.hair;
@@ -219,7 +219,7 @@ export component GuizangPane inherits Rectangle {
                 Rectangle {
                     width: 136px;
                     height: 38px;
-                    border-radius: 4px;
+                    border-radius: 12px;
                     background: root.busy ? T.ink-3 : (gate.has-hover ? T.ink : T.ink);
                     Text {
                         width: parent.width;
@@ -227,6 +227,7 @@ export component GuizangPane inherits Rectangle {
                         text: root.busy ? "核对中" : "翻开旧账";
                         color: T.paper;
                         font-size: 12px;
+                        font-family: "OmniSerif";
                         letter-spacing: 2px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -276,7 +277,7 @@ export component GuizangPane inherits Rectangle {
             }
 
             Rectangle { height: 12px; }
-            Rectangle { height: 1px; background: T.hair; }
+            Rectangle { height: 1px; background: T.hair-2; }
 
             Rectangle {
                 vertical-stretch: 1;
@@ -383,7 +384,7 @@ export component GuizangPane inherits Rectangle {
             }
 
             Rectangle { height: 12px; }
-            Rectangle { height: 1px; background: T.hair; }
+            Rectangle { height: 1px; background: T.hair-2; }
             Rectangle { height: 12px; }
 
             HorizontalLayout {
@@ -403,7 +404,7 @@ export component GuizangPane inherits Rectangle {
                 Rectangle {
                     width: 132px;
                     height: 36px;
-                    border-radius: 3px;
+                    border-radius: 12px;
                     background: root.busy || root.rows.length == 0 ? T.ink-3 : T.ink;
                     Text {
                         width: parent.width;
@@ -413,6 +414,7 @@ export component GuizangPane inherits Rectangle {
                         text: root.busy ? "复生中" : "尽复此范围";
                         color: T.paper;
                         font-size: 11px;
+                        font-family: "OmniSerif";
                         letter-spacing: 2px;
                     }
                     TouchArea {

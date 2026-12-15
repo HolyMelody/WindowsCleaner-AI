@@ -85,7 +85,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // 大批量走临时子树
         HorizontalLayout {
@@ -114,7 +114,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // 删除到回收站
         HorizontalLayout {
@@ -143,7 +143,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // 清理清单
         HorizontalLayout {
@@ -172,7 +172,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // 关窗收托盘
         HorizontalLayout {
@@ -201,7 +201,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         Rectangle { height: 24px; }
 
@@ -218,6 +218,7 @@ export component SettingsPane inherits Rectangle {
                 text: "添加文件夹";
                 color: T.accent;
                 font-size: 12.5px;
+                font-family: "OmniSerif";
                 vertical-alignment: center;
                 TouchArea { clicked => { root.add-exclusion(); } }
             }
@@ -263,6 +264,7 @@ export component SettingsPane inherits Rectangle {
                         text: "移除";
                         color: T.ink-3;
                         font-size: 12px;
+                        font-family: "OmniSerif";
                         vertical-alignment: center;
                         TouchArea { clicked => { root.remove-exclusion(i); } }
                     }
@@ -276,11 +278,12 @@ export component SettingsPane inherits Rectangle {
             text: "打开配置目录";
             color: T.ink-2;
             font-size: 12.5px;
+            font-family: "OmniSerif";
             TouchArea { clicked => { root.open-path("config"); } }
         }
 
         Rectangle { height: 8px; }
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // ── 清除缓存：只碰能再生的东西，没有后果 ──
         HorizontalLayout {
@@ -305,7 +308,7 @@ export component SettingsPane inherits Rectangle {
             Rectangle {
                 width: 68px;
                 height: 26px;
-                border-radius: 3px;
+                border-radius: 12px;
                 border-width: 1px;
                 border-color: T.hair;
                 background: cac-hit.has-hover ? T.soft : transparent;
@@ -314,6 +317,7 @@ export component SettingsPane inherits Rectangle {
                         text: "清除";
                         color: T.ink-2;
                         font-size: 11.5px;
+                        font-family: "OmniSerif";
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         width: parent.width;
@@ -324,7 +328,7 @@ export component SettingsPane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         // ── 重置全部数据：连账本一起清，第二次才真动手 ──
         HorizontalLayout {
@@ -351,7 +355,7 @@ export component SettingsPane inherits Rectangle {
             Rectangle {
                 width: root.confirm-reset ? 92px : 68px;
                 height: 26px;
-                border-radius: 3px;
+                border-radius: 12px;
                 border-width: 1px;
                 border-color: root.confirm-reset ? T.zhu : T.hair;
                 background: root.confirm-reset ? T.zhu : (rst-hit.has-hover ? T.soft : transparent);
@@ -359,6 +363,7 @@ export component SettingsPane inherits Rectangle {
                     text: root.confirm-reset ? "再点一次" : "重置";
                     color: root.confirm-reset ? T.paper : T.ink-3;
                     font-size: 11.5px;
+                    font-family: "OmniSerif";
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     width: parent.width;
@@ -370,7 +375,7 @@ export component SettingsPane inherits Rectangle {
 
         Rectangle { vertical-stretch: 1; }
 
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
 
         HorizontalLayout {
             height: 44px;

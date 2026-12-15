@@ -31,10 +31,10 @@ export component DiskPane inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        padding-left: 28px;
-        padding-right: 28px;
-        padding-top: 24px;
-        padding-bottom: 10px;
+        padding-left: 30px;
+        padding-right: 30px;
+        padding-top: 26px;
+        padding-bottom: 14px;
         spacing: 0px;
 
         // ── 标题 ──
@@ -65,13 +65,21 @@ export component DiskPane inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            Rectangle { width: 18px; }
-            Text {
-                text: root.scanned ? "重新扫描" : "扫描";
-                color: root.busy ? T.ink-4 : T.ink-2;
-                font-size: 12.5px;
-                letter-spacing: 1px;
-                vertical-alignment: center;
+            Rectangle {
+                width: 92px;
+                height: 34px;
+                border-radius: 18px;
+                background: root.busy ? transparent : (rescan-hit.has-hover ? T.selected : T.soft);
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.scanned ? "重新扫描" : "扫描";
+                    color: root.busy ? T.ink-4 : T.accent;
+                    font-size: 12.5px;
+                    letter-spacing: 1px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
                 rescan-hit := TouchArea {
                     clicked => { if (!root.busy) { root.rescan(); } }
                 }
@@ -116,8 +124,8 @@ export component DiskPane inherits Rectangle {
 
         // 余量条：填充的是「剩余」，不是「已用」
         Rectangle {
-            height: 3px;
-            border-radius: 2px;
+            height: 5px;
+            border-radius: 5px;
             background: T.hair;
             Rectangle {
                 x: 0;
@@ -156,15 +164,16 @@ export component DiskPane inherits Rectangle {
                 Rectangle {
                     width: 136px;
                     height: 44px;
-                    border-radius: 4px;
+                    border-radius: 22px;
                     background: root.busy ? T.ink-3 : (scan-hit.has-hover ? T.ink : T.ink);
                     Text {
                         width: parent.width;
                         height: parent.height;
                         text: root.busy ? "扫描中" : "扫 描";
                         color: T.paper;
-                        font-size: 13px;
-                        letter-spacing: 3px;
+                        font-size: 13.5px;
+                        font-family: "OmniSerif";
+                        letter-spacing: 2px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -240,7 +249,7 @@ export component DiskPane inherits Rectangle {
                 }
             }
 
-            Rectangle { height: 1px; background: T.hair; }
+            Rectangle { height: 7px; }
 
             // ── 列表 ──
             Rectangle {
@@ -253,22 +262,17 @@ export component DiskPane inherits Rectangle {
                     height: parent.height;
                     interactive: true;
                     viewport-width: self.width;
-                    viewport-height: max(42px * root.rows.length, self.height);
+                    viewport-height: max(49px * root.rows.length, self.height);
 
                     content := VerticalLayout {
                         width: flick.viewport-width;
-                        height: max(42px * root.rows.length, flick.height);
+                        height: max(49px * root.rows.length, flick.height);
+                        spacing: 3px;
 
                         for row[i] in root.rows : Rectangle {
-                            height: 42px;
-                            background: hit.has-hover && !row.danger ? T.hair-2 : transparent;
-
-                            Rectangle {
-                                y: parent.height - 1px;
-                                width: parent.width;
-                                height: 1px;
-                                background: T.hair;
-                            }
+                            height: 46px;
+                            border-radius: 15px;
+                            background: row.checked && !row.danger ? T.selected : hit.has-hover && !row.danger ? T.hair-2 : transparent;
 
                             HorizontalLayout {
                                 width: parent.width;
@@ -282,8 +286,8 @@ export component DiskPane inherits Rectangle {
                                 Rectangle {
                                     width: 15px;
                                     height: 15px;
-                                    border-radius: 3px;
-                                    border-width: 1px;
+                                    border-radius: 7px;
+                                    border-width: 1.5px;
                                     border-color: row.danger ? T.hair : (row.checked ? T.accent : T.worn);
                                     background: row.checked && !row.danger ? T.accent : transparent;
                                     Path {
@@ -351,11 +355,13 @@ export component DiskPane inherits Rectangle {
                 Rectangle {
                     y: 9px;
                     width: parent.width;
-                    height: 1px;
+                    height: 4px;
+                    border-radius: 2px;
                     background: T.hair;
                     Rectangle {
                         width: parent.width * root.progress;
                         height: parent.height;
+                        border-radius: 2px;
                         background: T.accent;
                     }
                 }
@@ -397,7 +403,7 @@ export component DiskPane inherits Rectangle {
             }
 
             // ── 吸底操作条 ──
-            Rectangle { height: 1px; background: T.hair; }
+            Rectangle { height: 4px; }
 
             // 纸色打底：否则滚动到半截的行会从字缝里透出来
             Rectangle {

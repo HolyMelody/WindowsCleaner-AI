@@ -7,10 +7,10 @@ component Action inherits Rectangle {
     in property <bool> primary: false; in property <bool> selected: false;
     in property <bool> quiet: false; in property <bool> align-left: false;
     callback clicked();
-    min-width: 64px; height: 36px; border-radius: 6px;
-    background: !root.enabled ? T.soft : root.primary ? T.accent : root.selected ? T.selected : hit.has-hover ? T.soft : root.quiet ? transparent : #FFFFFF;
-    border-width: key.has-focus ? 2px : root.quiet ? 0px : 1px;
-    border-color: key.has-focus ? T.accent : root.selected ? T.accent : T.hair;
+    min-width: 64px; height: 36px; border-radius: 19px;
+    background: !root.enabled ? T.soft : root.primary ? T.accent : root.selected ? T.selected : hit.has-hover ? T.hair-2 : root.quiet ? transparent : T.card;
+    border-width: key.has-focus ? 2px : 0px;
+    border-color: T.accent;
     accessible-role: button; accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
@@ -18,6 +18,8 @@ component Action inherits Rectangle {
     Label {
         x: 12px; width: parent.width - 24px; height: parent.height; text: root.text;
         color: !root.enabled ? T.ink-3 : root.primary ? #FFFFFF : root.selected ? T.accent : T.ink;
+        font-family: "OmniSerif";
+        font-size: 13.5px;
         font-weight: root.selected || root.primary ? 600 : 400;
         horizontal-alignment: root.align-left ? TextHorizontalAlignment.left : TextHorizontalAlignment.center; vertical-alignment: center; overflow: elide;
     }
@@ -28,13 +30,13 @@ component Action inherits Rectangle {
 }
 component AppChoice inherits Rectangle {
     in property <RuleRow> item; callback picked();
-    height: 68px; border-radius: 6px;
+    height: 68px; border-radius: 16px;
     background: root.item.checked ? T.selected : hit.has-hover ? T.soft : transparent;
     border-width: key.has-focus ? 2px : 0px; border-color: T.accent;
     forward-focus: key; accessible-role: button; accessible-label: item.title + ", " + item.note;
     accessible-checkable: true; accessible-checked: root.item.checked;
     accessible-action-default => { root.picked(); }
-    Rectangle { x: 0px; y: 12px; width: 3px; height: parent.height - 24px; background: root.item.checked ? T.accent : transparent; }
+    Rectangle { x: 7px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 4px; background: root.item.checked ? T.accent : transparent; }
     VerticalLayout { padding-left: 14px; padding-right: 10px; padding-top: 9px; padding-bottom: 9px; spacing: 3px;
         Label { text: root.item.title; height: 20px; font-size: 14px; font-weight: root.item.checked ? 600 : 400; overflow: elide; }
         Label { text: root.item.size; font-size: 13px; font-weight: 600; color: T.accent; overflow: elide; }
@@ -50,7 +52,8 @@ component AppChoice inherits Rectangle {
 component RuleCard inherits Rectangle {
     in property <RuleRow> item; in property <bool> busy: false; in property <bool> preview: false;
     callback toggle(string); callback details(string);
-    height: 104px; background: root.item.checked ? T.selected : #FFFFFF;
+    height: 104px; border-radius: 16px; border-width: 1px; border-color: root.item.checked ? T.accent-hair : T.hair-2;
+    background: root.item.checked ? T.selected : #FFFFFF;
     HorizontalLayout { padding: 12px; spacing: 12px;
         CheckBox { checked: root.item.checked; enabled: !root.item.danger && !root.busy && !root.preview; accessible-label: root.item.title; toggled => { root.toggle(root.item.id); } }
         VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
@@ -66,7 +69,6 @@ component RuleCard inherits Rectangle {
             }
         }
     }
-    Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: T.hair; }
 }
 export component ZiduPane inherits Rectangle {
     background: T.paper;
@@ -94,32 +96,33 @@ export component ZiduPane inherits Rectangle {
     callback pick-view(int); callback pick-sort(int);
     if !root.detail-on && !root.review-on : VerticalLayout {
         width: root.width; height: root.height;
-        padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 12px; spacing: 8px;
+        padding-left: 22px; padding-right: 22px; padding-top: 18px; padding-bottom: 14px; spacing: 9px;
         HorizontalLayout { height: 48px; spacing: 12px;
             VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 4px;
-                Label { text: "应用与自定义清理"; font-size: 24px; font-weight: 700; }
+                Label { text: "应用与自定义清理"; font-family: "OmniSerif"; font-size: 25px; font-weight: 700; letter-spacing: 0.5px; }
                 Label { text: root.preview ? "只读预览 · 不执行扫描或清理" : root.busy ? root.hint : root.measure-state; color: T.ink-2; font-size: 12px; overflow: elide; }
             }
             Action { text: "覆盖说明"; width: 88px; quiet: true; clicked => { root.rule-details("coverage"); } }
             Action { text: root.busy ? "停止任务" : "扫描清理建议"; width: 136px; primary: !root.busy; enabled: root.ready && !root.preview; clicked => { if root.busy { root.cancel-task(); } else { root.scan(); } } }
         }
-        HorizontalLayout { height: 56px; spacing: 0px;
-            VerticalLayout { horizontal-stretch: 1; padding-left: 10px; spacing: 5px;
+        HorizontalLayout { height: 60px; spacing: 10px;
+            Rectangle { horizontal-stretch: 1; height: 58px; border-radius: 16px; background: T.card;
+            VerticalLayout { width: parent.width; height: parent.height; padding-left: 15px; spacing: 5px;
                 Label { text: "发现范围"; font-size: 12px; color: T.ink-2; }
                 Label { text: root.detected; font-size: 18px; font-weight: 600; overflow: elide; }
-            }
-            Rectangle { width: 1px; height: 38px; background: T.hair; }
-            VerticalLayout { horizontal-stretch: 1; padding-left: 18px; spacing: 5px;
+            } }
+            Rectangle { horizontal-stretch: 1; height: 58px; border-radius: 16px; background: T.selected;
+            VerticalLayout { width: parent.width; height: parent.height; padding-left: 15px; spacing: 5px;
                 Label { text: "建议清理"; font-size: 12px; color: T.accent; }
                 Label { text: root.recommended; font-size: 18px; font-weight: 600; color: T.accent; overflow: elide; }
-            }
-            Rectangle { width: 1px; height: 38px; background: T.hair; }
-            VerticalLayout { horizontal-stretch: 1; padding-left: 18px; spacing: 5px;
+            } }
+            Rectangle { horizontal-stretch: 1; height: 58px; border-radius: 16px; background: T.card;
+            VerticalLayout { width: parent.width; height: parent.height; padding-left: 15px; spacing: 5px;
                 Label { text: "本次已选"; font-size: 12px; color: T.ink-2; }
                 Label { text: root.count + " 项"; font-size: 18px; font-weight: 600; }
-            }
+            } }
         }
-        HorizontalLayout { height: 36px; spacing: 6px;
+        HorizontalLayout { height: 38px; spacing: 8px;
             Action { text: "推荐清理"; width: 90px; selected: root.tab == 2 && root.library-view == 0; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(0); } }
             Action { text: "全部应用"; width: 90px; selected: root.tab == 2 && root.library-view == 1 && root.rule-cat != 6; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(1); } }
             Action { text: "残留线索"; width: 90px; selected: root.tab == 2 && root.library-view == 2; clicked => { root.tab = 2; root.rule-cat = 0; root.pick-cat(0); root.pick-view(2); } }
@@ -129,7 +132,7 @@ export component ZiduPane inherits Rectangle {
             Action { text: "自定义路径"; width: 100px; selected: root.tab == 0; quiet: root.tab != 0; clicked => { root.tab = 0; } }
         }
         if root.tab == 2 && root.library-view != 3 : VerticalLayout { vertical-stretch: 1; min-height: 0px; spacing: 8px;
-            HorizontalLayout { height: 36px; spacing: 8px;
+            HorizontalLayout { height: 38px; spacing: 8px;
                 LineEdit { text <=> root.rule-search; placeholder-text: "搜索应用、数据或路径"; horizontal-stretch: 1; min-width: 100px; edited(text) => { root.search-rules(text); } }
                 ComboBox { width: 110px; model: ["全部类型", "Windows", "浏览器", "应用", "工具", "其他", "AI 应用"]; current-index: root.rule-cat; selected(value) => { root.rule-cat = self.current-index; root.pick-cat(self.current-index); } }
                 ComboBox { width: 136px; model: ["建议量优先", "发现量优先", "应用名称"]; current-index: root.sort; selected(value) => { root.pick-sort(self.current-index); } }
@@ -141,7 +144,7 @@ export component ZiduPane inherits Rectangle {
                 if root.library-view != 2 : Action { text: root.rule-selection-state == 2 ? "取消筛选内建议" : "选择筛选内建议"; width: 150px; height: 32px; enabled: root.ready && !root.busy && root.rule-selection-state >= 0; clicked => { root.select-visible-rules(); } }
             }
             HorizontalLayout { vertical-stretch: 1; min-height: 100px; spacing: 12px;
-                Rectangle { width: root.width < 820px ? 208px : 248px; background: #FFFFFF; border-radius: 10px; border-width: 1px; border-color: T.hair; clip: true;
+                Rectangle { width: root.width < 820px ? 208px : 248px; background: #FFFFFF; border-radius: 18px; border-width: 1px; border-color: T.hair-2; clip: true;
                     VerticalLayout { padding: 8px; spacing: 4px;
                         Label { text: root.applications.length + " 个应用分组"; height: 26px; font-size: 12px; color: T.ink-2; vertical-alignment: center; }
                         apps-list := ListView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
@@ -149,20 +152,20 @@ export component ZiduPane inherits Rectangle {
                         }
                     }
                 }
-                Rectangle { horizontal-stretch: 1; background: #FFFFFF; border-radius: 10px; border-width: 1px; border-color: T.hair; clip: true;
+                Rectangle { horizontal-stretch: 1; background: #FFFFFF; border-radius: 18px; border-width: 1px; border-color: T.hair-2; clip: true;
                     VerticalLayout { spacing: 0px;
                         VerticalLayout { padding: 12px; spacing: 4px; height: 64px;
                             Label { text: root.active-app; font-size: 18px; font-weight: 600; overflow: elide; }
                             Label { text: root.active-summary; font-size: 12px; color: T.ink-2; wrap: word-wrap; overflow: elide; }
                         }
-                        Rectangle { height: 1px; background: T.hair; }
+                        Rectangle { height: 8px; }
                         Rectangle { vertical-stretch: 1;
                             if root.rules.length == 0 : Label { x: 16px; width: parent.width - 32px; height: parent.height; text: !root.ready ? "正在后台准备应用范围…" : root.library-view == 0 ? "没有已核实的清理建议。可扫描或到全部应用查看需确认的数据。" : root.library-view == 2 ? "暂未发现明确的失效安装记录线索；不代表没有目录残留。" : "没有匹配内容。试试清除搜索或分类筛选。"; font-size: 14px; color: T.ink-2; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
                             rules-list := ListView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
                                 in property <string> list-key: root.active-app + root.rule-search + root.rule-cat + root.library-view;
                                 changed list-key => { self.viewport-y = 0px; }
                                 for r in root.rules : Rectangle { height: r.kind == 1 ? 40px : 120px; width: rules-list.visible-width;
-                                    if r.kind == 1 : Rectangle { width: parent.width; height: parent.height; background: T.soft;
+                                    if r.kind == 1 : Rectangle { x: 6px; y: 2px; width: parent.width - 12px; height: parent.height - 4px; border-radius: 13px; background: T.soft;
                                         HorizontalLayout { padding-left: 4px; padding-right: 12px; spacing: 8px;
                                             Action { text: (r.expanded ? "−  " : "+  ") + r.title; quiet: true; align-left: true; horizontal-stretch: 1; clicked => { root.expand-rule-group(r.id); } }
                                             Label { text: r.size; font-size: 12px; color: T.ink-2; vertical-alignment: center; }
@@ -177,7 +180,7 @@ export component ZiduPane inherits Rectangle {
             }
             Label { text: "建议批选仅作用于当前筛选命中的低风险项（含其他应用）；账户、历史、设置和未知用途默认保留。"; font-size: 12px; color: T.ink-2; wrap: word-wrap; }
         }
-        if root.tab == 2 && root.library-view == 3 : Rectangle { vertical-stretch: 1; background: T.card; border-radius: 10px; border-width: 1px; border-color: T.hair;
+        if root.tab == 2 && root.library-view == 3 : Rectangle { vertical-stretch: 1; background: T.card; border-radius: 18px; border-width: 1px; border-color: T.hair-2;
             if root.review-rows.length == 0 : Label { width: parent.width; height: parent.height; text: "还没有选择任何内容。推荐项目也需要你主动选择。"; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
             selected-list := ListView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
             for item in root.review-rows : RuleCard { width: selected-list.visible-width; item: item; busy: root.busy; preview: root.preview; toggle(id) => { root.toggle-rule(id); } details(id) => { root.rule-details(id); } }
@@ -197,6 +200,7 @@ export component ZiduPane inherits Rectangle {
             }
             paths-list := ListView { vertical-stretch: 1; viewport-width: self.visible-width;
                 for p[i] in root.paths : Rectangle { height: 84px; width: paths-list.visible-width; background: #FFFFFF;
+                    Rectangle { x: 4px; y: 3px; width: parent.width - 8px; height: parent.height - 6px; border-radius: 14px; background: T.card;
                     HorizontalLayout { padding: 12px; spacing: 12px;
                         CheckBox { checked: p.checked; enabled: !root.busy; toggled => { root.toggle-path(i); } }
                         VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 5px;
@@ -205,13 +209,13 @@ export component ZiduPane inherits Rectangle {
                         }
                         Label { text: p.size; vertical-alignment: center; }
                         Action { text: "移除"; enabled: !root.busy && !root.preview; clicked => { root.remove(i); } }
-                    }
+                    } }
                 }
             }
             if root.paths.length == 0 : Label { text: "仅添加你明确知道用途的路径，不把整个应用数据目录当成缓存。"; font-size: 13px; color: T.ink-2; wrap: word-wrap; }
         }
         Label { text: !root.busy && root.measure-state == "结果已过期，请重新扫描" ? "旧体积已过期，重新扫描后再显示建议量；原有勾选保留。" : root.hint; font-size: 12px; color: T.ink-2; overflow: elide; }
-        Rectangle { height: 1px; background: T.hair; }
+        Rectangle { height: 1px; background: T.hair-2; }
         HorizontalLayout { height: 44px; spacing: 12px;
             Label { text: root.total; font-size: 15px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; overflow: elide; }
             Action { text: "检查所选（" + root.count + "）"; primary: true; width: 158px; height: 42px; enabled: root.ready && !root.busy && root.count > 0 && !root.preview; clicked => { root.review-on = true; } }
