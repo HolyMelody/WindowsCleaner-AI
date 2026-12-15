@@ -26,36 +26,76 @@ const FOF_NOCONFIRMATION: u16 = 0x0010;
 const FOF_ALLOWUNDO: u16 = 0x0040;
 const FOF_NOERRORUI: u16 = 0x0400;
 
-/// Send one file to the recycle bin. Falls back to permanent deletion when the
-/// shell refuses (non-fixed volume, file too large for the bin, path too long).
+/// Send one file to the recycle bin. A failed recycle operation is returned to
+/// the caller; permanent deletion requires a separate, explicit user action.
 pub(crate) fn delete(path: &Path) -> io::Result<bool> {
     if crate::config::excluded(path) {
         return Ok(false);
     }
-    // 系统目录走直接删除：回收站对 C:\Windows、C:\ProgramData 下的文件接不住，
-    // 记进清单只会给撤销功能一个还原不了的假承诺。
-    if crate::config::is_system_cache(path) {
-        std::fs::remove_file(path)?;
-        return Ok(true);
-    }
+    delete_with_policy(crate::config::recycle_enabled(), || send_to_bin(path))?;
     crate::manifest::record(path);
-    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
-        return Ok(true);
-    }
-    std::fs::remove_file(path)?;
     Ok(true)
 }
 
 /// Send a whole directory to the recycle bin (used by the residue cleaner).
-/// Falls back to recursive deletion when the shell refuses.
-pub(crate) fn delete_tree(path: &Path) -> io::Result<()> {
+/// Never falls back to recursive deletion when recycling is disabled or fails.
+pub(crate) fn delete_tree(path: &Path) -> io::Result<bool> {
     if crate::config::excluded(path) {
-        return Ok(());
+        return Ok(false);
     }
-    if crate::config::recycle_enabled() && send_to_bin(path).is_ok() {
-        return Ok(());
+    delete_with_policy(crate::config::recycle_enabled(), || send_to_bin(path))?;
+    Ok(true)
+}
+
+fn delete_with_policy<T>(recycle_enabled: bool, send_to_bin: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    if !recycle_enabled {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "recycle bin is disabled; permanent deletion requires explicit confirmation",
+        ));
     }
-    std::fs::remove_dir_all(path)
+    send_to_bin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_with_policy;
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn fixture() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("wc-recycle-policy-{}-{nonce}.bin", std::process::id()));
+        fs::write(&path, b"keep me").unwrap();
+        path
+    }
+
+    #[test]
+    fn disabled_recycling_never_invokes_permanent_fallback() {
+        let path = fixture();
+        let called = std::cell::Cell::new(false);
+        let result = delete_with_policy(false, || {
+            called.set(true);
+            fs::remove_file(&path)
+        });
+        assert!(result.is_err());
+        assert!(!called.get());
+        assert_eq!(fs::read(&path).unwrap(), b"keep me");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn recycle_failure_returns_error_and_preserves_fixture() {
+        let path = fixture();
+        let result: io::Result<()> = delete_with_policy(true, || {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture recycle failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"keep me");
+        fs::remove_file(path).unwrap();
+    }
 }
 
 fn send_to_bin(path: &Path) -> io::Result<()> {

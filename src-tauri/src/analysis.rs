@@ -351,25 +351,51 @@ pub async fn delete_residue(paths: Vec<String>) -> Result<u64, String> {
                 }
             }
         }
-        let mut freed = 0u64;
-        for raw in paths {
-            let path = PathBuf::from(&raw);
-            let Ok(canonical) = std::fs::canonicalize(&path) else {
-                continue;
+        delete_residue_under_roots(&paths, &roots, crate::recycle::delete_tree)
+    })
+    .await
+    .map_err(|error| format!("删除失败: {error}"))?
+}
+
+fn delete_residue_under_roots(
+    paths: &[String],
+    roots: &[PathBuf],
+    mut delete_tree: impl FnMut(&Path) -> std::io::Result<bool>,
+) -> Result<u64, String> {
+    let mut freed = 0u64;
+    let mut failures = Vec::new();
+    for raw in paths {
+            let path = PathBuf::from(raw);
+            let canonical = match std::fs::canonicalize(&path) {
+                Ok(path) => path,
+                Err(error) => {
+                    failures.push(format!("{}: {error}", path.display()));
+                    continue;
+                }
             };
             let allowed = roots
                 .iter()
                 .any(|root| canonical.parent().is_some_and(|parent| parent == root));
             if !allowed {
+                failures.push(format!("{}: path is outside AppData direct children", path.display()));
                 continue;
             }
-            freed = freed.saturating_add(dir_size(&canonical));
-            let _ = crate::recycle::delete_tree(&canonical);
-        }
+            let size = dir_size(&canonical);
+            match delete_tree(&canonical) {
+                Ok(true) => freed = freed.saturating_add(size),
+                Ok(false) => {}
+                Err(error) => failures.push(format!("{}: {error}", canonical.display())),
+            }
+    }
+    if failures.is_empty() {
         Ok(freed)
-    })
-    .await
-    .map_err(|error| format!("删除失败: {error}"))?
+    } else {
+        Err(format!(
+            "删除未全部完成（成功回收约 {} 字节）：{}",
+            freed,
+            failures.join("；")
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -378,9 +404,9 @@ mod tests {
     use std::fs;
 
     fn sandbox(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("wc-analysis-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("wc-analysis-{tag}-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
         root
     }
 
@@ -391,6 +417,70 @@ mod tests {
         fs::write(root.join("a").join("b").join("one.bin"), vec![0u8; 1024]).unwrap();
         fs::write(root.join("two.bin"), vec![0u8; 2048]).unwrap();
         assert_eq!(dir_size(&root), 3072);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn residue_delete_failure_returns_error_without_counting_or_removing_fixture() {
+        let root = sandbox("delete-failure");
+        let candidate = root.join("candidate");
+        fs::create_dir(&candidate).unwrap();
+        fs::write(candidate.join("payload.bin"), [7u8; 32]).unwrap();
+        let result = delete_residue_under_roots(
+            &[candidate.to_string_lossy().into_owned()],
+            &[fs::canonicalize(&root).unwrap()],
+            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture failure")),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(candidate.join("payload.bin")).unwrap(), [7u8; 32]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn residue_delete_counts_only_successful_fixture_removals() {
+        let root = sandbox("delete-success");
+        let candidate = root.join("candidate");
+        fs::create_dir(&candidate).unwrap();
+        fs::write(candidate.join("payload.bin"), [3u8; 23]).unwrap();
+        let result = delete_residue_under_roots(
+            &[candidate.to_string_lossy().into_owned()],
+            &[fs::canonicalize(&root).unwrap()],
+            |path| {
+                fs::remove_dir_all(path)?;
+                Ok(true)
+            },
+        );
+        assert_eq!(result.unwrap(), 23);
+        assert!(!candidate.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_residue_result_reports_only_successful_bytes_and_propagates_failures() {
+        let root = sandbox("delete-mixed");
+        let succeeded = root.join("success");
+        let failed = root.join("failure");
+        fs::create_dir(&succeeded).unwrap();
+        fs::create_dir(&failed).unwrap();
+        fs::write(succeeded.join("payload.bin"), [1u8; 17]).unwrap();
+        fs::write(failed.join("payload.bin"), [2u8; 31]).unwrap();
+        let result = delete_residue_under_roots(
+            &[succeeded.to_string_lossy().into_owned(), failed.to_string_lossy().into_owned()],
+            &[fs::canonicalize(&root).unwrap()],
+            |path| {
+                if path.ends_with("success") {
+                    fs::remove_dir_all(path)?;
+                    Ok(true)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture failure"))
+                }
+            },
+        );
+        let error = result.unwrap_err();
+        assert!(error.contains("17"));
+        assert!(!error.contains("48"));
+        assert!(!succeeded.exists());
+        assert_eq!(fs::read(failed.join("payload.bin")).unwrap(), [2u8; 31]);
         let _ = fs::remove_dir_all(&root);
     }
 

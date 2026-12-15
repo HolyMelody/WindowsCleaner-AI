@@ -395,30 +395,60 @@ fn folder_moves_file() -> Option<std::path::PathBuf> {
     })
 }
 
+fn read_folder_moves_at(path: &std::path::Path) -> Result<Vec<FolderMoveRecord>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Failed to read folder move records: {error}")),
+    };
+    serde_json::from_str(&text).map_err(|error| format!("Invalid folder move records: {error}"))
+}
+
 fn read_folder_moves() -> Vec<FolderMoveRecord> {
-    let Some(path) = folder_moves_file() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+    folder_moves_file()
+        .and_then(|path| read_folder_moves_at(&path).ok())
+        .unwrap_or_default()
 }
 
-fn write_folder_moves(records: &[FolderMoveRecord]) {
-    let Some(path) = folder_moves_file() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+fn write_folder_moves_at(path: &std::path::Path, records: &[FolderMoveRecord]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path.parent().ok_or_else(|| "Folder move record path has no parent".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("Failed to create record directory: {error}"))?;
+    let json = serde_json::to_vec_pretty(records).map_err(|error| format!("Failed to serialize folder move records: {error}"))?;
+    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("folder-moves.json");
+    let temp = parent.join(format!("{name}.{}.{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let write_result = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|error| format!("Failed to create temporary move record: {error}"))?;
+        file.write_all(&json).map_err(|error| format!("Failed to write move record: {error}"))?;
+        file.sync_all().map_err(|error| format!("Failed to flush move record: {error}"))?;
+        drop(file);
+        let from: Vec<u16> = temp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let to: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
+        }
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        if moved == 0 {
+            return Err(format!("Failed to replace folder move record: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    if let Ok(text) = serde_json::to_string_pretty(records) {
-        let _ = std::fs::write(&path, text);
-    }
+    write_result
 }
 
-fn save_folder_move(key: &str, original: &str, current: &str) {
-    let mut records = read_folder_moves();
+fn save_folder_move(key: &str, original: &str, current: &str) -> Result<(), String> {
+    let path = folder_moves_file().ok_or_else(|| "APPDATA is unavailable for folder move records".to_string())?;
+    let mut records = read_folder_moves_at(&path)?;
     let display_name = KNOWN_FOLDERS
         .iter()
         .find(|(folder_key, _)| *folder_key == key)
@@ -431,17 +461,77 @@ fn save_folder_move(key: &str, original: &str, current: &str) {
         original_path: original.to_string(),
         current_path: current.to_string(),
     });
-    write_folder_moves(&records);
+    write_folder_moves_at(&path, &records)
 }
 
-fn clear_folder_move(key: &str) {
-    let mut records = read_folder_moves();
+fn clear_folder_move_at(path: &std::path::Path, key: &str) -> Result<(), String> {
+    let mut records = read_folder_moves_at(path)?;
     records.retain(|record| record.key != key);
-    write_folder_moves(&records);
+    write_folder_moves_at(path, &records)
 }
 
-fn folder_move_record(key: &str) -> Option<FolderMoveRecord> {
-    read_folder_moves().into_iter().find(|record| record.key == key)
+fn clear_folder_move(key: &str) -> Result<(), String> {
+    let path = folder_moves_file().ok_or_else(|| "APPDATA is unavailable for folder move records".to_string())?;
+    clear_folder_move_at(&path, key)
+}
+
+fn folder_move_record_at(path: &std::path::Path, key: &str) -> Result<Option<FolderMoveRecord>, String> {
+    Ok(read_folder_moves_at(path)?.into_iter().find(|record| record.key == key))
+}
+
+fn resolve_undo_original_path_at(
+    path: &std::path::Path,
+    key: &str,
+    requested: &str,
+) -> Result<String, String> {
+    let record = folder_move_record_at(path, key)?
+        .ok_or_else(|| "没有找到该文件夹的迁移记录，无法确定原始位置".to_string())?;
+    if requested.trim().is_empty() {
+        return Ok(record.original_path);
+    }
+    if requested.trim().eq_ignore_ascii_case(record.original_path.trim()) {
+        Ok(record.original_path)
+    } else {
+        Err("传入的原始路径与持久化迁移记录不匹配".into())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MoveCommitFailure {
+    Record(String),
+    Registry(String),
+    Source(String),
+}
+
+fn commit_folder_move(
+    save_record: impl FnOnce() -> Result<(), String>,
+    write_registry: impl FnOnce() -> Result<(), String>,
+    clear_record: impl FnOnce() -> Result<(), String>,
+    remove_source: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), MoveCommitFailure> {
+    save_record().map_err(MoveCommitFailure::Record)?;
+    if let Err(error) = write_registry() {
+        let clear_error = clear_record().err().map(|error| format!("; could not clear pending record: {error}")).unwrap_or_default();
+        return Err(MoveCommitFailure::Registry(format!("{error}{clear_error}")));
+    }
+    remove_source().map_err(|error| MoveCommitFailure::Source(error.to_string()))
+}
+
+fn ensure_undo_volumes_available(
+    current: &std::path::Path,
+    original: &std::path::Path,
+    is_available: impl Fn(&std::path::Path) -> bool,
+) -> Result<(), String> {
+    for (label, path) in [("current", current), ("original", original)] {
+        if !path.is_absolute() {
+            return Err(format!("{label} folder path must be absolute"));
+        }
+        let volume = path.ancestors().last().ok_or_else(|| format!("{label} path has no volume root"))?;
+        if !is_available(volume) {
+            return Err(format!("{label} folder volume is unavailable: {}", volume.display()));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -582,21 +672,29 @@ pub async fn move_user_folder(
                 .map_err(|e| format!("Failed to create: {}", e))?;
         }
 
-        // Step 2: Update registry — after this, Windows uses the new path
+        // Persist recovery information before redirecting Windows or deleting the source.
+        // A record write failure leaves the original folder untouched.
         crate::logger::info("folders", &format!("迁移文件夹 {}: {} → {}", folder_key, src_str, dst_str), "");
-        write_user_shell_folder(&folder_key, &dst_str)?;
-        // 记下原路径，重开程序也能撤回
-        save_folder_move(&folder_key, &src_str, &dst_str);
-
-        // Step 3: Delete source to actually free up space on C:
-        if let Err(e) = std::fs::remove_dir_all(src) {
-            // Non-fatal: data is safe at new location. Old files waste space but no data loss.
-            let _ = app.emit("folder-move-progress", serde_json::json!({
-                "key": folder_key,
-                "percent": 100u64,
-                "status": "partial",
-                "message": format!("Source cleanup failed: {} — old files remain on C:", e)
-            }));
+        let commit = commit_folder_move(
+            || save_folder_move(&folder_key, &src_str, &dst_str),
+            || write_user_shell_folder(&folder_key, &dst_str),
+            || clear_folder_move(&folder_key),
+            || std::fs::remove_dir_all(src),
+        );
+        match commit {
+            Ok(()) => {}
+            Err(MoveCommitFailure::Source(error)) => {
+                let message = format!("迁移已登记，但原目录清理失败，原文件仍保留：{error}");
+                let _ = app.emit("folder-move-progress", serde_json::json!({
+                    "key": folder_key,
+                    "percent": 100u64,
+                    "status": "partial",
+                    "message": message,
+                }));
+                return Err(message);
+            }
+            Err(MoveCommitFailure::Record(error)) => return Err(format!("迁移记录写入失败，源目录未删除：{error}")),
+            Err(MoveCommitFailure::Registry(error)) => return Err(format!("更新用户文件夹位置失败，源目录未删除：{error}")),
         }
 
         // Step 4: Notify Explorer
@@ -626,25 +724,24 @@ pub async fn undo_user_folder(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 界面没传原路径时，用迁移记录里存的那份，避免重启后撤不回去
-        let original_path = if original_path.trim().is_empty() {
-            folder_move_record(&folder_key)
-                .map(|record| record.original_path)
-                .ok_or_else(|| "没有找到该文件夹的迁移记录，无法确定原始位置".to_string())?
-        } else {
-            original_path
-        };
+        let record_path = folder_moves_file()
+            .ok_or_else(|| "APPDATA is unavailable for folder move records".to_string())?;
+        let original_path = resolve_undo_original_path_at(&record_path, &folder_key, &original_path)?;
         let current_path = read_user_shell_folder(&folder_key)?;
         let src = std::path::Path::new(&current_path);
         let dst = std::path::Path::new(&original_path);
+        // Check both volumes before changing the registry or record. In particular,
+        // an offline migrated volume may still hold the only copy of the user's data.
+        ensure_undo_volumes_available(src, dst, |volume| volume.is_dir())?;
 
         if src == dst {
             return Err("Already at original location".into());
         }
-        if !src.exists() {
-            // Registry points somewhere but folder doesn't exist — just restore registry
-            write_user_shell_folder(&folder_key, &original_path)?;
-            clear_folder_move(&folder_key);
-            return Ok(());
+        if !src.is_dir() {
+            return Err(format!("迁移目录不可用，保留迁移记录：{}", src.display()));
+        }
+        if dst.exists() {
+            return Err(format!("原位置已存在文件夹，未覆盖也未清理迁移记录：{}", dst.display()));
         }
 
         let total_size = dir_size_fast(src);
@@ -660,10 +757,10 @@ pub async fn undo_user_folder(
         // Update registry to original path
         crate::logger::info("folders", &format!("还原文件夹 {}: {} → {}", folder_key, current_path, original_path), "");
         write_user_shell_folder(&folder_key, &original_path)?;
-        clear_folder_move(&folder_key);
-
         // Remove the moved copy
-        let _ = std::fs::remove_dir_all(src);
+        std::fs::remove_dir_all(src)
+            .map_err(|error| format!("已复制回原位置并更新注册表，但无法清理迁移副本；保留迁移记录：{error}"))?;
+        clear_folder_move(&folder_key)?;
 
         // Notify shell
         use std::os::windows::process::CommandExt;
@@ -734,5 +831,118 @@ fn copy_dir_with_progress(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_move_safety_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!("wc-folder-move-{}-{nonce}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn record() -> FolderMoveRecord {
+        FolderMoveRecord {
+            key: "Personal".into(),
+            display_name: "Documents".into(),
+            original_path: r"C:\Users\fixture\Documents".into(),
+            current_path: r"Z:\Users\fixture\Documents".into(),
+        }
+    }
+
+    #[test]
+    fn record_write_failure_prevents_registry_update_and_source_removal() {
+        let fixture = Fixture::new();
+        let source = fixture.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("payload.bin"), b"source").unwrap();
+        let blocked_parent = fixture.0.join("file-not-directory");
+        fs::write(&blocked_parent, b"x").unwrap();
+        let bad_record = blocked_parent.join("folder-moves.json");
+        let registry_updated = Cell::new(false);
+        let source_removed = Cell::new(false);
+        let result = commit_folder_move(
+            || write_folder_moves_at(&bad_record, &[record()]),
+            || { registry_updated.set(true); Ok(()) },
+            || Ok(()),
+            || { source_removed.set(true); fs::remove_dir_all(&source) },
+        );
+        assert!(matches!(result, Err(MoveCommitFailure::Record(_))));
+        assert!(!registry_updated.get());
+        assert!(!source_removed.get());
+        assert_eq!(fs::read(source.join("payload.bin")).unwrap(), b"source");
+    }
+
+    #[test]
+    fn source_cleanup_failure_is_partial_error_and_keeps_recovery_record() {
+        let fixture = Fixture::new();
+        let record_path = fixture.0.join("folder-moves.json");
+        let result = commit_folder_move(
+            || write_folder_moves_at(&record_path, &[record()]),
+            || Ok(()),
+            || write_folder_moves_at(&record_path, &[]),
+            || Err(std::io::Error::new(ErrorKind::PermissionDenied, "fixture source still in use")),
+        );
+        assert!(matches!(result, Err(MoveCommitFailure::Source(_))));
+        assert!(folder_move_record_at(&record_path, "Personal").unwrap().is_some());
+    }
+
+    #[test]
+    fn unavailable_undo_volume_fails_before_mutation_and_keeps_record_bytes() {
+        let fixture = Fixture::new();
+        let record_path = fixture.0.join("folder-moves.json");
+        write_folder_moves_at(&record_path, &[record()]).unwrap();
+        let before = fs::read(&record_path).unwrap();
+        let result = ensure_undo_volumes_available(
+            std::path::Path::new(r"Z:\Users\fixture\Documents"),
+            std::path::Path::new(r"C:\Users\fixture\Documents"),
+            |_| false,
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&record_path).unwrap(), before);
+    }
+
+    #[test]
+    fn undo_volume_check_passes_windows_volume_roots_to_availability_check() {
+        let current = std::path::Path::new(r"Z:\Users\fixture\Documents");
+        let original = std::path::Path::new(r"C:\Users\fixture\Documents");
+        let checked = std::cell::RefCell::new(Vec::new());
+        ensure_undo_volumes_available(current, original, |volume| {
+            checked.borrow_mut().push(volume.to_path_buf());
+            true
+        })
+        .unwrap();
+        assert_eq!(*checked.borrow(), [PathBuf::from(r"Z:\"), PathBuf::from(r"C:\")]);
+    }
+
+    #[test]
+    fn legacy_record_without_original_path_is_rejected_without_rewrite() {
+        let fixture = Fixture::new();
+        let record_path = fixture.0.join("folder-moves.json");
+        fs::write(&record_path, r#"[{"key":"Personal","displayName":"Documents","currentPath":"Z:\\Users\\fixture\\Documents"}]"#).unwrap();
+        let before = fs::read(&record_path).unwrap();
+        let parse_error = serde_json::from_slice::<Vec<FolderMoveRecord>>(&before).err().unwrap();
+        assert!(parse_error.to_string().contains("originalPath"));
+        assert!(folder_move_record_at(&record_path, "Personal").is_err());
+        assert!(resolve_undo_original_path_at(&record_path, "Personal", "").is_err());
+        assert!(resolve_undo_original_path_at(&record_path, "Personal", r"C:\Users\fixture\Documents").is_err());
+        assert!(clear_folder_move_at(&record_path, "Personal").is_err());
+        assert_eq!(fs::read(&record_path).unwrap(), before);
     }
 }
