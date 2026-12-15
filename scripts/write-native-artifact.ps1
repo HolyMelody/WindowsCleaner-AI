@@ -6,6 +6,7 @@ param(
   [Parameter(Mandatory)][string]$SourceCommit,
   [Parameter(Mandatory)][string]$SourceBranch,
   [Parameter(Mandatory)][bool]$SourceDirty,
+  [string]$SourceSnapshotUtc,
   [Parameter(Mandatory)][ValidateSet('debug', 'release')][string]$Profile
 )
 
@@ -26,6 +27,8 @@ $record = [ordered]@{
   source_commit = $SourceCommit
   source_branch = $SourceBranch
   source_dirty = $SourceDirty
+  source_snapshot_utc = $SourceSnapshotUtc
+  source_identity_scope = 'before_build'
 }
 $temporaryPath = $recordPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
 try {

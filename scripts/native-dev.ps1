@@ -28,6 +28,15 @@ if ($Filter -and $Action -ne 'test') {
   throw '-Filter is supported only with -Action test.'
 }
 
+# Serialize all worktrees through artifact copy/record and Cargo.lock restoration,
+# beyond Cargo's own target lock, which ends as soon as cargo exits.
+$buildMutex = [System.Threading.Mutex]::new($false, 'Local\Dustless.NativeBuild')
+$ownsBuildMutex = $false
+try {
+  Write-Host 'Waiting for the Dustless native build slot...'
+  try { $ownsBuildMutex = $buildMutex.WaitOne() }
+  catch [System.Threading.AbandonedMutexException] { $ownsBuildMutex = $true }
+
 # Preserve exact Cargo.lock bytes when the local cache patch changes source identities.
 $lockPath = Join-Path $native 'Cargo.lock'
 $lockBytes = [System.IO.File]::ReadAllBytes($lockPath)
@@ -36,6 +45,7 @@ $previousPath = $env:PATH
 $previousTarget = $env:CARGO_TARGET_DIR
 $previousFlags = $env:RUSTFLAGS
 $patched = $SourceConfig -and (Test-Path -LiteralPath $SourceConfig -PathType Leaf)
+$sourceSnapshotUtc = [DateTime]::UtcNow.ToString('o')
 $sourceCommit = (& git -C $repo rev-parse HEAD | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot record the source Git commit.' }
 $sourceBranch = (& git -C $repo rev-parse --abbrev-ref HEAD | Out-String).Trim()
@@ -70,10 +80,10 @@ try {
     if ($Action -eq 'release') {
       $dustlessArtifact = Join-Path $env:CARGO_TARGET_DIR "$profile/Dustless.exe"
       Copy-Item -LiteralPath $artifact -Destination $dustlessArtifact -Force
-      & (Join-Path $PSScriptRoot 'write-native-artifact.ps1') -Artifact $dustlessArtifact -SourceRoot $repo -SourceCommit $sourceCommit -SourceBranch $sourceBranch -SourceDirty ([bool]$sourceStatus) -Profile $profile
+      & (Join-Path $PSScriptRoot 'write-native-artifact.ps1') -Artifact $dustlessArtifact -SourceRoot $repo -SourceCommit $sourceCommit -SourceBranch $sourceBranch -SourceDirty ([bool]$sourceStatus) -SourceSnapshotUtc $sourceSnapshotUtc -Profile $profile
       Write-Host "Dustless GUI artifact: $dustlessArtifact"
     } else {
-      & (Join-Path $PSScriptRoot 'write-native-artifact.ps1') -Artifact $artifact -SourceRoot $repo -SourceCommit $sourceCommit -SourceBranch $sourceBranch -SourceDirty ([bool]$sourceStatus) -Profile $profile
+      & (Join-Path $PSScriptRoot 'write-native-artifact.ps1') -Artifact $artifact -SourceRoot $repo -SourceCommit $sourceCommit -SourceBranch $sourceBranch -SourceDirty ([bool]$sourceStatus) -SourceSnapshotUtc $sourceSnapshotUtc -Profile $profile
       Write-Host "Dustless debug artifact (console): $artifact"
     }
   }
@@ -84,5 +94,9 @@ finally {
   $env:PATH = $previousPath
   $env:CARGO_TARGET_DIR = $previousTarget
   $env:RUSTFLAGS = $previousFlags
+}
+} finally {
+  if ($ownsBuildMutex) { $buildMutex.ReleaseMutex() }
+  $buildMutex.Dispose()
 }
 exit $exitCode
