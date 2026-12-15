@@ -1,4 +1,4 @@
-// OmniSweep · 单窗口外壳
+// Dustless · 单窗口外壳
 // 一个窗口、一条标题栏、一条左栏；切页只换右边那块内容。
 // 首页左半是墨，右半是纸；清理时墨从太极盘里流进左栏（黑水）。
 import { T } from "theme.slint";
@@ -19,6 +19,7 @@ component NavRow inherits Rectangle {
     in property <string> short: "";
     in property <string> tag: "";
     in property <bool> active: false;
+    in property <bool> enabled: true;
     in property <bool> wide: true;
     callback picked();
 
@@ -28,15 +29,16 @@ component NavRow inherits Rectangle {
     accessible-label: root.label;
     accessible-checkable: true;
     accessible-checked: root.active;
+    accessible-enabled: root.enabled;
     accessible-action-default => { root.picked(); }
     forward-focus: nav-key;
     border-width: nav-key.has-focus ? 2px : 0px;
     border-color: T.accent;
     // 选中：底下一层极淡的白 + 左侧石青竖线；悬停只给一点点
-    background: root.active ? T.rail-active : (hit.has-hover ? T.soft : transparent);
+    background: !root.enabled ? transparent : root.active ? T.rail-active : (hit.has-hover ? T.soft : transparent);
 
-    hit := TouchArea { clicked => { nav-key.focus(); root.picked(); } }
-    nav-key := FocusScope { width: 0px;
+    hit := TouchArea { enabled: root.enabled; clicked => { nav-key.focus(); root.picked(); } }
+    nav-key := FocusScope { width: 0px; enabled: root.enabled;
         key-pressed(event) => {
             if event.text == " " || event.text == "\n" { root.picked(); return accept; }
             return reject;
@@ -78,7 +80,7 @@ component NavRow inherits Rectangle {
         if root.wide : Text {
             text: root.label;
             horizontal-stretch: 1;
-            color: root.active ? T.rail-strong : (hit.has-hover ? T.rail-strong : T.rail-text);
+            color: !root.enabled ? T.rail-text-2 : root.active ? T.rail-strong : (hit.has-hover ? T.rail-strong : T.rail-text);
             font-size: 15px;
             font-family: "Microsoft YaHei";
             font-weight: root.active ? 600 : 400;
@@ -89,7 +91,7 @@ component NavRow inherits Rectangle {
             width: parent.width;
             text: root.short;
             horizontal-alignment: center;
-            color: root.active ? T.rail-strong : T.rail-text;
+            color: !root.enabled ? T.rail-text-2 : root.active ? T.rail-strong : T.rail-text;
             font-size: 13.5px;
             font-family: "OmniSerif";
             vertical-alignment: center;
@@ -172,6 +174,9 @@ export component Shell inherits Window {
     in-out property <string> home-left: "—";
     in-out property <string> home-used: "—";
     in-out property <string> home-total: "—";
+    in-out property <string> home-used-share: "—";
+    in-out property <string> home-free-share: "—";
+    in-out property <bool> home-capacity-valid: false;
     in-out property <bool> home-busy: false;
     in-out property <float> home-frac: 0.0;
     in-out property <string> home-hint: "";
@@ -198,8 +203,9 @@ export component Shell inherits Window {
     in-out property <length> home-item-w: 0px;
 
     // ── C 盘清理 ──
-    in-out property <string> disk-title: "C盘清理";
+    in-out property <string> disk-title: "清理与回收站";
     in-out property <bool> disk-areas-on: true;
+    in-out property <bool> disk-focus-recycle: false;
     in-out property <[CleanRow]> disk-rows: [];
     in-out property <[CleanRow]> disk-areas: [];
     in-out property <string> disk-left: "—";
@@ -628,48 +634,70 @@ export component Shell inherits Window {
                     padding-right: 14px;
                     padding-top: 20px;
                     padding-bottom: 20px;
-                    spacing: 4px;
+                    spacing: 8px;
 
-                    NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
-                    NavRow { label: "C 盘清理"; short: "C"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
-                    NavRow { label: "应用清理"; short: "规"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
+                    nav-scroll := Flickable {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        interactive: true;
+                        viewport-width: self.width;
+                        viewport-height: max(self.height, 650px);
 
-                    // 分组：一道极淡的细线 + 一枚小字
-                    Rectangle {
-                        height: 1px;
-                        width: parent.width - 8px;
-                        background: T.hair;
+                        VerticalLayout {
+                            width: nav-scroll.viewport-width;
+                            height: max(nav-scroll.height, 650px);
+                            spacing: 3px;
+
+                            if root.rail-open : Text {
+                                height: 20px; text: "工作台"; color: T.rail-text-2;
+                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+                            NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
+
+                            Rectangle { height: 5px; }
+                            Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
+                            if root.rail-open : Text {
+                                height: 24px; text: "清理"; color: T.rail-text-2;
+                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+                            NavRow { label: "快速清理"; short: "扫"; wide: root.rail-open; active: root.page == 1 && !root.disk-focus-recycle; picked => { root.disk-focus-recycle = false; root.goto(1); } }
+                            NavRow { label: "回收站清理"; short: "桶"; wide: root.rail-open; active: root.page == 1 && root.disk-focus-recycle; picked => { root.disk-focus-recycle = true; root.goto(1); if !root.disk-scanned && !root.disk-busy { root.disk-rescan(); } } }
+
+                            Rectangle { height: 5px; }
+                            Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
+                            if root.rail-open : Text {
+                                height: 24px; text: "应用清理"; color: T.rail-text-2;
+                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+                            NavRow { label: "自定义路径"; short: "自"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 0; picked => { root.zidu-tab = 0; root.goto(2); } }
+                            NavRow { label: "应用清理规则"; short: "规"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 2 && root.zidu-rule-cat != 6; picked => { root.zidu-tab = 2; root.zidu-rule-cat = 0; root.zidu-pick-cat(0); root.zidu-pick-view(1); root.goto(2); } }
+                            NavRow { label: "AI 应用清理"; short: "AI"; wide: root.rail-open; active: root.page == 2 && root.zidu-tab == 2 && root.zidu-rule-cat == 6; picked => { root.zidu-tab = 2; root.zidu-rule-cat = 6; root.zidu-pick-cat(6); root.zidu-pick-view(1); root.goto(2); } }
+
+                            Rectangle { height: 5px; }
+                            Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
+                            if root.rail-open : Text {
+                                height: 24px; text: "系统工具"; color: T.rail-text-2;
+                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+                            NavRow { label: "系统体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
+                            NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
+
+                            Rectangle { height: 5px; }
+                            Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
+                            if root.rail-open : Text {
+                                height: 24px; text: "记录与设置"; color: T.rail-text-2;
+                                font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+                            NavRow { label: "清理记录与恢复"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
+                            NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
+                            NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
+                        }
                     }
-                    Rectangle { height: 24px; }
-                    Text {
-                        height: 16px;
-                        text: "工具";
-                        color: T.rail-text;
-                        font-size: 11px;
-                        font-family: "OmniSerif";
-                        letter-spacing: 3px;
-                        horizontal-alignment: left;
-                    }
-                    Rectangle { height: 6px; }
-
-                    NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
-                    NavRow { label: "体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
-                    NavRow { label: "清理记录"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
-
-                    Rectangle { vertical-stretch: 1; }
-
-                    Rectangle {
-                        height: 1px;
-                        width: parent.width - 8px;
-                        background: T.hair;
-                    }
-                    Rectangle { height: 10px; }
-
-                    NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
-                    NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
-
-                    Rectangle { height: 16px; }
-
                     VerticalLayout {
                         padding-left: 6px;
                         padding-right: 2px;
@@ -706,7 +734,10 @@ export component Shell inherits Window {
                     height: content.height;
                     left: root.home-left;
                     used: root.home-used;
+                    used-share: root.home-used-share;
+                    free-share: root.home-free-share;
                     total: root.home-total;
+                    capacity-valid: root.home-capacity-valid;
                     busy: root.home-busy;
                     hint: root.home-hint;
                     mode: root.home-mode;
@@ -742,7 +773,8 @@ export component Shell inherits Window {
                 if root.page == 1 : DiskPane {
                     width: content.width;
                     height: content.height;
-                    title: root.disk-title;
+                    title: root.disk-focus-recycle ? "回收站清理" : root.disk-title;
+                    focus-recycle: root.disk-focus-recycle;
                     areas-on: root.disk-areas-on;
                     rows: root.disk-rows;
                     areas: root.disk-areas;

@@ -61,7 +61,13 @@ try {
   if ($exitCode -eq 0 -and $Action -in @('build', 'release')) {
     $profile = if ($Action -eq 'release') { 'release' } else { 'debug' }
     $artifact = Join-Path $env:CARGO_TARGET_DIR "$profile/omnisweep-native.exe"
-    Write-Host "Dustless artifact: $artifact"
+    if ($Action -eq 'release') {
+      $dustlessArtifact = Join-Path $env:CARGO_TARGET_DIR "$profile/Dustless.exe"
+      Copy-Item -LiteralPath $artifact -Destination $dustlessArtifact -Force
+      Write-Host "Dustless GUI artifact: $dustlessArtifact"
+    } else {
+      Write-Host "Dustless debug artifact (console): $artifact"
+    }
   }
 }
 finally {

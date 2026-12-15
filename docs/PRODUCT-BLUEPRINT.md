@@ -1,5 +1,7 @@
 # Dustless 重组关键词
 
+旧版功能与 LightC 覆盖面核对记录见 [FEATURE-AUDIT.md](FEATURE-AUDIT.md)。
+
 - 正式入口：`native/` Rust + Slint；`src-tauri/` 是独立旧链，含原生未接入能力，冻结并保留。
 - 暂留旧/新搬迁引擎：入口和历史账本均在用。
 - 目标导航：概览 / 清理 / 空间分析 / 系统维护 / 搬迁 / 撤销记录 / 设置。

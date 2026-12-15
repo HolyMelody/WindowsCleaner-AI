@@ -388,11 +388,20 @@ fn fill_home(ui: &Shell) {
     let disks = disks_cached();
     let mut frac = 0.0f32;
     if let Some(c) = disks.iter().find(|d| d.letter == "C:") {
-        let left = c.total - c.used;
-        ui.set_home_used(format!("{:.1}", c.used).into());
+        let used = c.used.min(c.total);
+        let left = c.total - used;
+        let share = if c.total > 0.0 { used / c.total } else { 0.0 };
+        ui.set_home_used(format!("{:.1}", used).into());
         ui.set_home_total(format!("{:.1}", c.total).into());
         ui.set_home_left(format!("{:.1}", left).into());
-        frac = (c.used / c.total) as f32;
+        ui.set_home_used_share(format!("{:.0}%", share * 100.0).into());
+        ui.set_home_free_share(format!("{:.0}%", (1.0 - share) * 100.0).into());
+        ui.set_home_capacity_valid(c.total > 0.0);
+        frac = share as f32;
+    } else {
+        ui.set_home_used_share("—".into());
+        ui.set_home_free_share("—".into());
+        ui.set_home_capacity_valid(false);
     }
     ui.set_home_frac(frac);
     apply_gauge(ui, frac, 0.0);
@@ -425,6 +434,10 @@ fn fill_home(ui: &Shell) {
 fn all_options() -> Vec<CleanOption> {
     let mut v: Vec<CleanOption> = clean::quick_options().iter().copied()
         .filter(|option| *option != CleanOption::Winapp2 && winapp2_cat(*option) == 0).collect();
+    // Put the explicit, permanent Recycle Bin action at the top so it is visible
+    // immediately after scanning instead of being buried among the extra options.
+    v.retain(|option| *option != CleanOption::RecycleBin);
+    v.insert(0, CleanOption::RecycleBin);
     for extra in [
         CleanOption::StoreCache,
         CleanOption::AiModels,
@@ -4217,12 +4230,12 @@ fn goto(ui: &Shell, page: i32) {
             ui.set_page_name("概览".into());
         }
         PAGE_DISK => {
-            ui.set_page_name("C 盘清理".into());
+            ui.set_page_name("清理与回收站".into());
             fill_disk_usage(ui);
             refresh_selection(ui);
         }
         PAGE_ZIDU => {
-            ui.set_page_name("应用清理".into());
+            ui.set_page_name("应用与 AI 清理".into());
             fill_zidu(ui);
         }
         PAGE_MOVE => {

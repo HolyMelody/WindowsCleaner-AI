@@ -47,6 +47,73 @@ fn taiji(rot: f32) -> (String, String, String, String) {
     (black, light, circle_cmd(e1x, e1y, er), circle_cmd(e2x, e2y, er))
 }
 
+/// The free-space island grows inside an ink-black disk. Its radial contour is
+/// gently irregular, and its sampled area is normalized to the available share.
+fn free_island(free: f32, rot: f32) -> String {
+    let q = free.clamp(0.0, 1.0);
+    if q <= 0.0 { return String::new(); }
+    if q >= 1.0 { return circle_cmd(X, Y, R); }
+
+    const N: usize = 180;
+    let contour = |angle: f32, wobble: f32| {
+        1.0 + wobble * (0.10 * (2.0 * angle + rot).sin() + 0.035 * (3.0 * angle - rot).sin())
+    };
+    let area_scale = |wobble: f32| {
+        let mut sum = 0.0f32;
+        let mut max_radius = 0.0f32;
+        for i in 0..N {
+            let a = std::f32::consts::TAU * i as f32 / N as f32;
+            let r = contour(a, wobble);
+            sum += r * r;
+            max_radius = max_radius.max(r);
+        }
+        (sum / N as f32, max_radius)
+    };
+
+    // Keep the organic contour while it fits inside the disk. As the free area
+    // approaches 100%, relax it smoothly toward a full circle.
+    let (full_mean, full_max) = area_scale(1.0);
+    let mut wobble = 1.0f32;
+    if q > full_mean / (full_max * full_max) {
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            let (mean, max_radius) = area_scale(mid);
+            if mean / (max_radius * max_radius) > q { lo = mid; } else { hi = mid; }
+        }
+        wobble = (lo + hi) * 0.5;
+    }
+    let (mean, _) = area_scale(wobble);
+    let scale = R * (q / mean).sqrt();
+    let mut path = String::with_capacity(N * 22);
+    for i in 0..N {
+        let a = std::f32::consts::TAU * i as f32 / N as f32;
+        let r = scale * contour(a, wobble);
+        let x = X + r * a.cos();
+        let y = Y + r * a.sin();
+        path.push_str(&format!("{} {:.2} {:.2} ", if i == 0 { "M" } else { "L" }, x, y));
+    }
+    path.push_str("Z");
+    path
+}
+
+/// Equal-sized opposing eyes add a restrained twin-fish cue without changing
+/// the net black/white area; they disappear near empty/full limits.
+fn fish_eyes(free: f32, rot: f32) -> (String, String) {
+    let q = free.clamp(0.0, 1.0);
+    if !(0.08..=0.74).contains(&q) { return (String::new(), String::new()); }
+    let eye_r = R * 0.045;
+    let mut min_angle = 0.0f32;
+    let mut min_shape = f32::MAX;
+    for i in 0..180 {
+        let a = std::f32::consts::TAU * i as f32 / 180.0;
+        let shape = 1.0 + 0.10 * (2.0 * a + rot).sin() + 0.035 * (3.0 * a - rot).sin();
+        if shape < min_shape { min_shape = shape; min_angle = a; }
+    }
+    let (wx, wy) = p(X, Y, R * 0.90, min_angle.to_degrees());
+    (circle_cmd(wx, wy, eye_r), circle_cmd(X, Y, eye_r))
+}
+
 // 先天八卦：乾111 兑110 离101 震100 巽011 坎010 艮001 坤000
 const PAT: [[i32; 3]; 8] = [
     [1, 1, 1],
@@ -251,12 +318,13 @@ pub fn frame(mode: i32, frac: f32, spin: f32) -> Frame {
     }
     match mode {
         0 => {
-            let rot = f * 360.0 - 90.0;
-            let (b, l, e1, e2) = taiji(rot);
+            let rot = -90.0 + spin;
+            let free = 1.0 - f;
+            let (e1, e2) = fish_eyes(free, rot);
             Frame {
                 tris,
-                black: b,
-                light: l,
+                black: circle_cmd(X, Y, R),
+                light: free_island(free, rot),
                 eye_a: e1,
                 eye_b: e2,
                 marker: String::new(),
@@ -286,5 +354,55 @@ pub fn frame(mode: i32, frac: f32, spin: f32) -> Frame {
                 marker: String::new(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn polygon_area(path: &str) -> f32 {
+        let mut points = Vec::new();
+        let mut tokens = path.split_whitespace();
+        while let Some(command) = tokens.next() {
+            if command == "Z" { break; }
+            assert!(command == "M" || command == "L");
+            let x: f32 = tokens.next().unwrap().parse().unwrap();
+            let y: f32 = tokens.next().unwrap().parse().unwrap();
+            points.push((x, y));
+        }
+        let mut sum = 0.0f32;
+        for i in 0..points.len() {
+            let (x1, y1) = points[i];
+            let (x2, y2) = points[(i + 1) % points.len()];
+            sum += x1 * y2 - x2 * y1;
+        }
+        sum.abs() * 0.5
+    }
+
+    #[test]
+    fn free_island_area_matches_available_share_and_stays_inside_disk() {
+        for free in [0.01f32, 0.08, 0.25, 0.50, 0.74, 0.78, 0.80, 0.90, 0.99] {
+            let path = free_island(free, 23.0);
+            let ratio = polygon_area(&path) / (std::f32::consts::PI * R * R);
+            assert!((ratio - free).abs() < 0.001, "free={free} rendered={ratio}");
+            let mut tokens = path.split_whitespace();
+            while let Some(command) = tokens.next() {
+                if command == "Z" { break; }
+                let x: f32 = tokens.next().unwrap().parse().unwrap();
+                let y: f32 = tokens.next().unwrap().parse().unwrap();
+                assert!((x - X).hypot(y - Y) <= R + 0.02, "free={free} point outside disk");
+            }
+        }
+    }
+
+    #[test]
+    fn gauge_modes_keep_capacity_extremes_defined() {
+        let empty = frame(0, 0.0, 0.0);
+        let full = frame(0, 1.0, 0.0);
+        assert_eq!(empty.light, circle_cmd(X, Y, R));
+        assert!(full.light.is_empty());
+        assert!(!empty.black.is_empty());
+        assert!(!full.black.is_empty());
     }
 }

@@ -10,7 +10,10 @@ export component HomePane inherits Rectangle {
 
     in property <string> left: "—";
     in property <string> used: "—";
+    in property <string> used-share: "—";
+    in property <string> free-share: "—";
     in property <string> total: "—";
+    in property <bool> capacity-valid: false;
     in property <int> mode: 1;
     in property <string> black: "";
     in property <string> light: "";
@@ -104,25 +107,25 @@ export component HomePane inherits Rectangle {
                     border-radius: root.ts * 0.36; border-width: 1px;
                     border-color: T.hair; background: transparent; opacity: 0.8;
                 }
-                Path {
+                if root.capacity-valid : Path {
                     commands: root.black;
                     fill: T.ink;
                     x: 0; y: 0; width: root.ts; height: root.ts;
                     viewbox-width: 300; viewbox-height: 300;
                 }
-                Path {
+                if root.capacity-valid : Path {
                     commands: root.light;
                     fill: T.paper;
                     x: 0; y: 0; width: root.ts; height: root.ts;
                     viewbox-width: 300; viewbox-height: 300;
                 }
-                Path {
+                if root.capacity-valid : Path {
                     commands: root.eye-a;
                     fill: T.paper;
                     x: 0; y: 0; width: root.ts; height: root.ts;
                     viewbox-width: 300; viewbox-height: 300;
                 }
-                Path {
+                if root.capacity-valid : Path {
                     commands: root.eye-b;
                     fill: T.ink;
                     x: 0; y: 0; width: root.ts; height: root.ts;
@@ -141,10 +144,15 @@ export component HomePane inherits Rectangle {
                     x: 0; y: 0; width: root.ts; height: root.ts;
                     viewbox-width: 300; viewbox-height: 300;
                 }
+                if !root.capacity-valid : Text {
+                    x: 0; y: root.ts * 0.44; width: root.ts; height: 22px;
+                    text: "容量暂不可读"; color: T.ink-3; font-size: 11px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
                 // 点盘即重新观测磁盘
                 TouchArea {
                     accessible-role: button;
-                    accessible-label: "重新读取磁盘容量";
+                    accessible-label: root.capacity-valid ? "磁盘已用 " + root.used-share + "，可用 " + root.free-share + "；点击重新读取容量" : "磁盘容量暂不可读；点击重新读取";
                     accessible-action-default => { if !root.busy { root.observe(); } }
                     clicked => { if !root.busy { root.observe(); } }
                 }
@@ -214,6 +222,22 @@ export component HomePane inherits Rectangle {
             font-family: "OmniSerif";
             font-size: 14px;
             letter-spacing: 2px;
+        }
+
+        HorizontalLayout {
+            height: 22px;
+            alignment: center;
+            spacing: 22px;
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle { width: 9px; height: 9px; border-radius: 5px; background: T.ink; }
+                Text { text: "黑 · 已用 " + root.used-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle { width: 9px; height: 9px; border-radius: 5px; background: T.paper; border-width: 1px; border-color: T.ink-3; }
+                Text { text: "白 · 可用 " + root.free-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
+            }
         }
 
         Rectangle { height: 16px; }

@@ -124,6 +124,7 @@ export component ZiduPane inherits Rectangle {
             Action { text: "全部应用"; width: 100px; selected: root.tab == 2 && root.library-view == 1; clicked => { root.tab = 2; root.pick-view(1); } }
             Action { text: "残留线索"; width: 100px; selected: root.tab == 2 && root.library-view == 2; clicked => { root.tab = 2; root.pick-view(2); } }
             Action { text: "已选清单"; width: 100px; selected: root.tab == 2 && root.library-view == 3; clicked => { root.tab = 2; root.pick-view(3); } }
+            Action { text: "AI 应用"; width: 82px; selected: root.tab == 2 && root.rule-cat == 6; clicked => { root.tab = 2; root.rule-cat = 6; root.pick-cat(6); root.pick-view(1); } }
             Rectangle { horizontal-stretch: 1; }
             Action { text: "自定义路径"; width: 108px; selected: root.tab == 0; quiet: root.tab != 0; clicked => { root.tab = 0; } }
         }

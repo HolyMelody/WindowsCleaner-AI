@@ -9,7 +9,7 @@ fn main() {
         res.set("ProductName", "Dustless");
         res.set("FileDescription", "Dustless 磁盘清理");
         res.set("LegalCopyright", "CC BY-NC-SA 4.0");
-        res.set("OriginalFilename", "omnisweep-native.exe");
+        res.set("OriginalFilename", "Dustless.exe");
         if let Err(e) = res.compile() {
             println!("cargo:warning=图标资源嵌入失败: {e}");
         }

@@ -9,6 +9,7 @@ export component DiskPane inherits Rectangle {
 
     in-out property <string> title: "C盘清理";
     in-out property <bool> areas-on: true;
+    in property <bool> focus-recycle: false;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
     in-out property <string> left: "—";
@@ -177,7 +178,7 @@ export component DiskPane inherits Rectangle {
                 width: parent.width;
                 height: 18px;
                 horizontal-alignment: center;
-                text: root.busy ? "正在逐项量体积，别关窗口…" : "28 项逐条量体积，约十秒。不点就不动硬盘。";
+                text: root.busy ? "正在逐项量体积，别关窗口…" : root.focus-recycle ? "回收站清空后不可恢复；扫描后它位于清单首项，需你手动勾选。" : "逐项测量清理范围；扫描不会删除文件。";
                 color: T.ink-4;
                 font-size: 11.5px;
             }

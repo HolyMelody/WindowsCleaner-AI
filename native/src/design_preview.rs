@@ -27,6 +27,9 @@ pub(crate) fn home_fixture(ui: &Shell) {
     ui.set_home_left("39.0".into());
     ui.set_home_used("53.9".into());
     ui.set_home_total("92.9".into());
+    ui.set_home_used_share("58%".into());
+    ui.set_home_free_share("42%".into());
+    ui.set_home_capacity_valid(true);
     ui.set_home_cleanable("99 MB".into());
     ui.set_home_hint("只读设计预览 · 容量为示例数据".into());
     ui.set_home_lotuses(ModelRc::new(VecModel::from(

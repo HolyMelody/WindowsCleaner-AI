@@ -1,5 +1,7 @@
 use crate::file_cleanup::{CleanupPlan, FileFilter};
 use serde::{Deserialize, Serialize};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone)]
@@ -897,27 +899,66 @@ pub(crate) fn recycle_bin_size() -> u64 {
 
 /// 单个盘的回收站占多少。
 fn recycle_bin_size_of(root: &str) -> u64 {
-    let base = format!("{}$Recycle.Bin", root);
-    let Ok(sids) = std::fs::read_dir(&base) else {
+    let base = PathBuf::from(format!("{}$Recycle.Bin", root));
+    // read_dir/metadata did a stat for every entry and followed directory
+    // reparse points. Use the batched native enumerator and only descend into
+    // ordinary directories. Keep the old accounting rule: count each SID's
+    // payload tree, and silently skip entries/directories that cannot be read.
+    let mut total = 0u64;
+    let Ok(base_meta) = std::fs::symlink_metadata(&base) else {
         return 0;
     };
-    let mut total = 0u64;
-    for sid in sids.flatten() {
-        let Ok(entries) = std::fs::read_dir(sid.path()) else {
+    if !base_meta.is_dir() || base_meta.file_attributes() & crate::scan::ATTR_REPARSE_POINT != 0 {
+        return 0;
+    }
+
+    let _ = crate::scan::for_each_entry(&base, |name, attrs, _size| {
+        if is_scan_dot_entry(name) {
+            return;
+        }
+        if attrs & crate::scan::ATTR_DIRECTORY == 0
+            || attrs & crate::scan::ATTR_REPARSE_POINT != 0
+        {
+            return;
+        }
+        let sid = base.join(std::ffi::OsString::from_wide(name));
+        recycle_payload_size(&sid, &mut total);
+    });
+    total
+}
+
+/// Count a SID's payload tree without following junctions, symlinks, or other
+/// reparse points. Directory entries come with their sizes from the same
+/// 64 KB `NtQueryDirectoryFile` batches used by the cleanup scanner.
+fn recycle_payload_size(root: &Path, total: &mut u64) {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            total = total.saturating_add(if meta.is_dir() {
-                dir_size(&entry.path())
-            } else {
-                meta.len()
-            });
+        if !meta.is_dir() || meta.file_attributes() & crate::scan::ATTR_REPARSE_POINT != 0 {
+            continue;
         }
+        let _ = crate::scan::for_each_entry(&dir, |name, attrs, size| {
+            if is_scan_dot_entry(name) {
+                return;
+            }
+            if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                if attrs & crate::scan::ATTR_REPARSE_POINT == 0 {
+                    pending.push(dir.join(std::ffi::OsString::from_wide(name)));
+                }
+            } else {
+                // A reparse-point file contributes its own recorded size, but
+                // its target is never opened or traversed.
+                *total = (*total).saturating_add(size);
+            }
+        });
     }
-    total
+}
+
+fn is_scan_dot_entry(name: &[u16]) -> bool {
+    (name.len() == 1 && name[0] == b'.' as u16)
+        || (name.len() == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16)
 }
 
 /// 清空所有固定盘的回收站。
