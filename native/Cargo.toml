@@ -27,3 +27,12 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+# Fast local verification profile: thin LTO and 16 codegen units trade final
+# binary optimization for much shorter rebuild cycles. The official release
+# artifact still comes from [profile.release] above; this profile is not a
+# release build and must not be used for shipped binaries.
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

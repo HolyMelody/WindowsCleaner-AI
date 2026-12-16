@@ -7,7 +7,7 @@ param(
   [Parameter(Mandatory)][string]$SourceBranch,
   [Parameter(Mandatory)][bool]$SourceDirty,
   [string]$SourceSnapshotUtc,
-  [Parameter(Mandatory)][ValidateSet('debug', 'release')][string]$Profile
+  [Parameter(Mandatory)][ValidateSet('debug', 'release', 'release-fast')][string]$Profile
 )
 
 $ErrorActionPreference = 'Stop'

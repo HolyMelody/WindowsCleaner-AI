@@ -33,7 +33,7 @@ try {
     Assert-Ready ($record -is [System.Collections.IDictionary]) 'record_object' 'Build record must be a JSON object.'
     Assert-Ready ($record.schema_version -is [long] -and $record.schema_version -eq 1) 'schema' 'Expected build record schema_version 1.'
     Assert-Ready ($record.product -ceq 'Dustless' -and $record.ui -ceq 'Slint') 'product_ui' 'Expected Dustless / Slint identity.'
-    Assert-Ready ($record.profile -in @('debug', 'release')) 'profile' 'Expected debug or release profile.'
+    Assert-Ready ($record.profile -in @('debug', 'release', 'release-fast')) 'profile' 'Expected debug, release or release-fast profile.'
     Assert-Ready ($record.artifact -is [string] -and [System.IO.Path]::IsPathFullyQualified($record.artifact)) 'artifact_path_format' 'Recorded artifact must be an absolute path.'
     Assert-Ready ([System.IO.Path]::GetFullPath($record.artifact) -ieq $exePath) 'artifact_path' 'Recorded artifact path differs from supplied executable; do not reuse a stale sidecar.'
     Assert-Ready ($record.artifact_sha256 -is [string] -and $record.artifact_sha256 -match '^[0-9a-fA-F]{64}$') 'hash_format' 'Expected artifact_sha256 hex string.'
