@@ -260,7 +260,9 @@ export component DiskPane inherits Rectangle {
 
                 flick := Flickable {
                     width: parent.width;
-                    height: parent.height;
+                    // 视口高度收成行距（46px 行高 + 3px 间距 = 49px）的整数倍：
+                    // 底边落在两行之间，不把半截文字行切在视口下沿。
+                    height: max(49px, Math.floor(parent.height / 49px) * 49px);
                     interactive: true;
                     viewport-width: self.width;
                     viewport-height: max(49px * root.rows.length, self.height);
@@ -343,8 +345,8 @@ export component DiskPane inherits Rectangle {
                     x: parent.width - 2px;
                     width: 2px;
                     visible: flick.viewport-height > flick.height;
-                    height: max(20px, parent.height * (flick.height / flick.viewport-height));
-                    y: (parent.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
+                    height: max(20px, flick.height * (flick.height / flick.viewport-height));
+                    y: (flick.height - self.height) * Math.min(1.0, Math.max(0.0, -flick.viewport-y / (flick.viewport-height - flick.height)));
                     background: T.hair;
                 }
             }
