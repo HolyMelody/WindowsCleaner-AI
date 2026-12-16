@@ -315,10 +315,21 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// Restore a single file without replacing anything created after the backup.
+///
+/// 写入中途失败（copy / sync_all）时，会尽力删除本次调用由 create_new
+/// 新建的半成品目标文件；清理失败只附加说明，不吞掉原始错误。
+/// 此前已存在的同名文件走 AlreadyExists 分支，语义与中文文案不变，
+/// 绝不删除或覆盖。
 fn restore_file(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut input = std::fs::File::open(util::long_path(src)).map_err(|e| e.to_string())?;
+    restore_file_from_reader(&mut input, dst)
+}
+
+/// 新建目标文件并从注入的读取者写入。抽成内部函数是为了让测试能塞入
+/// 一个读 N 字节后返回 Err 的自定义 Read，触发 copy 中途失败。
+fn restore_file_from_reader<R: std::io::Read>(input: &mut R, dst: &Path) -> Result<(), String> {
     use std::io;
 
-    let mut input = std::fs::File::open(util::long_path(src)).map_err(|e| e.to_string())?;
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -331,27 +342,49 @@ fn restore_file(src: &Path, dst: &Path) -> Result<(), String> {
             }
         })?;
 
-    io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
-    output.sync_all().map_err(|e| e.to_string())
+    let write_result = io::copy(input, &mut output).and_then(|_| output.sync_all());
+    // Windows 上句柄未关闭时无法删除，先关闭输出再清理半成品。
+    drop(output);
+
+    match write_result {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(util::long_path(dst)) {
+            Ok(()) => Err(error.to_string()),
+            Err(cleanup_error) => Err(format!(
+                "{}（半成品文件清理失败：{}）",
+                error, cleanup_error
+            )),
+        },
+    }
 }
 
 /// Merge a backed-up tree into the original location without replacing files.
 /// Existing directories are traversed so partially deleted trees can be filled
 /// back in, while paths that now contain another kind of entry are preserved.
+///
+/// 失败清理采用可证明安全的保守取舍：
+///  - 经 restore_file 写入失败的文件，由 restore_file 自行删除半成品；
+///  - 进入目录前先记录本次调用之前 dst 是否已存在。只有「本次新建、子树
+///    还原出错」的目录，才尝试用 remove_dir（目录非空时必然失败，安全）
+///    移除；非空说明有兄弟项已完整还原成功，一律保留，绝不递归
+///    remove_dir_all；
+///  - 本次调用之前已存在的目录/文件，以及已完整还原成功的文件，
+///    任何情况下都不删除。
 fn restore_tree(src: &Path, dst: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(util::long_path(dst)) {
+    let existed = match std::fs::symlink_metadata(util::long_path(dst)) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!("目标变成了重解析路径，拒绝写入：{}", dst.display()));
         }
         Ok(meta) if !meta.is_dir() => {
             return Err(format!("目标已存在且不是目录，拒绝覆盖：{}", dst.display()));
         }
-        Ok(_) => {}
+        Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir(util::long_path(dst)).map_err(|e| e.to_string())?;
+            false
         }
         Err(error) => return Err(error.to_string()),
-    }
+    };
 
     let mut errors = Vec::new();
     for entry in std::fs::read_dir(util::long_path(src)).map_err(|e| e.to_string())? {
@@ -372,6 +405,13 @@ fn restore_tree(src: &Path, dst: &Path) -> Result<(), String> {
             }
         }
     }
+
+    // 本次新建的目录在子树出错后，若已为空（失败子项都被各自清理掉了），
+    // 尽力移除；非空（有成功还原的兄弟项）则保留，remove_dir 本身会拒绝。
+    if !existed && !errors.is_empty() {
+        let _ = std::fs::remove_dir(util::long_path(dst));
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -772,7 +812,7 @@ fn rollback(record: &BackupFile, dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod restore_tests {
-    use super::{restore_file, restore_tree};
+    use super::{restore_file, restore_file_from_reader, restore_tree};
     use std::path::PathBuf;
 
     fn fixture_root() -> PathBuf {
@@ -780,7 +820,39 @@ mod restore_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir().join(format!("dustless-health-restore-{}-{nonce}", std::process::id()))
+        // 夹具优先落到项目 .tools/tmp 下；目录创建失败再回退系统临时目录。
+        // 注意路径里不能保留 `..` 段：long_path 加 `\\?\` 前缀后不再做
+        // 规范化，`..` 会被拒（os error 123）。
+        let base = std::env::var("CARGO_MANIFEST_DIR")
+            .ok()
+            .map(PathBuf::from)
+            .and_then(|dir| dir.parent().map(|parent| parent.join(".tools").join("tmp")))
+            .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+            .unwrap_or_else(std::env::temp_dir);
+        base.join(format!("dustless-health-restore-{}-{nonce}", std::process::id()))
+    }
+
+    /// 读满 fail_after 字节后返回模拟错误，用于触发 io::copy 中途失败。
+    struct PartialReader {
+        data: Vec<u8>,
+        sent: usize,
+        fail_after: usize,
+    }
+
+    impl std::io::Read for PartialReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent >= self.fail_after {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "模拟复制中途失败",
+                ));
+            }
+            let upper = self.fail_after.min(self.data.len());
+            let n = (upper - self.sent).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[self.sent..self.sent + n]);
+            self.sent += n;
+            Ok(n)
+        }
     }
 
     #[test]
@@ -796,6 +868,25 @@ mod restore_tests {
 
         assert!(result.is_err());
         assert_eq!(std::fs::read(&target).unwrap().as_slice(), b"new");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_file_cleans_half_finished_target_when_copy_fails() {
+        let root = fixture_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("half.bin");
+        let mut reader = PartialReader {
+            data: b"hello world".to_vec(),
+            sent: 0,
+            fail_after: 3,
+        };
+
+        let result = restore_file_from_reader(&mut reader, &target);
+
+        assert!(result.is_err());
+        // 半成品目标文件必须被清理，路径不再存在
+        assert!(!target.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -825,6 +916,41 @@ mod restore_tests {
                 .as_slice(),
             b"restored"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restoring_tree_failing_keeps_preexisting_files_and_no_half_products() {
+        let root = fixture_root();
+        let backup = root.join("backup");
+        let target = root.join("target");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(backup.join("good.txt"), b"restored").unwrap();
+        std::fs::write(backup.join("collision.txt"), b"backup-old").unwrap();
+        std::fs::write(target.join("collision.txt"), b"keep-me").unwrap();
+
+        let result = restore_tree(&backup, &target);
+
+        assert!(result.is_err());
+        // 此前已存在的目标文件内容原样保留
+        assert_eq!(
+            std::fs::read(target.join("collision.txt")).unwrap().as_slice(),
+            b"keep-me"
+        );
+        // 补缺成功的新文件完整保留（保守语义不回滚已完整还原的文件）
+        assert_eq!(
+            std::fs::read(target.join("good.txt")).unwrap().as_slice(),
+            b"restored"
+        );
+        // 目录内不得留下半成品文件，条目集合恰好等于上述两项
+        let mut entries: Vec<String> = std::fs::read_dir(&target)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["collision.txt".to_string(), "good.txt".to_string()]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
