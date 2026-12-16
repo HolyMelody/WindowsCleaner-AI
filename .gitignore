@@ -15,6 +15,8 @@ dist-ssr
 
 # Local scratch and build artifacts
 /tmp/
+# 本机验证用便携工具链（MinGW / 交叉链接器），不入库
+/.tools/
 
 # Local promotional video project and rendered assets
 /promo/

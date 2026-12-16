@@ -314,6 +314,71 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Restore a single file without replacing anything created after the backup.
+fn restore_file(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io;
+
+    let mut input = std::fs::File::open(util::long_path(src)).map_err(|e| e.to_string())?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(util::long_path(dst))
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                format!("目标已存在，保留现有文件：{}", dst.display())
+            } else {
+                e.to_string()
+            }
+        })?;
+
+    io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+    output.sync_all().map_err(|e| e.to_string())
+}
+
+/// Merge a backed-up tree into the original location without replacing files.
+/// Existing directories are traversed so partially deleted trees can be filled
+/// back in, while paths that now contain another kind of entry are preserved.
+fn restore_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(util::long_path(dst)) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("目标变成了重解析路径，拒绝写入：{}", dst.display()));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(format!("目标已存在且不是目录，拒绝覆盖：{}", dst.display()));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(util::long_path(dst)).map_err(|e| e.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+
+    let mut errors = Vec::new();
+    for entry in std::fs::read_dir(util::long_path(src)).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let meta = std::fs::symlink_metadata(util::long_path(&from)).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if let Err(error) = restore_tree(&from, &to) {
+                errors.push(error);
+            }
+        } else if meta.is_file() {
+            if let Err(error) = restore_file(&from, &to) {
+                errors.push(error);
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
 fn temp_cleanup(fix: &Fix) -> Result<String, String> {
     let root = PathBuf::from(&fix.target);
     if !root.is_dir() {
@@ -642,7 +707,7 @@ fn rollback(record: &BackupFile, dir: &Path) -> Result<(), String> {
                     continue;
                 }
                 let src = dir.join(&op.copy);
-                if let Err(e) = std::fs::copy(util::long_path(&src), util::long_path(Path::new(&op.path))) {
+                if let Err(e) = restore_file(&src, Path::new(&op.path)) {
                     errors.push(format!("还原 {} 失败：{e}", op.path));
                 }
             }
@@ -651,7 +716,7 @@ fn rollback(record: &BackupFile, dir: &Path) -> Result<(), String> {
                     errors.push(format!("{} 没备份（超上限），无法还原", op.path));
                     continue;
                 }
-                if let Err(e) = copy_tree(&dir.join(&op.copy), Path::new(&op.path)) {
+                if let Err(e) = restore_tree(&dir.join(&op.copy), Path::new(&op.path)) {
                     errors.push(format!("还原目录 {} 失败：{e}", op.path));
                 }
             }
@@ -702,5 +767,64 @@ fn rollback(record: &BackupFile, dir: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(errors.join("；"))
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::{restore_file, restore_tree};
+    use std::path::PathBuf;
+
+    fn fixture_root() -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("dustless-health-restore-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn restoring_file_preserves_a_newer_target() {
+        let root = fixture_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let backup = root.join("backup.bin");
+        let target = root.join("target.bin");
+        std::fs::write(&backup, b"old").unwrap();
+        std::fs::write(&target, b"new").unwrap();
+
+        let result = restore_file(&backup, &target);
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap().as_slice(), b"new");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restoring_tree_merges_missing_entries_without_replacing_existing_files() {
+        let root = fixture_root();
+        let backup = root.join("backup");
+        let target = root.join("target");
+        std::fs::create_dir_all(backup.join("nested")).unwrap();
+        std::fs::create_dir_all(target.join("nested")).unwrap();
+        std::fs::write(backup.join("nested").join("existing.txt"), b"old").unwrap();
+        std::fs::write(target.join("nested").join("existing.txt"), b"new").unwrap();
+        std::fs::write(backup.join("nested").join("missing.txt"), b"restored").unwrap();
+
+        let result = restore_tree(&backup, &target);
+
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(target.join("nested").join("existing.txt"))
+                .unwrap()
+                .as_slice(),
+            b"new"
+        );
+        assert_eq!(
+            std::fs::read(target.join("nested").join("missing.txt"))
+                .unwrap()
+                .as_slice(),
+            b"restored"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
