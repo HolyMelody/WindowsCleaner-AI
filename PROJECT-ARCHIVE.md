@@ -284,3 +284,119 @@ helper 01–11 的核心摘要均已写入本档案。helper 06–11 六条现�
 - **新增来源仍待摘要。** 全量 Codex history 发现 source thread `01a27039-8b14-7bd1-9936-e090f0a009a9`（路径标识 `E:/tmp-work/Dustless`）；据主线程更新，owner05 正在提取该 thread 的摘要，现阶段独有事实、路径、哈希与统计尚未收到，标记为“待 owner05 摘要，未核实”，不补猜测。helper05 `01a27cc1-5464-7332-bcc0-f32dcabe3e6a` 因该工作继续保留，不删除。
 
 本节仅记录主线程提供的回执；未在此 writer 中执行 push 或删除对话。
+## 新增旧来源摘要：01a27039-8b14-7bd1-9936-e090f0a009a9
+
+来源由 helper05 `01a27cc1-5464-7332-bcc0-f32dcabe3e6a` 提供；其报告已读完该旧线程全部 5 个 turn。旧线程工作目录为 `E:/tmp-work/Dustless`，创建于北京时间 2026-12-14 00:25:49，最后更新于 2026-12-14 12:58:39。以下为线程交接摘要；旧线程没有执行本 writer 的修改，也没有 build、test 或性能测量。
+
+- 初始交接 turn `01a27039-cd55-7ce2-8f02-1f05eb66153d`：用户交接消息 item `01a27039-ce59-7110-b267-df2821537998`；当时只读 Git 结果 item `exec-a3854f02-ce2d-4324-8b0b-7be6111c98cb`；读取 TASKS、CLEANUP-SPEED 与 bench-disk 报告 item `exec-a8690e09-e025-4205-af73-aa7f65c27738`；该 turn 的 `final_answer` 为助手终结说明。
+- 权限问答 turn `01a27044-24c7-76b3-895f-9aafaeb8859a`，用户授权陈述 item `01a27044-5375-7183-906c-3a972d73b746`；CMD 切会话 turn `01a27045-c68e-7332-ab3c-5d23afc01a0a`；末条用户消息“告诉我吧”所在 turn `01a27047-5c86-73b3-a2fd-97b7de892f03`。
+- 当时交接愿景是 Windows 清理/搬迁工具，Rust + Slint 单 EXE；可还原优先、默认使用 Recycle Bin、反对默认永久删除。明确拒绝为速度牺牲可见性、逐文件确认、批量搬迁、覆盖桌面原件、修改官方 EXE、仓库改名或替换为 WPF。此为该早期来源记录；项目最终优先级以后续愿景主线程的更正为准。
+- `CLEANUP-SPEED.md` 应保持工程说明体裁，不包装成学术论文。性能/资源约束记录为峰值内存 ≤64 MB 且 ≤1.5x、CPU ≤30%，并保留开关。数据不得编造；未运行需明确标注并提供复现命令；每轮原始 NDJSON 需记录 ctx、build profile 与磁盘状态。这些是旧线程交接约束，不代表本线程测量结果。
+- 证据分层：初始长提示提供用户交接数据；`exec-a3854f02-ce2d-4324-8b0b-7be6111c98cb` 是当时只读 Git 原始输出；`exec-a8690e09-e025-4205-af73-aa7f65c27738` 是当时读取的旧文档/报告内容；assistant final 仅总结权限限制。该线程未提供可据此声称的本轮复测结果。
+
+本条新增旧来源摘要已由 helper05 的最终回复补齐；前文“新增来源仍待摘要”的状态已被本节替代。旧线程本身尚无本节所依据的删除回执，不能计入 deleted:true 数量。
+## 性能论文、测量口径与历史结果补记（旧历史，非本轮重测）
+
+来源：helper05 `01a27cc1-5464-7332-bcc0-f32dcabe3e6a` 转交的性能补充；对应旧来源 thread `01a27039-8b14-7bd1-9936-e090f0a009a9`、初始交接 turn `01a27039-cd55-7ce2-8f02-1f05eb66153d` 及其中读取旧文档的 item `exec-a8690e09-e025-4205-af73-aa7f65c27738`。这些数字和纠错均为历史材料，不能表述为本 writer 或本轮重新运行所得。性能论文正本：`D:/Wu/OmniSweep/docs/CLEANUP-SPEED.md`；相关材料：`docs/TASKS.md`、`docs/HANDOFF.md`、`native/testlogs/bench-disk-1213-report.md`。
+
+### 口径纠错与判读
+
+- 同一 `remove_file` / `[IO.File]::Delete` 的 Recycle 改道取决于进程上下文。`ctx=bin` 时每件增加 2 个 bin 项；`ctx=perm` 时 bin delta 为 0。必须分别报告，不得跨上下文合表或换算。旧 bench 报告声称该上下文未发生改道，后来 40 件验收探针推翻此说法：`binΔ=+80`、4.891 ms/件、可用空间变化 -1.8 MB。此纠错来自旧线程用户提供的历史说明，不是该线程重新执行探针。
+- 旧 E1 的 0.264 ms/件及五轮 944.6 / 997.5 / 1011.4 / 1057.1 / 1110.9 ms（中位数 1011.4 ms、range 16.4%）实际属于 `perm` 口径；`<=15%` 稳定性判据未通过，须重测。A2 的 unlink 0.229 ms 与 posix 0.275 ms 同属 `perm`，不代表产品实际进桶路径。撤回 G3 桶斜率“结构性 N/A”结论。
+- 历史验收字段为 `per_item_ms`、`bin_delta`、`sys_ms`、`ok`；以 `sys_ms/ok` 复算误差须 ≤1%，文档数值须与 NDJSON 一致。每组数据需标明 ctx、build profile 与盘况；未运行项需附可重放命令。禁止伪造整齐数值或跨日比较。
+
+### 已报告的历史数字
+
+- **X1 组件比较：** 4,000 × 1 KB，5 轮交替口径，中位数：属性 0.260 ms、handle open/close 0.600 ms、写 `$I`（548 B）1.815 ms、跨目录 rename 2.974 ms、进桶删除 3.582 ms。组件合计 5.389 ms 高于整项实测删除时间；由于句柄共用，不能称其为串行 A+B+C。`$I` 约占 51%，rename 约占 83%。自建桶 5.729 ms（比系统方案贵 26%，range 1.37）；加 `$I` durable write + `MOVEFILE_WRITE_THROUGH` 为 7.120 ms（贵 57%，range 1.18 对 1.95，代价换取稳定性）。
+- **B4 搬运：** 4 MB chunks 为 331 ms / 889 MB/s；64 KB 为 1,080 ms / 275–386 MB/s，约 3.27×。
+- **C3 跨卷：** E 到 C、同一 NVMe 上 39 MB 中位数 668 ms；不能称为跨盘测试。
+- **B3 缓存：** cold/hot 比 0.87–1.07；没有获得真正冷读。
+- **G1 内存：** 新版 debug 峰值：copy 9.63 MB、clean 4,000 项 10.33 MB、scan 15.39 MB；旧版 `98054b8` 对比尚未运行。
+- **A2 整目录：** 20,000 项，各 3 轮：recycle 1,907 ms、posix 6,795 ms、legacy 7,306 ms；recycle 的 bin delta 为 +2（整目录一次入桶）。
+- **G3 occupancy：** 0 / 1k / 4k / 8k / 16k 项分别为 0.215 / 0.257 / 0.263 / 0.220 / 0.295 ms/件。0 到 4k 增加 0.048 ms（+22.3%）；数据非单调，不能称为可靠拐点。
+
+### 未决工作与数据出处
+
+历史优先未决项：T1 确认 ctx 探针并更正论文/HANDOFF；T2 使用同夹具 2–3 GB 填充、settle 60 秒、E1 五轮，要求 range ≤15% 且每轮 `binΔ=+2`；T3 同日、同负载、同 N 比较两个 ctx，各 5 轮以估算恢复税；T4 逐件 `send_to_bin` 的 A2、G1 旧版、真正冷读、G3 至少 100k 桶条目斜率；T5 P3 五类 tab 与 P6 滑动中位数/区间/估算状态/阶段重置，并用 5,000–10,000 项真实长任务校准，进度偏差目标 ≤30%；T6 清空 Recycle Bin（不可逆）、`fltmc` 提权、关闭 Defender、Everything 对照、WizTree 等均未获授权或受阻，未运行。以上是旧记录中的计划/障碍，不代表现在仍安排执行。
+
+旧原始数据路径：`native/testlogs/bench-tax-1213-{A,B,C,D}.ndjson`（A 污染轮仅作噪声，C 的 r5 与编译冲突作废）；`native/testlogs/bench-e1-1213.ndjson`、`bench-a2-1213.ndjson`、`bench-g3-1213.ndjson`、`bench-b3-1213.ndjson`、`bench-b4-1213.ndjson`、`bench-c3-1213.ndjson`、`bench-g1-cur-1213.ndjson`；报告为 `native/testlogs/bench-disk-1213-report.md`。该旧线程没有给出这些 NDJSON 文件的 SHA-256，均应视为 **not recorded**；不得拿 commit hash 充当文件哈希。
+
+## 旧来源 Git、构建环境与执行边界补记（历史快照）
+
+来源仍为旧线程 `01a27039-8b14-7bd1-9936-e090f0a009a9`：初始用户交接 item `01a27039-ce59-7110-b267-df2821537998`、只读 Git 原始输出 item `exec-a3854f02-ce2d-4324-8b0b-7be6111c98cb`、旧文档读取 item `exec-a8690e09-e025-4205-af73-aa7f65c27738`，以及该 turn 的 `final_answer`。下面均是旧线程/交接时点材料，不代表当前仓库或当前机器状态。
+
+- Git 原始输出报告分支 `feat/ui-v24`、HEAD `404cf56`（提交标题称 E1 range 16.4%、未达标），另有 `D:/Wu/_wt/head` detached at `5d73180`。这些是短 commit ID，不是 SHA-256，也不据此推断完整对象 ID。实测 `git status` 有 9 个 modified：`native/src/clean.rs`、`custom_paths.rs`、`file_cleanup.rs`、`main.rs`、`progress.rs`、`recycle.rs`、`undo.rs`、`native/ui/shell.slint`、`zidu.slint`。用户把它们称为“代码线半成品”，要求不要 `reset --hard`。
+- 同回合读取的 `HANDOFF` 自称工作区 clean，与 Git status 的 9 个 M 冲突；应以带时间/来源的直接状态输出描述该快照，并标注 HANDOFF 文档陈旧，不应将 clean 当作已验证状态。HANDOFF 旧文档称产品 P0–P5 部分完成并提交，P3 缺 tab、P5 缺 NDJSON 进度、P6 未做；列出的短提交 ID 为 `76f8087`（P0/P1/P2）、`3cfc567`（P4/P5）、`a037f1f`（P3 卡片）、`a204549`（论文）、`5d73180`（X1）。这些都是文档历史陈述，不能当 SHA-256。
+- 旧 HANDOFF 还称 release 产物陈旧，且从 v0.23.1 起未 push；这只是旧 handoff 记录，不能用来描述后续真实 push 状态（后续成功 push 已另节记录）。
+- 编译环境信息来自用户/交接陈述：Rust 1.100.1 MSVC；要求 offline cargo（裸 cargo 据称会卡在索引）；debug target `D:/Wu/_build/tgt-dbg`、release target `D:/Wu/_build/tgt-rel`；debug exe `D:/Wu/_build/tgt-dbg/debug/omnisweep-native.exe`。交接称 2026-12-14 01:00 曾编译 exit 0，但旧线程没有相应 build 命令或收据，因此仅记为用户/交接材料，非本线程验证。debug 增量 30 秒–2 分钟、release full 约 16 分钟、既有 145 warnings 也属旧估计/陈述。
+- 用户要求测量锁 `E:/DustlessTarget/.measuring`，compile 与 measure 互斥；线程工具仅列举 target 目录，未证明锁状态。旧机器信息是历史时点陈述：LENOVO 82NC、i5-11300H 4C/8T、15.8 GB、Windows 10 19045、单 NVMe 三卷；2026-12-14 01:00 可用空间 C 34.1 / D 20.9 / E 37.3 GB、常驻 CPU 80–100%、E 盘桶约 348k entries。不得当作当前资源事实。
+- 旧线程没有执行 cargo/build/test/探针，没有提交或修改。只读访问 `D:/Wu` 初遇 Git dubious ownership/SID mismatch，之后通过单次 `-c safe.directory` 只读命令读取状态。assistant final 说明 cwd 为 `E:/tmp-work/Dustless`，D 盘仓库不在可写范围；尽管用户表示授权读写，执行者未能创建 E 盘探针，因此 T1 没有启动。该 final 是权限/未执行说明，不是执行结果。
+- 本旧线程没有提供 benchmark、论文、源码或日志文件的 SHA-256。可定位材料为 `docs/CLEANUP-SPEED.md`、`docs/TASKS.md`、`docs/HANDOFF.md`、`native/testlogs/bench-disk-1213-report.md` 和前节列出的 bench NDJSON；所有这些文件哈希均为 **对话未提供 / not recorded**。
+
+本节与上一节性能口径补记来自同一旧来源交接；如旧 handoff 的描述与直接 Git 输出或后续主线程真实回执不一致，以来源明确、时间较新的直接回执为准。
+## 最终删除回执与分支历史整合更新（2026-12-16，北京时间；主线程回执）
+
+### 新增 thread 删除回执
+
+主线程提供的实际 `delete_thread` 回执中，以下两项均为 `source=codex`、`hostId=local`、`deleted=true`：
+
+| thread ID | 归档依据 | 回执 |
+|---|---|---|
+| `01a27039-8b14-7bd1-9936-e090f0a009a9` | 本档案“新增旧来源摘要”及性能口径、Git/build 执行边界补记；已标明未重测、来源层级与未提供的文件 SHA-256。 | deleted:true |
+| `01a27cc1-5464-7332-bcc0-f32dcabe3e6a` | helper05 的辅助文件复制结果及上述旧 source 摘要已归档。 | deleted:true |
+
+删除总数现为 **23**：最初 11 个旧 source + 11 个 helper + 新增旧 source `01a27039-8b14-7bd1-9936-e090f0a009a9`。两项本节回执使此前 21 增至 23。项目对话中保留愿景 thread `01a27c88-cfd8-7c10-8221-4c0a51ac1da1` 与本 writer；不据 thread 删除推断任何外部文件已删除。
+
+### 最新 consolidation 历史整合
+
+据主线程本次真实操作回报，离线索引 merge-tree 检查后使用 commit-tree / update-ref 做分支 ancestry/history 整合；receipt 位于 `E:/My_New/Dustless/recovery/archive-helpers/branch-consolidation-receipt.json`。`codex/dustless-consolidated` 当前 HEAD 为 `0d4b6bd5422e8b72e9b050ff17af4e7b293bfccb`。本段最初依据主线程回报；本 writer 随后直接读取 receipt，核验记录见下文，未重放 Git 操作。
+
+- IO 分支提交 `9596bde1…` 纳入仅第三方 pointer rollback 测试（49 行）。
+- audit 分支提交 `58d5afe…` 自动包含主线文件中已存在的 home/theme UI 改动，并保留主线 audit 文档版本。
+- scan-recycle 分支提交 `0d4b6bd…` 在冲突处保留当时 consolidated 内容；该 source commit 已成为 consolidated 分支祖先。
+- 主线程报告 11 个 source refs 均通过 merge-base ancestry 检查（true）。这是 ancestry/history integration 的结果；冲突路径具体保留哪个版本以 receipt 为准，不代表每个分支的所有文件内容均被合入，也不等于产品构建或验收。无需 build/test 的用户指示已记录；本 writer 未运行它们。
+- 用户指定后续归档推送目标为仅含 `PROJECT-ARCHIVE.md` 的 archive branch；不得将 consolidated branch 或 consolidation receipt 作为推送目标。本节只归档事实，不执行 push。
+
+### Consolidation receipt 直接核验与范围澄清
+
+证据级别：writer 直接读取上述 JSON。操作时间 2026-12-16T12:39:36.2804359+08:00（北京时间）；receipt 3325 bytes，SHA-256 `5C7DB9771060DA21F1FC9BA7557C03ED4C82AFC1C3FD3C363A42DB2FDBFC4611`。以下为 receipt 记录，未重跑 Git 检查。
+
+- 分支 `codex/dustless-io-performance`；source `b47edd420541c7539e5efe6d7ef092185bdaa5f1`；前置 consolidated `deb489f5db57df9e8caec5faca6f2453c63cd4c2`；新 commit `9596bde1e419b198f86a1ec8ef93b4acb5f484fa`；tree `e37276f3735e1f1b609dc656ac2684772d85def7`；冲突路径 `native/src/move_engine2/known_txn.rs` 选 `theirs`；delta：native/src/move_engine2/known_txn.rs | 49 ++++++++++++++++++++++++++++++++++++；1 file changed, 49 insertions(+)。
+- 分支 `codex/dustless-realtime-audit`；source `d320c350d0f0793b645e1c637963566ef9055c3b`；前置 consolidated `9596bde1e419b198f86a1ec8ef93b4acb5f484fa`；新 commit `58d5afe97d1a28408882ef2b6fe92522454f6bff`；tree `8735f596e7c06cd318fb412528086beabe66ca60`；冲突路径 `docs/REALTIME-RECOVERY-AUDIT.md` 选 `ours`；delta：native/ui/home.slint  | 43 ++++++++++++++++++++++++++++++++-----------；native/ui/theme.slint |  6 ++++++；2 files changed, 38 insertions(+), 11 deletions(-)。
+- 分支 `codex/dustless-scan-recycle`；source `abf2a3b56402c86a64c71f0d2e7c3ad66f28a95f`；前置 consolidated `58d5afe97d1a28408882ef2b6fe92522454f6bff`；新 commit `0d4b6bd5422e8b72e9b050ff17af4e7b293bfccb`；tree `8735f596e7c06cd318fb412528086beabe66ca60`；冲突路径 `src-tauri/src/advanced.rs`、`src-tauri/src/recycle.rs` 选 `ours`；delta：空，无文件差异。
+
+此前“home/theme 已在主线”的措辞来自主线程说明；直接 receipt 显示 audit 整合相对上一 consolidated 有 38 insertions、11 deletions，不能写成该步骤无文件差异。scan-recycle 步骤才是 delta 为空且 tree 与其上一提交相同。早期“IO/audit 冲突未合入”状态已由本次具体版本选择记录替代；不代表原分支每项实现均被保留于最终 tree。
+
+11 个 source refs 的 ancestor 字段均为 true（receipt 原文记录）：
+- `source/codex/dustless-io-performance`：true。
+- `source/codex/dustless-realtime-audit`：true。
+- `source/codex/dustless-restructure`：true。
+- `source/codex/dustless-result-fix`：true。
+- `source/codex/dustless-scan-recycle`：true。
+- `source/codex/dustless-ui-finish`：true。
+- `source/codex/dustless-ui-polish`：true。
+- `source/feat/engine-v24`：true。
+- `source/feat/health-move`：true。
+- `source/feat/ui-v24`：true。
+- `source/main`：true。
+
+receipt：productBuildTestRun=false；dirtyPreservedIn=`repository/manifest.json`；checkedOutBranch=`codex/dustless-archive`。workingStatus 原文：
+
+```text
+D  PROJECT-ARCHIVE.md
+MM native/src/move_engine2/known_txn.rs
+MM native/ui/home.slint
+MM native/ui/theme.slint
+?? PROJECT-ARCHIVE.md
+```
+
+此状态快照含产品路径的暂存区/工作区变化和 archive 路径状态，不能据此声称操作时工作区完全未变或当前 clean。writer 未修改这些 Git 状态；提交选择由主线程处理。finalDelta 原文：
+
+```text
+ native/src/move_engine2/known_txn.rs | 49 ++++++++++++++++++++++++++++++++++++
+ native/ui/home.slint                 | 43 +++++++++++++++++++++++--------
+ native/ui/theme.slint                |  6 +++++
+ 3 files changed, 87 insertions(+), 11 deletions(-)
+```
+
+最终状态更正：新增旧 source 与 helper05 均已有 deleted:true 回执；前文“待摘要／active／暂保留 helper05／新增 source 无删除回执”均已被最终结果替代。确认删除 23 条（原旧 source 11 + helpers 11 + 新增旧 source 1），保留愿景主线程和 writer。
