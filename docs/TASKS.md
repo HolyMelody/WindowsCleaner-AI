@@ -4,7 +4,7 @@
 >
 > **重组阶段实测禁区**：复制/剪切/移动速度、扫盘速度、回收站清理速度、删除可还原性、搬迁安全五类测试均为 `[暂缓，未运行]`。不得运行其基准、长任务校准或删除/还原/搬迁烟测，直至产品基本功能和架构完成且用户明确同意进入实测阶段。旧记录只作历史风险背景。
 
-更新：2026-12-16（本轮仅据 git 记录与既有本地日志核对，未复跑构建/测试）。判据与推导以 `CLEANUP-SPEED.md` 7.1 / 7.7 / 7.8 为准，本表只记「做什么、多久、怎么算做完」。
+更新：2026-12-17（本轮据 git 记录、既有本地日志与只读预览截图核对；未新跑 cargo 构建/测试）。判据与推导以 `CLEANUP-SPEED.md` 7.1 / 7.7 / 7.8 为准，本表只记「做什么、多久、怎么算做完」。
 
 **为什么有这个文件**：会话上下文会被压缩或污染，这张表是恢复现场的唯一依据。任何时候不确定「还有什么没做」，只读这一个文件。
 
@@ -22,16 +22,22 @@
 | [x] | P0 | `THIRD-PARTY.md` + 关于页署名 | 0.5 h | — | 仓库有文件；关于页写明 Winapp2.ini 为 CC-BY-SA-4.0 |
 | [x] | P1 | `winapp2.rs` 保留 `LangSecRef` / `Section`，规则打 tag，结果按类聚合 | 5–7 h | P0 | CLI 输出五档条数与体积，合计等于现行总数 3,714 / 11,057 |
 | [x] | P2 | 规则风险分级：安全 / 慎用 / 需判断 | 2–3 h | P1 | 三类各报条数；高危类默认不勾选 |
-| [~] | P3 | 规则库分类页：大类 tab + 应用卡 + 三态勾选 | 6–10 h | P1 P2 | 五类卡已提交（`a037f1f`），tab 正在集成与统一构建，尚未通过界面验收；须核验五类切换、卡片筛选与勾选状态 |
+| [~] | P3 | 规则库分类页：大类 tab + 应用卡 + 三态勾选 | 6–10 h | P1 P2 | 五类卡已提交（`a037f1f`）；2026-12-16 静态核对（`docs/P3-P5-P6-STATIC-CHECK.md`）：顶层 tab、分类筛选、卡片与组级选择态在位，行内无 indeterminate 三态；界面交互未实测，待五类切换、筛选与勾选联动验收 |
 | [x] | P4 | 清理日志 JSON（逐条：路径 / 大小 / 通道 / 可还原 / 耗时 / 结果） | 3–5 h | — | 日志能逐条对上真实文件；轮转保留最近 20 份；删除段无可见变慢 |
-| [~] | P5 | CLI 为 AI 服务：`--ai list/scan/clean`、`--dry-run`、`predicted_ms`、固定退出码及 NDJSON 进度 | 6–10 h | P1 | JSON 单发与退出码已有记录；NDJSON 进度流正在集成，待统一构建及真实任务验收 |
-| [~] | P6 | 进度与剩余时间落地（滑动中位 + 区间 + 「正在估算」+ 阶段重置） | 4–6 h | P4 P5 | 正在集成与统一构建，尚未验收通过；须用 5,000–10,000 件真实长任务校准，30% 处预测偏差 ≤30%。校准入口见 HANDOFF §4 |
+| [~] | P5 | CLI 为 AI 服务：`--ai list/scan/clean`、`--dry-run`、`predicted_ms`、固定退出码及 NDJSON 进度 | 6–10 h | P1 | 静态核对（`docs/P3-P5-P6-STATIC-CHECK.md`）：三动词入口、dry-run、scan 预测字段、0/2/3 退出码与 `--progress` 进度流在位；退出码 4 未产出，list/scan 为单发 JSON，真实 live 进度流未运行验证 |
+| [~] | P6 | 进度与剩余时间落地（滑动中位 + 区间 + 「正在估算」+ 阶段重置） | 4–6 h | P4 P5 | 静态核对（`docs/P3-P5-P6-STATIC-CHECK.md`）：滑动中位、分位区间、估算态、阶段重置在位；EMA 未见实现；长任务校准未做。须用 5,000–10,000 件真实长任务校准，30% 处预测偏差 ≤30%。校准入口见 HANDOFF §4 |
 
 **原估算 27–42 h 不含本次 P3/P6 收尾与实测校准。** 已提交项以状态列和下方记录为准。
 
 **已完成进度（2026-12-13）**：P0 / P1 / P2 提交 `76f8087`；P4 / P5（无进度流）提交 `3cfc567`；P3 的卡提交 `a037f1f`（同时修掉 `append_rules_for` 漏接 winapp2、导致「Winapp2 规则」体积恒为 0 的旧 bug）。论文新增 §7.5.2 记录日志粒度与 `--ai` 接口，含实测 3.6 s / 2.14 GB 与五类交叉验证表。实测线 X1 恢复税定价提交 `5d73180`，论文新增 §6.4.3，并同步 §6.0、§7.1 符号表与 §7.8 五维表。
 
-产品线剩余为 P3 tab、P5 NDJSON 与 P6 的集成验收及长任务校准。2026-12-16 核对：`native/src/recycle.rs` 已纳入版本控制且与 HEAD 一致，不再是未提交项；工作树当前唯一改动为 `native/src/health/fix.rs`（并行代理修改、未提交，本轮未复跑其测试，不作完成证据）。本地 `.tools/gnu-build.log`（test profile，`Finished` 9m32s）与 `.tools/gnu-build-bin.log`（dev profile，`Finished` 5m44s）为今日编译日志，两份日志均无 `test result` 行；统一构建与测试本轮未复跑，不记通过结论。
+产品线剩余为 P3 tab、P5 NDJSON 与 P6 的集成验收及长任务校准。2026-12-17 核对：HEAD `8bffd24`，工作树干净。
+
+- 还原回滚测试：`native/src/health/fix.rs` 的 `restore_tests` 现 4 个测试；本地未跟踪日志 `.tools/tmp/fix-test.log` 记录 `test result: ok. 4 passed; 0 failed; 120 filtered out`（0.12s）。本轮未新跑 cargo，结果仅引自该既有日志。
+- dbe9d5e release 候选：`native/target/release-gnu/release/omnisweep-native.exe` 19,662,336 B，sha256 `12d6023a…193b185`；就绪校验 `.tools/tmp/rc-readiness-dbe9d5e.json` 为 `READY_FOR_MANUAL_GUI_REVIEW`、exit 0、17/17 通过；只读 `--disk-preview` 截图（`.tools/tmp/rc-preview/`）默认窗 7 行完整、960×620 窗 3 行完整，无半截行、操作条不重叠。人工 GUI 复核仍待做。
+- release-fast 本地验证 profile（`92ee254`、`32140c2`）：继承 release，`lto="thin"`、`codegen-units=16`，原 `[profile.release]` 未动。干净构建 37m43s（墙钟 2265.994 s，24,134,144 B，sha `43737b9f…25158`）；缓存命中 1m24s（85.728 s，同 sha）；touch `main.rs` 增量 17m52s（1074.225 s，sha `f91ea75a…3db4c`）。就绪校验 `.tools/tmp/rc-readiness-92ee254.json` 17/17 通过。该 profile 非发布口径，产物不得对外发布。
+- lld 可选开关（`495a40e`、`8bffd24`）：`BUILD_FAST_LLD=1` 经 GCC 驱动 `-fuse-ld=lld` 路线，独立 target 与记录命名；全量干净构建 54m25s（墙钟 3270.158 s，24,209,920 B，sha `c76026b1…628995`，日志 `.tools/tmp/build-fast-clean-lld.log`），就绪 `.tools/tmp/rc-readiness-lld.json` 17/17、预览 exit 0。比 release-fast + GNU ld 慢 16m47s（+44.5%），比官方 release 40m31s 慢约 34.5%；默认路径仍为 GNU ld，lld 仅作可选开关。构建期间本机另有并发 cargo，墙钟可能被抬高；未在隔离环境复跑。
+- 上述 `.tools/tmp/` 日志、JSON、截图均为本机未跟踪文件，不入仓库。
 
 ## B. 论文实测欠账（编号沿用 7.8，勿改）
 
@@ -70,7 +76,7 @@
 
 | 状态 | ID | 任务 | 说明 |
 |---|---|---|---|
-| [~] | R1 | push `origin` / `gitee` | 2026-12-16 核对：Gitee 远端 `codex/dustless-archive` 已在 `a21b225`（证据：`git ls-remote --heads gitee`）；`origin`（GitHub）本轮连接被重置，远端位置未能核验；`486f1cb` 为 HEAD 祖先。其余集成提交是否同步未核验 |
+| [~] | R1 | push `origin` / `gitee` | 2026-12-17 核对：`git ls-remote --heads gitee/origin` 两端 `codex/dustless-archive` 均在 `dbe9d5e`；其后 `7b3b380`、`92ee254`、`32140c2`、`495a40e`、`8bffd24` 及本轮文档提交尚未推送，落后本地 HEAD（`8bffd24`）待推 |
 | [ ] | R2 | 发 release | 与 R1 同批；需 `HTTPS_PROXY=http://127.0.0.1:7890` |
 
 ---
