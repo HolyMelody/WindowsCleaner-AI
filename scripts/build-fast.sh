@@ -2,11 +2,11 @@
 # build-fast.sh — fast local verification build (NOT a release build).
 #
 # Uses the release-fast profile (thin LTO, 16 codegen units), a fixed snapshot
-# path and a dedicated target directory. A bundled lld is staged under
-# .tools/lld but cannot link this Windows-GNU MinGW target directly (see
-# docs/BUILD-SPEED.md), so the build keeps the toolchain's default GNU ld.
-# The official release artifact is still produced by [profile.release]; do not
-# ship binaries built by this script.
+# path and a dedicated target directory. Default linker is the toolchain's GNU
+# ld. Set BUILD_FAST_LLD=1 to route the link through the staged lld via the GCC
+# driver (-C link-arg=-fuse-ld=lld); the two modes keep separate target dirs and
+# separate records. The official release artifact is still produced by
+# [profile.release]; do not ship binaries built by this script.
 set -euo pipefail
 
 TOOLCHAIN="1.100.1-x86_64-pc-windows-gnu"
@@ -18,19 +18,21 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SNAP="$REPO/.tools/rc-src"
 MARKER="$SNAP/.build-fast-commit"
 
-# Dedicated target dir, kept separate from the official native/target/release-gnu
-# so the two profiles never share or poison each other's fingerprints.
-export CARGO_TARGET_DIR="$REPO/native/target/release-fast-gnu"
-
-# Local MinGW binutils take precedence on PATH.
-#
-# lld is staged under .tools/lld/bin/ld.lld.exe (copied from the rustup GNU
-# toolchain's rust-lld.exe). Directly substituting it as the rustc linker on
-# this Windows-GNU MinGW target does not link: the bundled MinGW CRT startup
-# (mainCRTStartup) and atexit remain undefined against rust-lld 23.1.5, so the
-# build keeps the toolchain's default GNU ld. The staged lld binary is retained
-# for future toolchain/target retries.
-export PATH="$REPO/.tools/mingw/mingw64/bin:$PATH"
+# BUILD_FAST_LLD=1: use the staged lld through the GCC driver, with its own
+# dedicated target dir so it never shares fingerprints with the GNU-ld build.
+if [ "${BUILD_FAST_LLD:-0}" = "1" ]; then
+  export CARGO_TARGET_DIR="$REPO/native/target/release-fast-lld-gnu"
+  export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+  export PATH="$REPO/.tools/lld/bin:$REPO/.tools/mingw/mingw64/bin:$PATH"
+  LINKER="lld"
+  SUFFIX="-lld"
+else
+  export CARGO_TARGET_DIR="$REPO/native/target/release-fast-gnu"
+  export PATH="$REPO/.tools/mingw/mingw64/bin:$PATH"
+  unset RUSTFLAGS
+  LINKER="gnu-ld"
+  SUFFIX=""
+fi
 
 COMMIT="$(git -C "$REPO" rev-parse HEAD)"
 BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
@@ -50,8 +52,8 @@ SNAP_UTC="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 RUN_TAG="${1:-build}"
 LOG_DIR="$REPO/.tools/tmp"
 mkdir -p "$LOG_DIR"
-LOG="$LOG_DIR/build-fast-$RUN_TAG.log"
-RECORD="$LOG_DIR/build-fast-$RUN_TAG.record.txt"
+LOG="$LOG_DIR/build-fast-$RUN_TAG$SUFFIX.log"
+RECORD="$LOG_DIR/build-fast-$RUN_TAG$SUFFIX.record.txt"
 
 cd "$SNAP/native"
 START="$(date -u +%s.%N)"
@@ -73,6 +75,7 @@ FINISHED_LINE="$(grep -E '^    Finished ' "$LOG" || true)"
 {
   echo "commit=$COMMIT"
   echo "branch=$BRANCH"
+  echo "linker=$LINKER"
   echo "snapshot_utc=$SNAP_UTC"
   echo "elapsed_seconds=$(awk -v s="$START" -v e="$END" 'BEGIN { printf "%.3f", e - s }')"
   echo "cargo_status=$STATUS"
