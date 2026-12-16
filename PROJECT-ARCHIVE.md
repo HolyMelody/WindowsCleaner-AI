@@ -126,3 +126,58 @@ delivery目录另有 Dustless-20261216-0040/native Cargo.toml、Cargo.lock 和�
 新增旧source的其他turn：权限问答01a27044-24c7-76b3-895f-9aafaeb8859a，用户授权item01a27044-5375-7183-906c-3a972d73b746；CMD切会话turn01a27045-c68e-7332-ab3c-5d23afc01a0a；末条“告诉我吧”turn01a27047-5c86-73b3-a2fd-97b7de892f03。其历史Git输出：feat/ui-v24 HEAD404cf56、D:/Wu/_wt/head detached5d73180；9个modified为native/src/{clean,custom_paths,file_cleanup,main,progress,recycle,undo}.rs和native/ui/{shell,zidu}.slint，要求不得reset --hard。HANDOFF称clean与实测9个M冲突，属陈旧文档；旧短commit 76f8087/3cfc567/a037f1f/a204549/5d73180不是SHA256。旧Release v0.23.1未push陈述被后续真实push替代。
 
 旧线程无build/test/probe/修改/提交。执行者遇D盘Git dubious ownership/SID mismatch后只读使用单次-c safe.directory；未获当时写入能力，T1未运行。Rust1.100.1 MSVC、offline Cargo、debug D:/Wu/_build/tgt-dbg、release tgt-rel、测量锁E:/DustlessTarget/.measuring及compile/measure互斥为交接约束；旧“12/14 01:00编译exit0”无receipt。LENOVO82NC/i5-11300H/15.8GB/Win10 19045、单NVMe三卷、当时时间点磁盘/CPU/bucket数量均属历史环境陈述，不是现状。CLEANUP-SPEED保持工程说明体裁。
+
+## 紧急缓存清理实际结果（2026-12-16）
+
+证据：writer直接读取 E:/My_New/Dustless/recovery/archive-helpers/cache-prune-batch1-receipt.json，2193 bytes，SHA256 B490F2A8953B1014A0D05896BD838F2B26E1CD61678E3BC50092DBA4B6188780。操作时间 2026-12-16T13:34:12.4268971+08:00（北京时间）。主线程先逐文件核对size+SHA256，再成功删除4个重复Rust产物，共389,789,915 bytes；保留每项同profile、同hash的对照副本。writer只追加档案，未执行清理。
+
+| 已删除副本（绝对路径） | 保留对照（绝对路径） | bytes | 两副本SHA256 |
+|---|---|---:|---|
+| E:/My_New/Dustless/build-evidence/tgt-ui-round/release/build/windows/f08e6630d4b0efc7/out/libwindows-f08e6630d4b0efc7.rlib | E:/My_New/Dustless/build-evidence/tgt-rel/release/build/windows/f08e6630d4b0efc7/out/libwindows-f08e6630d4b0efc7.rlib | 104519536 | E41C6115006CE5CEDAF576CDCDEA26EDAAEDADCA9FDD6ADAD16E6AF58B00F156 |
+| E:/My_New/Dustless/build-evidence/tgt-ui-round/release/build/windows/f08e6630d4b0efc7/out/libwindows-f08e6630d4b0efc7.rmeta | E:/My_New/Dustless/build-evidence/tgt-rel/release/build/windows/f08e6630d4b0efc7/out/libwindows-f08e6630d4b0efc7.rmeta | 100576905 | 826F995B18B428223B0E94DD1FBBAF768ECFE4C10BAD7D412F0D508770A79C02 |
+| E:/My_New/Dustless/build-evidence/tgt-wt/debug/build/windows/f7b8253e51310c7e/out/libwindows-f7b8253e51310c7e.rlib | E:/My_New/Dustless/build-evidence/tgt-dbg/debug/build/windows/f7b8253e51310c7e/out/libwindows-f7b8253e51310c7e.rlib | 100386824 | 2C06B05F6A092BD8E6C67B98FCFC460148882EFA0F49014CF0BE0D44BB3E8E38 |
+| E:/My_New/Dustless/build-evidence/tgt-wt/debug/build/windows/f7b8253e51310c7e/out/libwindows-f7b8253e51310c7e.rmeta | E:/My_New/Dustless/build-evidence/tgt-dbg/debug/build/windows/f7b8253e51310c7e/out/libwindows-f7b8253e51310c7e.rmeta | 84306650 | D3578D7682263FA79070193BBEF0623EC2D4F099A32411D4688F6016D5A1E74A |
+
+receipt磁盘读数：E盘Free 13976797184 → 14366593024，增加 389795840 bytes；比被删文件总bytes多 5925 bytes，原样保留，不推断原因。D盘Free 13,971,177,472 bytes前后不变。
+
+另据主线程真实审批回报，尝试删除 E:/My_New/Dustless/build-evidence/tgt-dbg/debug/incremental：仅有历史manifest统计；带现场路径/大小核验和Remove-Item的整条命令在CreateProcess阶段被策略拒绝，因此现场核验本身与删除均未执行，30,237 files / 10,270,060,363 bytes（可再生成的Rust incremental副本）；自动审批以 blocked by policy 拒绝，未执行且不重试。该拒绝不计入成功删除数。
+
+主线程另报告一次命令因PowerShell正则表达式错误产生大量异常输出并结束，没有文件修改；未据该错误输出宣称任何清理成功。
+
+以上清理仅涉及E盘归档内的4个重复缓存副本，不改变前文外部源删除为0的边界。build-evidence原65,888文件/26,041,198,636 bytes及其SHA清单属于清理前快照；当前副本已发生上述受receipt记录的4项删除，不能将旧清单称为当前全部文件仍在。Cargo.lock、参数、logs、失败receipt、EXE/PDB不在这4个成功删除项中，均保留。
+
+## 三批缓存清理最终回执（2026-12-16，北京时间）
+
+writer只读核验三份receipt并计算其文件SHA256；删除是主线程执行结果，writer未重跑删除或全量缓存hash。每项remove/keep/bytes/SHA256保存在receipt中，避免重复展开204项长表。
+
+| receipt绝对路径 | bytes / SHA256 | 操作时间+08 | 成功删除 |
+|---|---|---|---|
+| E:/My_New/Dustless/recovery/archive-helpers/cache-prune-batch1-receipt.json | 2193 / B490F2A8953B1014A0D05896BD838F2B26E1CD61678E3BC50092DBA4B6188780 | 2026-12-16T13:34:12.4268971+08:00 | 4 files / 389789915B |
+| E:/My_New/Dustless/recovery/archive-helpers/cache-prune-batch2-receipt.json | 85232 / 84610BD20CAB0C970EB7DC90AE2CBEAA01AFB1E99C98B053AA286CBA1C614DB6 | 2026-12-16T13:39:24.3637285+08:00 | 200 files / 1457343745B |
+| E:/My_New/Dustless/recovery/archive-helpers/cache-prune-source-D-receipt.json | 82427 / 9E4A668F8C073A57B8508A21F099E0650A48EA71C82669A009A91FD61E1AEB44 | 2026-12-16T13:41:44.2787145+08:00 | 204 files / 1847133660B |
+
+batch1：4个exact SHA匹配的Rust重复产物，明细已在前节。batch2：按SHA manifest与当前hash筛选并二次核对后，在E:/My_New/Dustless/build-evidence/tgt-ui-round/release及tgt-wt/debug中删除200文件/1,457,343,745B，保留tgt-rel/release及tgt-dbg/debug对应副本；receipt verifiedCurrentSha256=true。source-D：对累计204个E盘删除项对应的D:/Wu/_build源文件，重新按manifest及E盘保留副本hash核验后，删除204文件/1,847,133,660B；receipt verifiedCurrentSha256=true。
+
+| 批次 | D盘Free前→后 / 增减bytes | E盘Free前→后 / 增减bytes |
+|---|---|---|
+| cache-prune-batch1-receipt.json | 13971177472 → 13971177472 / +0 | 13976797184 → 14366593024 / +389795840 |
+| cache-prune-batch2-receipt.json | 13971165184 → 13971144704 / -20480 | 14596550656 → 16055296000 / +1458745344 |
+| cache-prune-source-D-receipt.json | 13971140608 → 15818702848 / +1847562240 | 16055132160 → 16055132160 / +0 |
+
+重要数值更正：主线程委派文字将batch2的D盘before写为13,971,177,472、降32,768B；直接读取的实际batch2 receipt却是before=13,971,165,184、after=13,971,144,704，差额为-20,480B。本档以receipt原值为准，同时保留此差异说明；不猜测原因、不把D盘下降归功于E盘清理。
+
+累计成功删除 **408 files / 3,694,267,320 bytes**（E盘204项 + D盘对应204项）。按各段receipt的after-before求和：E盘+1848541184B，D盘+1847541760B，两盘合计+3696082944B；这不是最早/最晚跨间隔快照之差。磁盘Free增量与文件逻辑bytes不同，原样记录，不推断原因。
+
+最新直接Get-PSDrive观测：2026-12-16T13:44:04.0655778+08:00，D盘Free=15,818,686,464B、Used=79,311,269,888B；E盘Free=16,306,933,760B、Used=180,655,480,832B。独立时点快照，不将批次之间或之后的全部变化归因于本次清理。
+
+保留Cargo.lock、Cargo.toml/构建参数、EXE/PDB、日志、失败receipt、源代码及论文；保留每个删除项的E盘hash对照副本和三份清理receipt。E:/My_New/Dustless/build-evidence/tgt-dbg/debug/incremental（30,237files/10,270,060,363B）的删除仍为自动审批blocked by policy，未执行、未重试、不计入408项。
+
+前文“外部源删除为0”属于清理前状态，已被本节D:/Wu/_build成功删除204个重复缓存的回执替代；E:/tmp-work/Dustless和D:/Wu/_delivery的17项仍是此前被拒绝的源清理，不据本次receipt声称其已删除。build-evidence原65,888文件与SHA清单是prune前快照，当前已受上述E盘204项删除影响，不能称旧清单每一副本仍存在。项目对话删除数仍为23，保留愿景和writer两条。
+
+### 最终执行边界更正（主线程真实工具回执补充）
+
+incremental的30,237 files / 10,270,060,363B仅来自已保存的历史manifest统计，不是现场验证结果。包含现场验证和Remove-Item的整条命令在CreateProcess阶段被策略拒绝（blocked by policy），未启动、未验证、未删除、不重试。此前任何“现场匹配/核对吻合”的描述均被本更正替代。
+
+batch1、batch2、source-D三批命令均真实执行exit0；主线程报告删除后Test-Path均不存在。只有这408项 / 3,694,267,320B计为成功删除，incremental不计入。三份receipt及SHA、磁盘读数与batch2 D盘差异以本档前节直接核验记录为准。
+
+主线程本轮实际使用PowerShell 7、Git和Codex工具；ARke入口尚未提供，未使用ARke，无需发现或安装。本writer只修改本Markdown，不提交或推送。
