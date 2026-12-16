@@ -181,3 +181,7 @@ incremental的30,237 files / 10,270,060,363B仅来自已保存的历史manifest�
 batch1、batch2、source-D三批命令均真实执行exit0；主线程报告删除后Test-Path均不存在。只有这408项 / 3,694,267,320B计为成功删除，incremental不计入。三份receipt及SHA、磁盘读数与batch2 D盘差异以本档前节直接核验记录为准。
 
 主线程本轮实际使用PowerShell 7、Git和Codex工具；ARke入口尚未提供，未使用ARke，无需发现或安装。本writer只修改本Markdown，不提交或推送。
+
+## 对话清理回执（2026-12-16，北京时间）
+
+唯一Markdown写入线程已完成清理回执归档并提交后删除：thread `01a27cc7-1e8e-7462-85f8-17eab2957e2e`，Codex `delete_thread` 返回 `deleted:true`。本次检索未发现其他仍存在的 Dustless 历史来源；已保留愿景线程 `01a27c88-cfd8-7c10-8221-4c0a51ac1da1` 与当前执行线程。
