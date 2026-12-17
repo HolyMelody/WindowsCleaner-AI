@@ -91,7 +91,8 @@ function Invoke-ProtocolCase {
 }
 
 try {
-    Invoke-ProtocolCase -Name 'list' -Arguments @('--ai', 'list') -ExpectedExitCode 0 -ExpectedEvent 'list'    Invoke-ProtocolCase -Name 'unknown_item' -Arguments @('--ai', 'clean', '--items', '__invalid_item__', '--dry-run') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
+    Invoke-ProtocolCase -Name 'list' -Arguments @('--ai', 'list') -ExpectedExitCode 0 -ExpectedEvent 'list'
+    Invoke-ProtocolCase -Name 'unknown_item' -Arguments @('--ai', 'clean', '--items', '__invalid_item__', '--dry-run') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     Invoke-ProtocolCase -Name 'invalid_budget' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--dry-run', '--budget-ms', 'not-a-number') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     # Keep the correctly spelled preview flag as a safety guard even when
     # checking an older executable that silently ignores the misspelled flag.
@@ -99,8 +100,8 @@ try {
     Invoke-ProtocolCase -Name 'progress_dry_run' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--progress', '--dry-run') -ExpectedExitCode 0 -ExpectedEvent 'dry-run'
 
     # 退出码 4（需要提权）：整批项都属系统级目录、未提权、一个字节都没清走。
-    # software_distribution 在未提权下量不到任何内容（--dry-run would_free=0），
-    # 所以这条只验证「判定 + 协议形状」，不会真的删到东西；提权 shell 里无从验证，记 skip。
+    # 选 hibernation：hiberfil.sys 未提权必被拒（不会删到任何东西），只验证「判定 + 协议形状」。
+    # 别用 software_distribution：普通权限也能删掉它的一部分文件，会真删 5 MB 并得到 exit 3。
     $skippedCases = [System.Collections.Generic.List[object]]::new()
     $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($isElevated) {
@@ -110,7 +111,7 @@ try {
             note = 'Running elevated would turn this into a real deletion attempt; exit 4 cannot be observed here.'
         })
     } else {
-        Invoke-ProtocolCase -Name 'clean_needs_admin' -Arguments @('--ai', 'clean', '--items', 'software_distribution') -ExpectedExitCode 4 -ExpectedEvent 'error' -ExpectError -ExpectErrorCode 4
+        Invoke-ProtocolCase -Name 'clean_needs_admin' -Arguments @('--ai', 'clean', '--items', 'hibernation') -ExpectedExitCode 4 -ExpectedEvent 'error' -ExpectError -ExpectErrorCode 4
     }
 
     $report = [pscustomobject]@{
