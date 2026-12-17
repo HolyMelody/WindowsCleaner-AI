@@ -387,7 +387,8 @@ export component HomePane inherits Rectangle {
                         ? -root.phase * (root.item-w + 60px) : 0px;
                     y: 0;
                     height: 14px;
-                    color: T.ink-4;
+                    // 当前清理项路径是正文信息，不用装饰色 ink-4（纸底 2.81:1）；ink-3 纸底 4.87:1
+                    color: T.ink-3;
                     font-size: 10.5px;
                     wrap: no-wrap;
                     vertical-alignment: center;
