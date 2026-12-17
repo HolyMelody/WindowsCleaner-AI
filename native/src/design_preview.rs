@@ -2,8 +2,15 @@
 use super::*;
 use std::io::Write;
 static CAPTURE_FAILED: AtomicBool = AtomicBool::new(false);
+static CAP_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+fn trace_enabled() -> bool { std::env::var_os("DUSTLESS_PREVIEW_TRACE").is_some() }
+macro_rules! cap_trace { ($t0:expr, $($arg:tt)*) => { if trace_enabled() { eprintln!("[cap +{}ms] {}", $t0.elapsed().as_millis(), format!($($arg)*)); } } }
 
 pub(crate) fn finish(result: Result<(), slint::PlatformError>) -> Result<(), slint::PlatformError> {
+    if let Some(t0) = CAP_START.get() {
+        cap_trace!(*t0, "event loop returned");
+    }
     result?;
     if CAPTURE_FAILED.load(Ordering::Relaxed) {
         Err("Preview capture failed; see stderr".into())
@@ -133,9 +140,13 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
     let weak = ui.as_weak();
     let capture_ready = ready.clone();
     let capture_complete = complete.clone();
+    let t0 = *CAP_START.get_or_init(Instant::now);
     // FemtoVG reads the back buffer. Capture after drawing, before presentation;
     // a timer alone can read an empty buffer after the surface has been swapped.
     let notifier = ui.window().set_rendering_notifier(move |state, _| {
+        if trace_enabled() && matches!(state, slint::RenderingState::AfterRendering) {
+            cap_trace!(t0, "frame after-rendering ready={} captured={}", capture_ready.get(), captured.get());
+        }
         if !matches!(state, slint::RenderingState::AfterRendering)
             || !capture_ready.get() || capture_complete.get()
             || Instant::now() < next_capture.get() { return; }
@@ -145,6 +156,7 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
                 base.with_file_name(format!("{}.frame-{:03}.bmp",
                     base.file_stem().unwrap_or_default().to_string_lossy(), captured.get() + 1))
             };
+        cap_trace!(t0, "snapshot start");
         let result = weak.upgrade().ok_or_else(|| "preview window closed".to_string())
             .and_then(|ui| ui.window().take_snapshot().map_err(|error| error.to_string()))
             .and_then(|pixels| {
@@ -153,6 +165,7 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
                 }
                 write_bitmap(&frame_path.to_string_lossy(), &pixels).map_err(|error| error.to_string())
             });
+        cap_trace!(t0, "write done ok={}", result.is_ok());
         if let Err(error) = result {
             CAPTURE_FAILED.store(true, Ordering::Relaxed);
             eprintln!("Preview capture failed: {error}");
@@ -162,7 +175,10 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
             capture_complete.set(captured.get() >= frames);
             next_capture.set(Instant::now() + Duration::from_millis(700));
         }
-        if capture_complete.get() { let _ = slint::quit_event_loop(); }
+        if capture_complete.get() {
+            cap_trace!(t0, "quit_event_loop");
+            let _ = slint::quit_event_loop();
+        }
         else {
             let weak = weak.clone();
             slint::Timer::single_shot(Duration::from_millis(720), move || {
@@ -176,8 +192,10 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
     }
     let weak = ui.as_weak();
     let delay = if ui.get_page() == PAGE_ZIDU { 5000 } else { 1400 };
+    cap_trace!(t0, "scheduled delay={}ms page={}", delay, ui.get_page());
     slint::Timer::single_shot(Duration::from_millis(delay), move || {
         ready.set(true);
+        cap_trace!(t0, "delay elapsed, request_redraw");
         if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
     });
     slint::Timer::single_shot(Duration::from_secs(20), move || {
@@ -195,19 +213,30 @@ fn write_bitmap(path: &str, pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>
     let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4))
         .filter(|n| *n <= u32::MAX - 54)
         .ok_or_else(|| std::io::Error::other("preview image is too large"))?;
-    let mut header = Vec::with_capacity(54);
-    header.extend_from_slice(b"BM");
-    header.extend_from_slice(&(54 + bytes).to_le_bytes());
-    header.extend_from_slice(&[0; 4]);
-    header.extend_from_slice(&54u32.to_le_bytes());
-    header.extend_from_slice(&40u32.to_le_bytes());
-    header.extend_from_slice(&(width as i32).to_le_bytes());
-    header.extend_from_slice(&(-(height as i32)).to_le_bytes());
-    header.extend_from_slice(&1u16.to_le_bytes());
-    header.extend_from_slice(&32u16.to_le_bytes());
-    header.extend_from_slice(&[0; 24]);
-    let mut file = std::io::BufWriter::new(std::fs::OpenOptions::new().write(true).create_new(true).open(path)?);
-    file.write_all(&header)?;
-    for pixel in pixels.as_slice() { file.write_all(&[pixel.b, pixel.g, pixel.r, 255])?; }
+    let mut data = Vec::with_capacity(54 + bytes as usize);
+    data.extend_from_slice(b"BM");
+    data.extend_from_slice(&(54 + bytes).to_le_bytes());
+    data.extend_from_slice(&[0; 4]);
+    data.extend_from_slice(&54u32.to_le_bytes());
+    data.extend_from_slice(&40u32.to_le_bytes());
+    data.extend_from_slice(&(width as i32).to_le_bytes());
+    data.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&32u16.to_le_bytes());
+    data.extend_from_slice(&[0; 24]);
+    // 整幅先排进内存再一次写出：逐像素 write_all 要 2 百万次调用，这里一次就完。
+    let src = pixels.as_slice();
+    let mut dst = vec![0u8; src.len() * 4];
+    for (i, pixel) in src.iter().enumerate() {
+        let o = i * 4;
+        dst[o] = pixel.b;
+        dst[o + 1] = pixel.g;
+        dst[o + 2] = pixel.r;
+        dst[o + 3] = 255;
+    }
+    data.extend_from_slice(&dst);
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(&data)?;
     file.flush()
 }
