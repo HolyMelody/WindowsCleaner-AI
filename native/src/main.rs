@@ -1699,16 +1699,34 @@ mod ai_protocol_tests {
     #[test]
     fn skipped_cleanup_items_are_partial_failure() {
         let mut result = clean::CleanResult::new();
-        assert_eq!(ai_clean_exit_code(&result), 0);
+        assert_eq!(ai_clean_exit_code(&result, false), 0);
         result.skipped_denied = 1;
         // Access denied alone does not prove that elevation will solve it.
-        assert_eq!(ai_clean_exit_code(&result), 3);
+        assert_eq!(ai_clean_exit_code(&result, false), 3);
         result.skipped_denied = 0;
         result.skipped_locked = 1;
-        assert_eq!(ai_clean_exit_code(&result), 3);
+        assert_eq!(ai_clean_exit_code(&result, false), 3);
         result.skipped_locked = 0;
         result.skipped_full = 1;
-        assert_eq!(ai_clean_exit_code(&result), 3);
+        assert_eq!(ai_clean_exit_code(&result, false), 3);
+    }
+
+    #[test]
+    fn admin_batch_that_cleaned_nothing_reports_needs_elevation() {
+        // 整批系统级项 + 没清走任何字节 = 需要提权，而不是部分失败。
+        let mut result = clean::CleanResult::new();
+        result.skipped_denied = 7;
+        let admin_batch = true;
+        let expected = if clean::is_elevated() { 3 } else { 4 };
+        assert_eq!(ai_clean_exit_code(&result, admin_batch), expected);
+        // 清走了一部分就不改判：部分成功仍然是 3。
+        result.bytes_freed = 1;
+        result.items_cleaned = 1;
+        assert_eq!(ai_clean_exit_code(&result, admin_batch), 3);
+        // 混合批次（含用户级项）即便全被拒也只是部分失败。
+        result.bytes_freed = 0;
+        result.items_cleaned = 0;
+        assert_eq!(ai_clean_exit_code(&result, false), 3);
     }
 }
 
