@@ -99,9 +99,9 @@ try {
     Invoke-ProtocolCase -Name 'misspelled_dryrun' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--dry-run', '--dryrun') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     Invoke-ProtocolCase -Name 'progress_dry_run' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--progress', '--dry-run') -ExpectedExitCode 0 -ExpectedEvent 'dry-run'
 
-    # 退出码 4（需要提权）：整批项都属系统级目录、未提权、一个字节都没清走。
-    # 选 hibernation：hiberfil.sys 未提权必被拒（不会删到任何东西），只验证「判定 + 协议形状」。
-    # 别用 software_distribution：普通权限也能删掉它的一部分文件，会真删 5 MB 并得到 exit 3。
+    # 退出码 4（需要提权）：整批项都属系统级目录、未提权。
+    # 选 prefetch（needs_admin、非危险项）：0.24.1 起这批项在动任何目录之前就直接报 exit 4，
+    # 不试删、没有副作用。旧产物会真删 4 KB 并返回 exit 0，所以本用例只在含该闸门的构建上成立。
     $skippedCases = [System.Collections.Generic.List[object]]::new()
     $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($isElevated) {
@@ -111,8 +111,10 @@ try {
             note = 'Running elevated would turn this into a real deletion attempt; exit 4 cannot be observed here.'
         })
     } else {
-        Invoke-ProtocolCase -Name 'clean_needs_admin' -Arguments @('--ai', 'clean', '--items', 'hibernation') -ExpectedExitCode 4 -ExpectedEvent 'error' -ExpectError -ExpectErrorCode 4
+        Invoke-ProtocolCase -Name 'clean_needs_admin' -Arguments @('--ai', 'clean', '--items', 'prefetch') -ExpectedExitCode 4 -ExpectedEvent 'error' -ExpectError -ExpectErrorCode 4
     }
+    # 危险项（还原点 / 休眠文件 / 回收站 / 系统残留）在命令行没有人工确认通道：一律 exit 2 拒绝，不执行、不试删。
+    Invoke-ProtocolCase -Name 'dangerous_refused' -Arguments @('--ai', 'clean', '--items', 'recycle_bin') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
 
     $report = [pscustomobject]@{
         schema = 'omnisweep-ai-protocol-v1'
