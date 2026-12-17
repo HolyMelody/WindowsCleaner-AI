@@ -549,7 +549,7 @@ export component Shell inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     text: "≡";
-                    color: fold.has-hover ? T.ink : T.ink-4;
+                    color: fold.has-hover ? T.ink : T.ink-3;
                     font-size: 15px;
                 }
                 fold := TouchArea { clicked => { root.rail-toggle(); } }
@@ -701,7 +701,7 @@ export component Shell inherits Window {
                     // 撑杆：Flickable 没吃满时由它顶住，页脚两行始终贴底，高低窗口都不会被拉开
                     Rectangle { vertical-stretch: 1; }
                     VerticalLayout {
-                        height: 52px;
+                        height: 54px;
                         padding-left: 6px;
                         padding-right: 2px;
                         spacing: 6px;
@@ -717,7 +717,7 @@ export component Shell inherits Window {
                         Text {
                             text: "Sweep each day,\nlest dust gather.";
                             color: T.rail-text-2;
-                            font-size: 9.5px;
+                            font-size: 10.5px;
                             font-family: "OmniSerif Italic";
                             letter-spacing: 0.2px;
                             wrap: no-wrap;

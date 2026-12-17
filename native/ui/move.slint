@@ -55,7 +55,7 @@ export component MovePane inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.busy ? "处理中…" : "重新扫描";
-                color: root.busy ? T.ink-4 : T.ink-2;
+                color: root.busy ? T.ink-3 : T.ink-2;
                 font-size: 12.5px;
                 font-family: "OmniSerif";
                 letter-spacing: 1px;
@@ -559,7 +559,7 @@ export component Move2Pane inherits Rectangle {
             }
             Text {
                 text: root.running ? "处理中…" : "重新读取";
-                color: root.running ? T.ink-4 : T.ink-2;
+                color: root.running ? T.ink-3 : T.ink-2;
                 font-size: 12.5px;
                 letter-spacing: 1px;
                 vertical-alignment: center;
@@ -733,7 +733,7 @@ export component Move2Pane inherits Rectangle {
                         spacing: 12px;
                         Text {
                             text: "名称 / 路径";
-                            color: T.ink-4;
+                            color: T.ink-3;
                             font-size: 11px;
                             horizontal-stretch: 1;
                             min-width: 0px;
@@ -741,13 +741,13 @@ export component Move2Pane inherits Rectangle {
                         Text {
                             text: "状态";
                             width: 108px;
-                            color: T.ink-4;
+                            color: T.ink-3;
                             font-size: 11px;
                         }
                         Text {
                             text: "占用";
                             width: 68px;
-                            color: T.ink-4;
+                            color: T.ink-3;
                             font-size: 11px;
                             horizontal-alignment: right;
                         }
@@ -758,7 +758,7 @@ export component Move2Pane inherits Rectangle {
                     if root.apps.length == 0 : Text {
                         height: 56px;
                         text: root.app-busy ? "正在扫 C 盘里装着的软件，按占用从大到小排…" : "没有扫到可搬的软件。按右上角「重新读取」再扫一次。";
-                        color: T.ink-4;
+                        color: T.ink-3;
                         font-size: 11.5px;
                         vertical-alignment: center;
                         wrap: no-wrap;
@@ -1046,7 +1046,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 86px;
                                     text: "体积";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: center;
@@ -1069,7 +1069,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 86px;
                                     text: "占用进程";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: center;
@@ -1092,7 +1092,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 86px;
                                     text: "护栏";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: center;
@@ -1115,7 +1115,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 86px;
                                     text: "结论";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: center;
@@ -1146,7 +1146,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "选一个目录…";
-                                        color: root.busy ? T.ink-4 : T.ink;
+                                        color: root.busy ? T.ink-3 : T.ink;
                                         font-size: 12.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1163,7 +1163,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "重新检查";
-                                        color: root.busy ? T.ink-4 : T.ink;
+                                        color: root.busy ? T.ink-3 : T.ink;
                                         font-size: 12.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1201,7 +1201,7 @@ export component Move2Pane inherits Rectangle {
                                 spacing: 8px;
                                 Text {
                                     text: root.root-now == "" ? "（还没设目标根）" : root.root-now;
-                                    color: root.root-now == "" ? T.ink-4 : T.ink;
+                                    color: root.root-now == "" ? T.ink-3 : T.ink;
                                     font-family: "Consolas";
                                     font-size: 12px;
                                     vertical-alignment: center;
@@ -1220,7 +1220,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "换一个根…";
-                                        color: root.busy ? T.ink-4 : T.ink-2;
+                                        color: root.busy ? T.ink-3 : T.ink-2;
                                         font-size: 11.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1279,7 +1279,7 @@ export component Move2Pane inherits Rectangle {
                             }
                             Text {
                                 text: root.pick-dest == "" ? (root.sel-path == "" ? "—" : "（目标根还没设）") : root.pick-dest;
-                                color: root.pick-dest == "" ? T.ink-4 : T.ink;
+                                color: root.pick-dest == "" ? T.ink-3 : T.ink;
                                 font-family: "Consolas";
                                 font-size: 12px;
                                 wrap: word-wrap;
@@ -1325,7 +1325,7 @@ export component Move2Pane inherits Rectangle {
             Rectangle { height: 12px; }
             Text {
                 text: "同名已存在就拒绝，不覆盖。源里有联接、被进程占用、或是系统目录，直接停手。中途按「取消」源不动，目标半成品清掉。";
-                color: T.ink-4;
+                color: T.ink-3;
                 font-size: 11px;
                 wrap: no-wrap;
                 overflow: elide;
@@ -1373,7 +1373,7 @@ export component Move2Pane inherits Rectangle {
                                 Rectangle { horizontal-stretch: 1; }
                                 Text {
                                     text: root.known-summary;
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                 }
@@ -1387,14 +1387,14 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 62px;
                                     text: "名称";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: bottom;
                                 }
                                 Text {
                                     text: "现在指向";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: bottom;
@@ -1404,7 +1404,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 88px;
                                     text: "状态";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     vertical-alignment: bottom;
@@ -1412,7 +1412,7 @@ export component Move2Pane inherits Rectangle {
                                 Text {
                                     width: 64px;
                                     text: "占用";
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 11px;
                                     letter-spacing: 1px;
                                     horizontal-alignment: right;
@@ -1424,7 +1424,7 @@ export component Move2Pane inherits Rectangle {
                             if root.folders.length == 0 : Text {
                                 height: 60px;
                                 text: "读不到系统登记的路径";
-                                color: T.ink-4;
+                                color: T.ink-3;
                                 font-size: 11.5px;
                                 vertical-alignment: center;
                             }
@@ -1512,7 +1512,7 @@ export component Move2Pane inherits Rectangle {
                                 spacing: 8px;
                                 Text {
                                     text: root.root-now == "" ? "（还没设目标根）" : root.root-now;
-                                    color: root.root-now == "" ? T.ink-4 : T.ink;
+                                    color: root.root-now == "" ? T.ink-3 : T.ink;
                                     font-family: "Consolas";
                                     font-size: 12px;
                                     vertical-alignment: center;
@@ -1531,7 +1531,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "换一个根…";
-                                        color: root.busy ? T.ink-4 : T.ink-2;
+                                        color: root.busy ? T.ink-3 : T.ink-2;
                                         font-size: 11.5px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1642,7 +1642,7 @@ export component Move2Pane inherits Rectangle {
             Rectangle { height: 12px; }
             Text {
                 text: "改的是系统登记的路径，不是目录联接；桌面被 OneDrive 接管时会拒绝并说明原因。六项各自独立，搬完一项再做下一项。";
-                color: T.ink-4;
+                color: T.ink-3;
                 font-size: 11px;
                 wrap: no-wrap;
                 overflow: elide;
@@ -1696,7 +1696,7 @@ export component Move2Pane inherits Rectangle {
                             }
                             Text {
                                 text: root.txns.length + " 条";
-                                color: T.ink-4;
+                                color: T.ink-3;
                                 font-size: 10.5px;
                                 vertical-alignment: center;
                             }
@@ -1713,7 +1713,7 @@ export component Move2Pane inherits Rectangle {
                         if root.txns.length == 0 : Text {
                             height: 52px;
                             text: "没有可续的事务。搬完之后断电、被杀，才会在这里留下一条。";
-                            color: T.ink-4;
+                            color: T.ink-3;
                             font-size: 11.5px;
                             vertical-alignment: center;
                             wrap: no-wrap;
@@ -1765,7 +1765,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "接着搬";
-                                        color: root.busy ? T.ink-4 : T.ink-2;
+                                        color: root.busy ? T.ink-3 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1783,7 +1783,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "退干净";
-                                        color: root.busy ? T.ink-4 : T.zhu;
+                                        color: root.busy ? T.ink-3 : T.zhu;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1801,7 +1801,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "搬回";
-                                        color: root.busy ? T.ink-4 : T.ink-2;
+                                        color: root.busy ? T.ink-3 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1826,7 +1826,7 @@ export component Move2Pane inherits Rectangle {
                             }
                             Text {
                                 text: root.records.length + " 项";
-                                color: T.ink-4;
+                                color: T.ink-3;
                                 font-size: 10.5px;
                                 vertical-alignment: center;
                             }
@@ -1843,7 +1843,7 @@ export component Move2Pane inherits Rectangle {
                         if root.records.length == 0 : Text {
                             height: 52px;
                             text: "还没有搬过的软件。在「应用」里挑一个，搬到别的盘之后会记在这里。";
-                            color: T.ink-4;
+                            color: T.ink-3;
                             font-size: 11.5px;
                             vertical-alignment: center;
                             wrap: no-wrap;
@@ -1900,7 +1900,7 @@ export component Move2Pane inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: "撤回";
-                                        color: root.app-busy ? T.ink-4 : T.ink-2;
+                                        color: root.app-busy ? T.ink-3 : T.ink-2;
                                         font-size: 11px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;

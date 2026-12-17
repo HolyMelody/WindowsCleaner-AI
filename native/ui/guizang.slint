@@ -242,16 +242,16 @@ export component GuizangPane inherits Rectangle {
                 height: 16px;
                 horizontal-alignment: center;
                 text: "只读本地清单，不点就不动";
-                color: T.ink-4;
+                color: T.ink-3;
                 font-size: 10px;
             }
             Text {
                 width: parent.width;
-                height: 14px;
+                height: 16px;
                 horizontal-alignment: center;
                 text: "缓存直接删的项不过回收站，这里也找不回来";
                 color: T.zhu;
-                font-size: 9.5px;
+                font-size: 10.5px;
             }
 
             Rectangle { vertical-stretch: 1; }
@@ -271,7 +271,7 @@ export component GuizangPane inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: root.more-hint;
-                    color: T.ink-4;
+                    color: T.ink-3;
                     font-size: 10px;
                     vertical-alignment: center;
                 }
@@ -290,7 +290,7 @@ export component GuizangPane inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     text: root.busy ? "正在核对回收站…" : "这个范围里没有可复生的记录。";
-                    color: T.ink-4;
+                    color: T.ink-3;
                     font-size: 11px;
                 }
 
@@ -329,7 +329,7 @@ export component GuizangPane inherits Rectangle {
                                 }
                                 Text {
                                     text: r.path;
-                                    color: r.live ? T.ink-2 : T.ink-4;
+                                    color: r.live ? T.ink-2 : T.ink-3;
                                     font-size: 11.5px;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -337,7 +337,7 @@ export component GuizangPane inherits Rectangle {
                                 }
                                 Text {
                                     text: r.source;
-                                    color: T.ink-4;
+                                    color: T.ink-3;
                                     font-size: 10px;
                                     vertical-alignment: center;
                                 }
