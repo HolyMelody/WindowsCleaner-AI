@@ -62,6 +62,28 @@ pub enum CleanOption {
 }
 
 impl CleanOption {
+    /// 目标目录在系统作用域（%SystemRoot% / ProgramData / 系统卷根）里、
+    /// 普通权限连删都删不了的项。整批都是这类项、又没提权时，`--ai clean`
+    /// 会以退出码 4 明说「需要提权」，而不是混在「部分失败 3」里。
+    /// 只列能指到具体系统路径的项：用户级缓存（临时目录、浏览器缓存、缩略图）不算。
+    pub(crate) fn needs_admin(self) -> bool {
+        matches!(
+            self,
+            CleanOption::Prefetch
+                | CleanOption::WindowsTemp
+                | CleanOption::SystemLogs
+                | CleanOption::SoftwareDistribution
+                | CleanOption::RestorePoints
+                | CleanOption::Hibernation
+                | CleanOption::DeliveryOptimization
+                | CleanOption::Defender
+                | CleanOption::WerReports
+                | CleanOption::LogFilesC
+                | CleanOption::MspFiles
+                | CleanOption::SystemLeftovers
+        )
+    }
+
     /// 不可自动执行、需要人当场确认的项：自动清理一律跳过。
     pub(crate) fn is_dangerous(self) -> bool {
         matches!(

@@ -42,7 +42,8 @@ function Invoke-ProtocolCase {
         [string[]]$Arguments,
         [int]$ExpectedExitCode,
         [string]$ExpectedEvent,
-        [switch]$ExpectError
+        [switch]$ExpectError,
+        [int]$ExpectErrorCode = 0
     )
 
     $stdoutPath = Join-Path $tempRoot ($Name + '.stdout')
@@ -67,7 +68,8 @@ function Invoke-ProtocolCase {
     $eventValid = $false
     if ($jsonValid -and $parsed.Count -gt 0) {
         if ($ExpectError) {
-            $eventValid = $parsed.Count -eq 1 -and $parsed[0].event -eq 'error'
+            $eventValid = $parsed.Count -eq 1 -and $parsed[0].event -eq 'error' `
+                -and ($ExpectErrorCode -eq 0 -or $parsed[0].code -eq $ExpectErrorCode)
         } elseif ($ExpectedEvent -eq 'list') {
             $eventValid = $parsed.Count -eq 1 -and $parsed[0].tool -eq 'dustless' -and $null -ne $parsed[0].items
         } else {
@@ -89,13 +91,27 @@ function Invoke-ProtocolCase {
 }
 
 try {
-    Invoke-ProtocolCase -Name 'list' -Arguments @('--ai', 'list') -ExpectedExitCode 0 -ExpectedEvent 'list'
-    Invoke-ProtocolCase -Name 'unknown_item' -Arguments @('--ai', 'clean', '--items', '__invalid_item__', '--dry-run') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
+    Invoke-ProtocolCase -Name 'list' -Arguments @('--ai', 'list') -ExpectedExitCode 0 -ExpectedEvent 'list'    Invoke-ProtocolCase -Name 'unknown_item' -Arguments @('--ai', 'clean', '--items', '__invalid_item__', '--dry-run') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     Invoke-ProtocolCase -Name 'invalid_budget' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--dry-run', '--budget-ms', 'not-a-number') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     # Keep the correctly spelled preview flag as a safety guard even when
     # checking an older executable that silently ignores the misspelled flag.
     Invoke-ProtocolCase -Name 'misspelled_dryrun' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--dry-run', '--dryrun') -ExpectedExitCode 2 -ExpectedEvent 'error' -ExpectError
     Invoke-ProtocolCase -Name 'progress_dry_run' -Arguments @('--ai', 'clean', '--items', 'user_temp', '--progress', '--dry-run') -ExpectedExitCode 0 -ExpectedEvent 'dry-run'
+
+    # 退出码 4（需要提权）：整批项都属系统级目录、未提权、一个字节都没清走。
+    # software_distribution 在未提权下量不到任何内容（--dry-run would_free=0），
+    # 所以这条只验证「判定 + 协议形状」，不会真的删到东西；提权 shell 里无从验证，记 skip。
+    $skippedCases = [System.Collections.Generic.List[object]]::new()
+    $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isElevated) {
+        $skippedCases.Add([pscustomobject]@{
+            name = 'clean_needs_admin'
+            skip_reason = 'elevated_shell'
+            note = 'Running elevated would turn this into a real deletion attempt; exit 4 cannot be observed here.'
+        })
+    } else {
+        Invoke-ProtocolCase -Name 'clean_needs_admin' -Arguments @('--ai', 'clean', '--items', 'software_distribution') -ExpectedExitCode 4 -ExpectedEvent 'error' -ExpectError -ExpectErrorCode 4
+    }
 
     $report = [pscustomobject]@{
         schema = 'omnisweep-ai-protocol-v1'
@@ -105,6 +121,8 @@ try {
         executable_modified_utc = (Get-Item -LiteralPath $exe).LastWriteTimeUtc.ToString('o')
         executable = $exe
         cases = $cases.ToArray()
+        skipped_cases = $skippedCases.ToArray()
+        exit4_needs_admin_verified = @($cases | Where-Object { $_.name -eq 'clean_needs_admin' -and $_.passed }).Count -eq 1
         passed = @($cases | Where-Object { -not $_.passed }).Count -eq 0
         p5_live_progress_stream_verified = $false
         note = 'The progress dry-run case verifies preview behavior only; no real clean task or live P5 progress stream was run.'

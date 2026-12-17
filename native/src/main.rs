@@ -1629,7 +1629,14 @@ fn validate_ai_arguments(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn ai_clean_exit_code(result: &clean::CleanResult) -> i32 {
+/// 退出码：0 全清 / 3 部分失败 / 4 需要提权。
+/// 4 的判定是「整批都是系统级项 + 没提权 + 一个字节都没清走」——
+/// 这不是部分失败，调用方应当换提权方式重跑，而不是当成有进展重试。
+fn ai_clean_exit_code(result: &clean::CleanResult, admin_batch: bool) -> i32 {
+    let nothing_done = result.items_cleaned == 0 && result.bytes_freed == 0;
+    if admin_batch && !clean::is_elevated() && nothing_done {
+        return 4;
+    }
     if result.skipped_locked > 0 || result.skipped_denied > 0
         || result.skipped_full > 0 || !result.errors.is_empty()
     {
@@ -2027,6 +2034,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // ── AI 接口：机器可读、固定退出码、能报预计时间 ──
     // 退出码约定：0 成功 / 2 参数错 / 3 部分失败（有占用或拒绝）/ 4 需要提权。
+    // 4 真的会产出：--ai clean 的整批项都属系统级目录（CleanOption::needs_admin）、
+    // 当前进程未提权、且一个字节都没清走时，stdout 只有一条
+    // {"event":"error","code":4,"reason":"elevation_required",...}，进程退出 4。
+    // 部分成功（清走了一部分）仍然走 3，不提权也不改判。
     // 只输出 JSON 到 stdout，不输出人类寒暄——调用方是程序，不是人。
     if let Some(position) = std::env::args().position(|a| a == "--ai") {
         let args: Vec<String> = std::env::args().collect();
@@ -2171,7 +2182,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     clean::run(&options)
                 };
-                let exit_code = ai_clean_exit_code(&result);
+                let admin_batch = options.iter().all(|option| option.needs_admin());
+                let exit_code = ai_clean_exit_code(&result, admin_batch);
+                if exit_code == 4 {
+                    // 终止事件只发一条 error：调用方读到一个 code 就知道该去提权，
+                    // 不必再分辨 done 里的 skipped_denied 是什么意思。
+                    emit_json_line(serde_json::json!({
+                        "event": "error",
+                        "code": 4,
+                        "reason": "elevation_required",
+                        "error": "整批项都是系统级目录、当前未提权，没有清理任何内容",
+                        "items": options.iter().map(|option| option_id(*option)).collect::<Vec<_>>(),
+                        "elevated": clean::is_elevated(),
+                        "skipped_denied": result.skipped_denied,
+                        "skipped_locked": result.skipped_locked,
+                        "errors": result.errors.len(),
+                    }));
+                    std::process::exit(4);
+                }
                 emit_json_line(serde_json::json!({
                     "event": "done",
                     "freed_bytes": result.bytes_freed,
