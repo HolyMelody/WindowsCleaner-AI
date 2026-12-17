@@ -10,6 +10,15 @@ param(
     [switch]$AllowDirtySource
 )
 
+# 宿主闸：ConvertFrom-Json -AsHashtable 要 PowerShell 6+。Windows PowerShell 5.1 会抛
+# "parameter cannot be found"，旧版脚本把这条异常吞成 FAILED_NOT_READY/exit 1，
+# 看上去像"产物不合规"，实际是宿主版本不对——两种失败必须能分开。
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $host_msg = '必须用 pwsh 7（PowerShell 6+）：ConvertFrom-Json -AsHashtable 在 Windows PowerShell ' + $PSVersionTable.PSVersion.ToString() + ' 上不存在。这是宿主版本问题，不代表产物不合规。'
+    [pscustomobject]@{ status = 'HOST_UNSUPPORTED'; exit_code = 2; detail = $host_msg } | ConvertTo-Json
+    exit 2
+}
+
 $ErrorActionPreference = 'Stop'
 $checks = [System.Collections.Generic.List[object]]::new()
 $warnings = [System.Collections.Generic.List[string]]::new()
