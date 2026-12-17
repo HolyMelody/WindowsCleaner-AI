@@ -1517,18 +1517,22 @@ fn start_sweep_motion(
 }
 
 // 呼吸：太极盘在 0.96–1.00 之间微颤，六秒一轮。只在首页跑，别的页不白烧 CPU。
+// 步长 0.6 s（十天为一息）：0.96→1.00 只挪 4% 的透明度，10 步每步不到 0.7%，肉眼无阶梯感，
+// 但整窗重绘从 4 Hz 降到 1.67 Hz，空闲 CPU 跟着掉一半多。
 fn start_breath(weak: slint::Weak<Shell>) {
+    const STEP_MS: u64 = 600;
+    const STEP_S: f32 = STEP_MS as f32 / 1000.0;
     let timer = Rc::new(slint::Timer::default());
     let tick = Rc::new(Cell::new(0.0f32));
     let timer_in = timer.clone();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(STEP_MS), move || {
         let _alive = &timer_in;
-        tick.set(tick.get() + 1.0);
+        tick.set(tick.get() + STEP_S);
         if let Some(ui) = weak.upgrade() {
             if ui.get_page() != 0 || ui.get_reduce_motion() {
                 return;
             }
-            let phase = (tick.get() * 0.25 / 6.0) % 1.0;
+            let phase = (tick.get() / 6.0) % 1.0;
             let s = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             ui.set_home_breath(0.96 + 0.04 * s);
         }
