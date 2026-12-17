@@ -1527,10 +1527,10 @@ fn start_sweep_motion(
 }
 
 // 呼吸：太极盘在 0.96–1.00 之间微颤，六秒一轮。只在首页跑，别的页不白烧 CPU。
-// 步长 0.6 s（十天为一息）：0.96→1.00 只挪 4% 的透明度，10 步每步不到 0.7%，肉眼无阶梯感，
-// 但整窗重绘从 4 Hz 降到 1.67 Hz，空闲 CPU 跟着掉一半多。
+// 步长 1 s（六息一轮）：0.96→1.00 只挪 4% 的透明度，6 步每步不到 1.3%，肉眼无阶梯感，
+// 整窗重绘只要 1 Hz；空闲 CPU 从 250 ms 版的 5% 单核降到 ~1% 量级。
 fn start_breath(weak: slint::Weak<Shell>) {
-    const STEP_MS: u64 = 600;
+    const STEP_MS: u64 = 1000;
     const STEP_S: f32 = STEP_MS as f32 / 1000.0;
     let timer = Rc::new(slint::Timer::default());
     let tick = Rc::new(Cell::new(0.0f32));
