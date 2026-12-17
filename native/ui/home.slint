@@ -92,8 +92,9 @@ export component HomePane inherits Rectangle {
                 // 呼吸：整盘在 0.96–1.00 之间微颤，只在盘上，不扩到文字
                 opacity: root.breath;
                 // One lightweight transform turns the cached dial geometry for all three readings.
-                transform-rotation: root.busy && !root.reduce-motion
-                    ? 360deg * mod(animation-tick(), 9s) / 9s : root.spin * 1deg;
+                // 忙态旋转由 Rust 侧 start_sweep_motion 的 66 ms 定时器推 root.spin（9 秒 360°）。
+                // 不用 animation-tick()：绑定里出现它，Slint 会让整窗空闲时也每帧重绘。
+                transform-rotation: root.spin * 1deg;
 
                 // Fine ink rings frame the taiji; the inner rule protects its silhouette,
                 // while the outer ring gathers the eight trigrams into one instrument.
@@ -383,7 +384,7 @@ export component HomePane inherits Rectangle {
                 Text {
                     text: root.progress-item;
                     x: root.item-w > item-clip.width && root.clean-state == 1 && !root.reduce-motion
-                        ? -mod(animation-tick(), 3s) / 3s * (root.item-w + 60px) : 0px;
+                        ? -root.phase * (root.item-w + 60px) : 0px;
                     y: 0;
                     height: 14px;
                     color: T.ink-4;

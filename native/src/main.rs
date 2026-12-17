@@ -1497,8 +1497,18 @@ fn start_sweep_motion(
                     0.30
                 };
                 ui.set_home_water(level);
-                // Rotation and marquee use Slint's animation clock; this worker-facing
-                // timer only updates progress and the optional water geometry.
+                // 旋转（9 秒一圈）与跑马灯（3 秒一程）原挂在 Slint 的 animation-tick() 上。
+                // Slint 的依赖分析是静态的：绑定里只要出现 animation-tick()，整条绑定每帧失效
+                // →整窗重绘，空闲也一样。改由这个 66 ms 定时器直接推 spin / phase，
+                // ui 里不再留任何 animation-tick()。
+                if ui.get_reduce_motion() {
+                    ui.set_home_spin(0.0);
+                    ui.set_home_phase(0.0);
+                } else {
+                    let t = started.elapsed().as_secs_f32();
+                    ui.set_home_spin((t / 9.0 % 1.0) * 360.0);
+                    ui.set_home_phase((t % 3.0) / 3.0);
+                }
 
                 // 水脉只给甲：别的读法不画，省一份几何
                 if ui.get_home_mode() == 0 && !ui.get_reduce_motion() {
@@ -5448,6 +5458,10 @@ fn own_window_hwnd() -> isize {
 
 fn clamp_min_window() {
     static HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    // 上一次按 DPI 算出的物理下限；0 表示还没算过。稳态每 tick 只问一次 GetWindowRect，
+    // 不碰 DPI、不碰 SetWindowPos（200 ms 永久定时器，能省的 API 都省掉）。
+    static MIN_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static MIN_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
     let mut hwnd = HWND.load(Ordering::SeqCst);
     if hwnd == 0 {
         hwnd = own_window_hwnd();
@@ -5461,10 +5475,17 @@ fn clamp_min_window() {
         if GetWindowRect(hwnd, &mut rc) == 0 {
             return;
         }
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let (cw, ch) = (MIN_W.load(Ordering::Relaxed), MIN_H.load(Ordering::Relaxed));
+        if cw > 0 && w >= cw && h >= ch {
+            return;
+        }
+        // 只有首次、被拖小、或换了显示器才会走到这里：按当前 DPI 重算下限。
         let s = dpi_scale(hwnd);
         let min_w = (MIN_WINDOW_W * s).round() as i32;
         let min_h = (MIN_WINDOW_H * s).round() as i32;
-        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        MIN_W.store(min_w, Ordering::Relaxed);
+        MIN_H.store(min_h, Ordering::Relaxed);
         if w >= min_w && h >= min_h {
             return;
         }
