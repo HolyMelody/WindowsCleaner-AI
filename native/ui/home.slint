@@ -52,7 +52,6 @@ export component HomePane inherits Rectangle {
     callback to-tray();
     callback dismiss();
 
-    // 盘的大小跟着窗口高度走：留出三分之一圆环作呼吸空间
     property <length> ts: min(378px, root.height * 0.45);
 
     VerticalLayout {
@@ -170,9 +169,18 @@ export component HomePane inherits Rectangle {
                     for m in [0, 1, 2] : Rectangle {
                         height: 36px;
                         border-radius: 18px;
-                        background: root.mode == m ? T.selected : transparent;
+                        // 四态各自有可见差：选中靠底色，悬停退一档底色，按下换描边，
+                        // 键盘焦点用 2px 主色环。禁用时整体退到 hair，不再响应悬停。
+                        background: root.busy ? (root.mode == m ? T.selected : transparent)
+                            : mode-hit.pressed ? T.selected
+                            : root.mode == m ? T.selected
+                            : mode-hit.has-hover ? T.soft : transparent;
                         border-width: mode-key.has-focus ? 2px : 1px;
-                        border-color: mode-key.has-focus ? T.accent : root.mode == m ? T.accent-hair : T.hair;
+                        border-color: root.busy ? T.hair-2
+                            : mode-key.has-focus ? T.accent
+                            : mode-hit.pressed ? T.accent
+                            : root.mode == m ? T.accent-hair
+                            : mode-hit.has-hover ? T.worn : T.hair;
                         forward-focus: mode-key;
                         accessible-role: button;
                         accessible-label: m == 0 ? "甲 · 螺旋双鱼" : (m == 1 ? "乙 · 太极八卦" : "丙 · 旋转量规");
@@ -184,7 +192,9 @@ export component HomePane inherits Rectangle {
                             width: parent.width;
                             height: parent.height;
                             text: m == 0 ? "甲 · 双鱼" : (m == 1 ? "乙 · 八卦" : "丙 · 量规");
-                            color: root.mode == m ? T.accent : T.ink-2;
+                            color: root.busy ? T.ink-4
+                                : root.mode == m ? T.accent
+                                : mode-hit.has-hover ? T.ink : T.ink-2;
                             font-family: "OmniSerif";
                             font-size: 11.5px;
                             horizontal-alignment: center;
@@ -270,7 +280,7 @@ export component HomePane inherits Rectangle {
                 border-radius: 24px;
                 border-width: sweep-key.has-focus ? 2px : 0px;
                 border-color: T.accent;
-                background: root.busy ? T.selected : sweep-hit.has-hover ? T.ink : T.accent;
+                background: root.busy ? T.selected : sweep-hit.pressed ? T.accent-2 : sweep-hit.has-hover ? T.ink : T.accent;
                 forward-focus: sweep-key;
                 accessible-role: button;
                 accessible-label: root.preview ? "拂拭预览，仅展示界面" : root.busy ? "正在拂拭" : "拂拭推荐清理项";
