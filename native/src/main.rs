@@ -2407,6 +2407,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_rules_preview(true);
         ui.set_design_preview(true);
         design_preview::wire_navigation(&ui, &args);
+        install_min_window();
         ui.set_page_name("概览 · 只读设计预览".into());
         ui.set_page(PAGE_HOME);
         fill_home(&ui);
@@ -2446,6 +2447,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_rules_preview(true);
         ui.set_design_preview(true);
         design_preview::wire_navigation(&ui, &args);
+        install_min_window();
         ui.set_page_name("规则库 · 只读预览".into());
         ui.set_page(PAGE_ZIDU);
         ui.set_zidu_tab(2);
@@ -2474,6 +2476,7 @@ fn main() -> Result<(), slint::PlatformError> {
     design_preview::configure_motion(&ui);
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
+    install_min_window();
 
     // 提权：标题栏那颗胶囊。普通权限时点它 → 放掉单实例锁 → runas 重开自己 → 本进程退出。
     // 用户点「否」时 ShellExecuteExW 返回 1223，我们把锁抢回来、在原位提示，什么都不改。
@@ -5348,6 +5351,53 @@ fn toggle_max(hwnd: isize) {
             MAXED.store(true, Ordering::SeqCst);
         }
     }
+}
+
+// ── 最小窗口尺寸：逻辑 960×620 ────────────────────────
+// Slint 1.16 的 Window 只暴露 set_size，winit 后端也没把 min-size 透出来；
+// 这里用 200 ms 一次的夹回把窗口按在下限之上（拖边框时会短暂变小，松手前就回位）。
+const MIN_WINDOW_W: f32 = 960.0;
+const MIN_WINDOW_H: f32 = 620.0;
+
+fn clamp_min_window() {
+    static HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    let mut hwnd = HWND.load(Ordering::SeqCst);
+    if hwnd == 0 {
+        hwnd = crate::tray::main_hwnd();
+        if hwnd == 0 {
+            return;
+        }
+        HWND.store(hwnd, Ordering::SeqCst);
+    }
+    unsafe {
+        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd, &mut rc) == 0 {
+            return;
+        }
+        let s = dpi_scale(hwnd);
+        let min_w = (MIN_WINDOW_W * s).round() as i32;
+        let min_h = (MIN_WINDOW_H * s).round() as i32;
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        if w >= min_w && h >= min_h {
+            return;
+        }
+        let (nw, nh) = (w.max(min_w), h.max(min_h));
+        dbg_log(&format!("[min] {w}x{h} -> {nw}x{nh} (scale {s})"));
+        SetWindowPos(hwnd, 0, rc.left, rc.top, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// 装一次就够了：第一次量到 HWND 立刻夹一次，之后每 200 ms 兜一次。
+/// 拖边框、程序化 SetWindowPos、--preview-width 之外的任何入口都会被这一层按住。
+pub(crate) fn install_min_window() {
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(200),
+        clamp_min_window,
+    );
+    // Timer 一旦析构就不再触发；这个定时器要活到进程结束。
+    Box::leak(Box::new(timer));
 }
 
 /// 自绘标题栏上的三个动作：拖动 / 最小化 / 关闭。
