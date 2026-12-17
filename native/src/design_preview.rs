@@ -127,36 +127,48 @@ pub(crate) fn wire_navigation(ui: &Shell, args: &[String]) {
 
 /// Capture the actual renderer output, without foreground input or desktop screenshots.
 /// A new BMP is required; existing files are never overwritten.
+///
+/// 软件渲染器的 `take_snapshot()` 会自己把场景重画进缓冲，不依赖「一帧画完了」的回调
+/// （只有 femtovg 会发 AfterRendering，软件渲染器不发），所以定时器到点直接取。
 pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
     let Some(path) = args.iter().position(|arg| arg == "--preview-capture")
         .and_then(|i| args.get(i + 1)).cloned() else { return; };
     let frames = args.iter().position(|arg| arg == "--preview-capture-frames")
         .and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(1).clamp(1, 4);
-    let captured = Rc::new(Cell::new(0u32));
-    let next_capture = Rc::new(Cell::new(Instant::now()));
-    let ready = Rc::new(Cell::new(false));
-    let complete = Rc::new(Cell::new(false));
-    let weak = ui.as_weak();
-    let capture_ready = ready.clone();
-    let capture_complete = complete.clone();
     let t0 = *CAP_START.get_or_init(Instant::now);
-    // FemtoVG reads the back buffer. Capture after drawing, before presentation;
-    // a timer alone can read an empty buffer after the surface has been swapped.
-    let notifier = ui.window().set_rendering_notifier(move |state, _| {
-        if trace_enabled() && matches!(state, slint::RenderingState::AfterRendering) {
-            cap_trace!(t0, "frame after-rendering ready={} captured={}", capture_ready.get(), captured.get());
+    let default_delay = if ui.get_page() == PAGE_ZIDU { 1200 } else { 400 };
+    let delay = std::env::var("DUSTLESS_PREVIEW_DELAY_MS").ok()
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(default_delay);
+    cap_trace!(t0, "scheduled delay={}ms page={}", delay, ui.get_page());
+    let finished = Rc::new(Cell::new(false));
+    capture_after(ui.as_weak(), Rc::new(path), Rc::new(Cell::new(0)), frames, delay, t0, finished.clone(), 10);
+    slint::Timer::single_shot(Duration::from_secs(20), move || {
+        if !finished.get() {
+            CAPTURE_FAILED.store(true, Ordering::Relaxed);
+            eprintln!("Preview capture timed out waiting for a rendered frame");
+            let _ = slint::quit_event_loop();
         }
-        if !matches!(state, slint::RenderingState::AfterRendering)
-            || !capture_ready.get() || capture_complete.get()
-            || Instant::now() < next_capture.get() { return; }
-        let frame_path = if captured.get() == 0 { std::path::PathBuf::from(&path) }
+    });
+}
+
+fn capture_after(
+    weak: slint::Weak<Shell>,
+    path: Rc<String>,
+    captured: Rc<Cell<u32>>,
+    frames: u32,
+    delay_ms: u64,
+    t0: Instant,
+    finished: Rc<Cell<bool>>,
+    retries_left: u32,
+) {
+    slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+        let frame_path = if captured.get() == 0 { std::path::PathBuf::from(path.as_str()) }
             else {
-                let base = std::path::Path::new(&path);
+                let base = std::path::Path::new(path.as_str());
                 base.with_file_name(format!("{}.frame-{:03}.bmp",
                     base.file_stem().unwrap_or_default().to_string_lossy(), captured.get() + 1))
             };
-        cap_trace!(t0, "snapshot start");
         let result = weak.upgrade().ok_or_else(|| "preview window closed".to_string())
             .and_then(|ui| ui.window().take_snapshot().map_err(|error| error.to_string()))
             .and_then(|pixels| {
@@ -165,44 +177,29 @@ pub(crate) fn schedule_capture(ui: &Shell, args: &[String]) {
                 }
                 write_bitmap(&frame_path.to_string_lossy(), &pixels).map_err(|error| error.to_string())
             });
-        cap_trace!(t0, "write done ok={}", result.is_ok());
-        if let Err(error) = result {
-            CAPTURE_FAILED.store(true, Ordering::Relaxed);
-            eprintln!("Preview capture failed: {error}");
-            capture_complete.set(true);
-        } else {
-            captured.set(captured.get() + 1);
-            capture_complete.set(captured.get() >= frames);
-            next_capture.set(Instant::now() + Duration::from_millis(700));
-        }
-        if capture_complete.get() {
-            cap_trace!(t0, "quit_event_loop");
-            let _ = slint::quit_event_loop();
-        }
-        else {
-            let weak = weak.clone();
-            slint::Timer::single_shot(Duration::from_millis(720), move || {
-                if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
-            });
-        }
-    });
-    if let Err(error) = notifier {
-        CAPTURE_FAILED.store(true, Ordering::Relaxed);
-        eprintln!("Preview capture notifier failed: {error}");
-    }
-    let weak = ui.as_weak();
-    let delay = if ui.get_page() == PAGE_ZIDU { 5000 } else { 1400 };
-    cap_trace!(t0, "scheduled delay={}ms page={}", delay, ui.get_page());
-    slint::Timer::single_shot(Duration::from_millis(delay), move || {
-        ready.set(true);
-        cap_trace!(t0, "delay elapsed, request_redraw");
-        if let Some(ui) = weak.upgrade() { ui.window().request_redraw(); }
-    });
-    slint::Timer::single_shot(Duration::from_secs(20), move || {
-        if !complete.get() {
-            CAPTURE_FAILED.store(true, Ordering::Relaxed);
-            eprintln!("Preview capture timed out waiting for a rendered frame");
-            let _ = slint::quit_event_loop();
+        cap_trace!(t0, "snapshot write ok={}", result.is_ok());
+        match result {
+            Err(error) if retries_left > 0 => {
+                // 窗口还没摆好 / 还没画过：再等 200 ms 重试（最多 10 次）。
+                cap_trace!(t0, "snapshot retry ({retries_left} left): {error}");
+                capture_after(weak, path, captured, frames, 200, t0, finished, retries_left - 1);
+            }
+            Err(error) => {
+                CAPTURE_FAILED.store(true, Ordering::Relaxed);
+                eprintln!("Preview capture failed: {error}");
+                finished.set(true);
+                let _ = slint::quit_event_loop();
+            }
+            Ok(()) => {
+                captured.set(captured.get() + 1);
+                if captured.get() >= frames {
+                    finished.set(true);
+                    cap_trace!(t0, "quit_event_loop");
+                    let _ = slint::quit_event_loop();
+                } else {
+                    capture_after(weak, path, captured, frames, 700, t0, finished, retries_left);
+                }
+            }
         }
     });
 }

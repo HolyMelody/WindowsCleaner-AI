@@ -1894,6 +1894,19 @@ mod zidu_rule_selection_tests {
     }
 }
 
+/// 用 Slint 的软件渲染器，而不是默认的 femtovg/GL 后端。
+/// 实测（本机 release-fast，同尺寸）：GL 后端的工作集随窗口尺寸涨——960×620 132MB、1200×800 148MB、
+/// 1600×1000 169MB（私有 67MB）；软件渲染只要 35–42MB（私有 17–21MB）、线程 14–15、句柄 265–279。
+/// 必须在第一次创建窗口（Shell::new）之前调；只能选一次。
+fn select_software_renderer() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Err(error) = slint::BackendSelector::new().renderer_name("software".into()).select() {
+            eprintln!("software renderer unavailable, falling back to default: {error}");
+        }
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     validate_ai_arguments(&args).unwrap_or_else(|error| ai_argument_error(error));
@@ -2462,6 +2475,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // 第二个实例不做任何事：把已有窗口顶到前台后退出
     // Isolated, read-only home design preview. It has no cleaning/navigation callbacks.
     if args.iter().any(|arg| arg == "--home-preview") {
+        select_software_renderer();
         let ui = Shell::new()?;
         design_preview::configure_motion(&ui);
         ui.set_rules_preview(true);
@@ -2502,6 +2516,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Isolated, read-only UI review. It has no scan/run/file-mutation callbacks
     // and does not contend with the user's running production instance.
     if args.iter().any(|arg| arg == "--rules-preview" || arg == "--disk-preview") {
+        select_software_renderer();
         let ui = Shell::new()?;
         design_preview::configure_motion(&ui);
         ui.set_rules_preview(true);
@@ -2532,6 +2547,7 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    select_software_renderer();
     let ui = Shell::new()?;
     design_preview::configure_motion(&ui);
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
