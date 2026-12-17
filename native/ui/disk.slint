@@ -275,7 +275,8 @@ export component DiskPane inherits Rectangle {
                         for row[i] in root.rows : Rectangle {
                             height: 46px;
                             border-radius: 15px;
-                            background: row.checked && !row.danger ? T.selected : hit.has-hover && !row.danger ? T.hair-2 : transparent;
+                            // 清理进行中整行不再变色：此时点击已被忽略，悬停高亮会给出「还能点」的错觉
+                            background: row.checked && !row.danger ? T.selected : (hit.has-hover && !row.danger && !root.busy ? T.hair-2 : transparent);
 
                             HorizontalLayout {
                                 width: parent.width;
