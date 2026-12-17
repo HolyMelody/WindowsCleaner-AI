@@ -88,11 +88,11 @@ struct View {
 }
 thread_local! { static VIEW: RefCell<View> = RefCell::new(View::default()); }
 pub(crate) fn cached_paths() -> Vec<custom_paths::CustomPath> {
-    PATHS.lock().unwrap().clone()
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 pub(crate) fn reload_paths() {
     let paths = custom_paths::load();
-    *PATHS.lock().unwrap() = paths;
+    *PATHS.lock().unwrap_or_else(|e| e.into_inner()) = paths;
 }
 pub(crate) fn cancel_flag() -> Arc<AtomicBool> {
     CANCEL
@@ -100,36 +100,36 @@ pub(crate) fn cancel_flag() -> Arc<AtomicBool> {
         .clone()
 }
 pub(crate) fn set_progress(p: Option<Arc<progress::Progress>>) {
-    *RUN_PROGRESS.lock().unwrap() = p;
+    *RUN_PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = p;
 }
 pub(crate) fn clear_aggregate() {
-    *OWNER_INDEX.lock().unwrap() = None;
+    *OWNER_INDEX.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 pub(crate) fn clear_timestamp() {
     INVALIDATED.store(false, Ordering::Relaxed);
-    *MEASURED_AT.lock().unwrap() = None;
+    *MEASURED_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 pub(crate) fn mark_measured() {
-    let _guard = MEASUREMENT_GATE.lock().unwrap();
+    let _guard = MEASUREMENT_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if INVALIDATED.load(Ordering::Relaxed) {
         discard_sizes();
     } else {
-        *MEASURED_AT.lock().unwrap() = Some(Instant::now());
+        *MEASURED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
 }
 fn discard_sizes() {
-    *MEASURED_AT.lock().unwrap() = None;
+    *MEASURED_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     ZIDU_MEASURED.store(false, Ordering::Relaxed);
     ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed);
-    zidu_rule_sizes().lock().unwrap().clear();
+    zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clear();
     clear_aggregate();
-    zidu_sizes().lock().unwrap().clear();
-    for tool in zidu_tools_state().lock().unwrap().iter_mut() {
+    zidu_sizes().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    for tool in zidu_tools_state().lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
         tool.bytes = 0;
     }
 }
 pub(crate) fn invalidate_measurement() {
-    let _guard = MEASUREMENT_GATE.lock().unwrap();
+    let _guard = MEASUREMENT_GATE.lock().unwrap_or_else(|e| e.into_inner());
     INVALIDATED.store(true, Ordering::Relaxed);
     cancel_flag().store(true, Ordering::Relaxed);
     discard_sizes();
@@ -238,8 +238,8 @@ fn make_items(tools: &[ai_tools::Tool], inventory: &app_inventory::Inventory) ->
     out
 }
 fn all_checks() -> HashMap<String, bool> {
-    let mut checks = zidu_rules_state().lock().unwrap().clone();
-    let ai = zidu_ai_check().lock().unwrap().clone();
+    let mut checks = zidu_rules_state().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let ai = zidu_ai_check().lock().unwrap_or_else(|e| e.into_inner()).clone();
     for item in items() {
         if let Source::Ai(id) = item.source {
             checks.insert(item.id.clone(), *ai.get(&id).unwrap_or(&false));
@@ -262,14 +262,14 @@ fn set_checked(item: &Item, on: bool) {
                 .insert(item.id.clone(), on);
         }
         Source::Ai(id) => {
-            zidu_ai_check().lock().unwrap().insert(id, on);
+            zidu_ai_check().lock().unwrap_or_else(|e| e.into_inner()).insert(id, on);
         }
         Source::Evidence => {}
     }
 }
 pub(crate) fn toggle_key(id: &str) {
     if let Some(path_id) = id.strip_prefix("path:") {
-        let mut checks = zidu_path_checks().lock().unwrap();
+        let mut checks = zidu_path_checks().lock().unwrap_or_else(|e| e.into_inner());
         let on = !checks.get(path_id).copied().unwrap_or(true);
         checks.insert(path_id.into(), on);
         return;
@@ -281,7 +281,7 @@ pub(crate) fn toggle_key(id: &str) {
 pub(crate) fn measurement_plan(cancel: Arc<AtomicBool>) -> file_cleanup::CleanupPlan {
     let mut plan = file_cleanup::CleanupPlan::default();
     plan.set_cancel(cancel.clone());
-    let tools = zidu_tools_state().lock().unwrap().clone();
+    let tools = zidu_tools_state().lock().unwrap_or_else(|e| e.into_inner()).clone();
     for item in items().iter().filter(|i| !i.disabled) {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -322,11 +322,11 @@ pub(crate) fn measurement_plan(cancel: Arc<AtomicBool>) -> file_cleanup::Cleanup
     plan
 }
 pub(crate) fn publish_measurement(report: &file_cleanup::OwnerMeasure) {
-    let _guard = MEASUREMENT_GATE.lock().unwrap();
+    let _guard = MEASUREMENT_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if INVALIDATED.load(Ordering::Relaxed) {
         return;
     }
-    let mut sizes = zidu_rule_sizes().lock().unwrap();
+    let mut sizes = zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner());
     for item in items().iter().filter(|i| !i.disabled) {
         sizes.insert(
             item.id.clone(),
@@ -334,7 +334,7 @@ pub(crate) fn publish_measurement(report: &file_cleanup::OwnerMeasure) {
         );
     }
     drop(sizes);
-    let mut tools = zidu_tools_state().lock().unwrap();
+    let mut tools = zidu_tools_state().lock().unwrap_or_else(|e| e.into_inner());
     for item in items() {
         if let Source::Ai(id) = item.source {
             if let Some(t) = tools.iter_mut().find(|t| t.id == id) {
@@ -344,8 +344,8 @@ pub(crate) fn publish_measurement(report: &file_cleanup::OwnerMeasure) {
     }
     drop(tools);
     let owner_index = Arc::new(OwnerIndex::from_sets(&report.owner_sets));
-    *OWNER_INDEX.lock().unwrap() = Some(owner_index);
-    *SCAN_NOTE.lock().unwrap() = format!(
+    *OWNER_INDEX.lock().unwrap_or_else(|e| e.into_inner()) = Some(owner_index);
+    *SCAN_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = format!(
         "扫描范围 {}/{} · 匹配 {} 个文件 · {} 处未完整",
         report.roots_done, report.roots_total, report.files, report.skipped
     );
@@ -430,7 +430,7 @@ pub(crate) fn wire(ui: &Shell) {
                 let supported = items().iter().filter(|i| !i.disabled).count();
                 let blocked = items().iter().filter(|i| i.disabled && !matches!(i.source, Source::Evidence)).count();
                 ui.set_zidu_detail_title("扫描覆盖与计量口径".into());
-                ui.set_zidu_detail_text(format!("{}\n启用范围 {supported} 项；限制不受支持的规则 {blocked} 项。\n全部发现：受支持的应用规则和 AI 缓存范围，按文件路径去重。不是应用安装大小，也不是全盘垃圾总量。\n建议清理：仅低风险且语义已核实的缓存规则。其他数据需手动确认。\n自定义路径单独计量，和应用范围可能重叠，汇总标为估算。\n扫描可停止；权限错误、深度限制等会标部分结果，不把未知当成零。快照五分钟后过期。\n未按文件硬链接身份去重；逻辑文件字节不保证等于实际释放的磁盘空间。\n没有可靠的使用时间数据，不显示多久未用，也不据此推荐删除。", SCAN_NOTE.lock().unwrap()).into());
+                ui.set_zidu_detail_text(format!("{}\n启用范围 {supported} 项；限制不受支持的规则 {blocked} 项。\n全部发现：受支持的应用规则和 AI 缓存范围，按文件路径去重。不是应用安装大小，也不是全盘垃圾总量。\n建议清理：仅低风险且语义已核实的缓存规则。其他数据需手动确认。\n自定义路径单独计量，和应用范围可能重叠，汇总标为估算。\n扫描可停止；权限错误、深度限制等会标部分结果，不把未知当成零。快照五分钟后过期。\n未按文件硬链接身份去重；逻辑文件字节不保证等于实际释放的磁盘空间。\n没有可靠的使用时间数据，不显示多久未用，也不据此推荐删除。", SCAN_NOTE.lock().unwrap_or_else(|e| e.into_inner())).into());
             } else if let Some(item) = items().iter().find(|i| i.id == id.as_str()) {
                 ui.set_zidu_detail_title(format!("{} · {}", item.app, item.title).into());
                 ui.set_zidu_detail_text(format!("{}\n{}\n{}\n\n{}", item.installation, item.note, item.impact, item.details).into());
@@ -446,7 +446,9 @@ pub(crate) fn wire(ui: &Shell) {
     let weak = ui.as_weak();
     ui.on_zidu_cancel(move || {
         cancel_flag().store(true, Ordering::Relaxed);
-        if let Some(p) = RUN_PROGRESS.lock().unwrap().as_ref() {
+        // 先把 Arc 克隆出来再释放锁：guard 不跨 p.cancel() 调用，持锁 panic 也不会毒化 RUN_PROGRESS。
+        let progress = RUN_PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(p) = progress.as_ref() {
             p.cancel();
         }
         if let Some(ui) = weak.upgrade() {
@@ -472,7 +474,7 @@ pub(crate) fn wire(ui: &Shell) {
     std::thread::spawn(move || {
         reload_paths();
         let tools = std::panic::catch_unwind(ai_tools::list).unwrap_or_default();
-        *zidu_tools_state().lock().unwrap() = tools.clone();
+        *zidu_tools_state().lock().unwrap_or_else(|e| e.into_inner()) = tools.clone();
         let _ = winapp2::catalog();
         let _ = BUILTINS.set(apps::list_application_caches());
         let inventory = std::panic::catch_unwind(app_inventory::discover).unwrap_or_default();
@@ -555,7 +557,7 @@ pub(crate) fn select_filtered(ui: &Shell) {
         return;
     }
     let mut checks = all_checks();
-    let sizes = zidu_rule_sizes().lock().unwrap().clone();
+    let sizes = zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let query = ui.get_zidu_rule_search().to_lowercase();
     let source = filter_items(
         items(),
@@ -584,7 +586,7 @@ pub(crate) fn select_all_recommended(ui: &Shell) {
         return;
     }
     let mut checks = all_checks();
-    let sizes = zidu_rule_sizes().lock().unwrap().clone();
+    let sizes = zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let all = items();
     let refs: Vec<_> = all.iter().collect();
     let eligible = bulk_candidates(&refs, &sizes, true);
@@ -651,7 +653,7 @@ pub(crate) fn render(ui: &Shell, paths: u64, _ai: u64, count: i32, partial: bool
 pub(crate) fn selected_bytes() -> u64 {
     let checks = all_checks();
     let group: Vec<_> = items().iter().filter(|i| checked(i, &checks)).collect();
-    let index = OWNER_INDEX.lock().unwrap().clone();
+    let index = OWNER_INDEX.lock().unwrap_or_else(|e| e.into_inner()).clone();
     index.as_deref().map_or(0, |index| amount(&group, index))
 }
 fn measurement_is_fresh() -> bool {
@@ -673,8 +675,8 @@ pub(crate) fn refresh(ui: &Shell) {
     let complete = ZIDU_RULE_SCAN_COMPLETE.load(Ordering::Relaxed) && !ui.get_zidu_measuring();
     ui.set_zidu_recommendations_ready(measured && complete && !ui.get_zidu_busy());
     let checks = all_checks();
-    let sizes = zidu_rule_sizes().lock().unwrap().clone();
-    let index = OWNER_INDEX.lock().unwrap().clone().unwrap_or_default();
+    let sizes = zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let index = OWNER_INDEX.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let (query, closed, extras) = VIEW.with(|v| {
         let v = v.borrow();
         (v.search.clone(), v.closed.clone(), v.extras)
@@ -697,13 +699,13 @@ pub(crate) fn refresh(ui: &Shell) {
     ui.set_zidu_measure_state(if expired {
         "结果已过期，请重新扫描".into()
     } else if ui.get_zidu_measuring() {
-        format!("正在扫描 · {}", SCAN_NOTE.lock().unwrap()).into()
+        format!("正在扫描 · {}", SCAN_NOTE.lock().unwrap_or_else(|e| e.into_inner())).into()
     } else if !measured {
         "尚未扫描 · 数量代表识别范围，不是可清空间".into()
     } else if complete {
-        format!("应用范围扫描完成 · {}", SCAN_NOTE.lock().unwrap()).into()
+        format!("应用范围扫描完成 · {}", SCAN_NOTE.lock().unwrap_or_else(|e| e.into_inner())).into()
     } else {
-        format!("部分结果 · {}", SCAN_NOTE.lock().unwrap()).into()
+        format!("部分结果 · {}", SCAN_NOTE.lock().unwrap_or_else(|e| e.into_inner())).into()
     });
     let mode = ui.get_zidu_library_view();
     // The selected view is global: no hidden category or search can conceal pending work.
@@ -894,8 +896,8 @@ pub(crate) fn refresh(ui: &Shell) {
         r.title = format!("{} · {}", i.app, i.title).into();
         review.push(r);
     }
-    let path_checks = zidu_path_checks().lock().unwrap().clone();
-    let path_sizes = zidu_sizes().lock().unwrap().clone();
+    let path_checks = zidu_path_checks().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let path_sizes = zidu_sizes().lock().unwrap_or_else(|e| e.into_inner()).clone();
     for p in cached_paths()
         .iter()
         .filter(|p| path_checks.get(&p.id).copied().unwrap_or(true))
@@ -1084,7 +1086,7 @@ mod tests {
 /// Existing recycle/manifest service accepts these cache groups just like AI cache groups.
 pub(crate) fn selected_builtin_tools() -> Vec<ai_tools::Tool> {
     let checks = all_checks();
-    let sizes = zidu_rule_sizes().lock().unwrap().clone();
+    let sizes = zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clone();
     items()
         .iter()
         .filter_map(|item| {

@@ -259,7 +259,7 @@ fn run(args: &[String], mode: &str) -> io::Result<bool> {
             let snapshot = reader_bus.snapshot();
             let elapsed = started.elapsed().as_secs_f64();
             record(&reader_out, ctx, crate::progress_json(&snapshot, (elapsed * 1000.0) as u128))?;
-            reader_samples.lock().unwrap().push((elapsed,snapshot.done_items,snapshot.eta_low,snapshot.eta_high));
+            reader_samples.lock().unwrap_or_else(|e| e.into_inner()).push((elapsed,snapshot.done_items,snapshot.eta_low,snapshot.eta_high));
             std::thread::sleep(Duration::from_millis(250));
         }
         Ok(())
@@ -292,7 +292,7 @@ fn run(args: &[String], mode: &str) -> io::Result<bool> {
         record(&out, ctx, json!({"event":"recycle-smoke","product_route":"send_to_bin","ok":result.moved,"fail":result.failed,"sys_ms":elapsed*1000.0,"per_item_ms":elapsed*1000.0,"bin_delta":bin_delta,"restore_verified":restored,"pass":pass,"backup_path":backup_root,"environment":environment()}))?;
         return Ok(pass);
     }
-    let sample = samples.lock().unwrap().iter().find(|(_,done,_,_)| *done >= n * 30 / 100).copied();
+    let sample = samples.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_,done,_,_)| *done >= n * 30 / 100).copied();
     let error = sample.and_then(|(at,_,lo,hi)| {
         let remaining = elapsed - at;
         Some((((lo? as f64 + hi? as f64)/2.0 - remaining)/remaining).abs())

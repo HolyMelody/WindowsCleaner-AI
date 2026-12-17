@@ -53,14 +53,14 @@ static P_PHASE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 fn p_begin(total: usize) {
     P_DONE.store(0, std::sync::atomic::Ordering::SeqCst);
     P_TOTAL.store(total, std::sync::atomic::Ordering::SeqCst);
-    *P_START.lock().unwrap() = Some(std::time::Instant::now());
-    *P_PHASE_AT.lock().unwrap() = Some(std::time::Instant::now());
+    *P_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    *P_PHASE_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
 }
 
 fn p_end() {
     P_TOTAL.store(0, std::sync::atomic::Ordering::SeqCst);
-    *P_START.lock().unwrap() = None;
-    *P_PHASE_AT.lock().unwrap() = None;
+    *P_START.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *P_PHASE_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// 界面每 250 ms 取一次。None 表示没在扫。
@@ -72,8 +72,8 @@ pub fn progress_text() -> Option<String> {
         return None;
     }
     let done = P_DONE.load(std::sync::atomic::Ordering::SeqCst);
-    let start = P_START.lock().unwrap().unwrap_or_else(std::time::Instant::now);
-    let at = P_PHASE_AT.lock().unwrap().unwrap_or(start);
+    let start = P_START.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(std::time::Instant::now);
+    let at = P_PHASE_AT.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(start);
     let elapsed = start.elapsed().as_secs_f32();
     let here = at.elapsed().as_secs_f32();
     let idx = done.min(total - 1);
@@ -127,7 +127,7 @@ pub fn all(_budget_ms: u64, fresh: bool) -> Outcome {
         ("comm", COMM_MS),
         ("dev", DEV_MS),
     ] {
-        *P_PHASE_AT.lock().unwrap() = Some(std::time::Instant::now());
+        *P_PHASE_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         let t0 = std::time::Instant::now();
         let mut budget = Budget::new(ms);
         let got = match name {

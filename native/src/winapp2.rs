@@ -436,10 +436,33 @@ pub(crate) fn append_file_rules_group(
     plan: &mut CleanupPlan,
     group: Option<usize>,
 ) -> Vec<(String, String)> {
+    append_file_rules_group_until(plan, group, None).0
+}
+
+/// 带截止时刻的挂载：规则库挂载本身要花时间（解析 1.4 MB INI 后的逐条 canonicalize），
+/// 预算紧时不能先把预算花光在这里。返回 (registry_keys, complete)，complete=false 表示没挂全。
+pub(crate) fn append_file_rules_group_within(
+    plan: &mut CleanupPlan,
+    group: Option<usize>,
+    deadline: std::time::Instant,
+) -> (Vec<(String, String)>, bool) {
+    append_file_rules_group_until(plan, group, Some(deadline))
+}
+
+fn append_file_rules_group_until(
+    plan: &mut CleanupPlan,
+    group: Option<usize>,
+    deadline: Option<std::time::Instant>,
+) -> (Vec<(String, String)>, bool) {
     let mut registry_keys = Vec::new();
+    let mut complete = true;
     for entry in detected_entries().iter().filter(|entry| entry.unsupported.is_empty()) {
+        if deadline.is_some_and(|at| std::time::Instant::now() > at) {
+            complete = false;
+            break;
+        }
         if let Some(want) = group {
-            if group_of(&entry) != want {
+            if group_of(entry) != want {
                 continue;
             }
         }
@@ -448,7 +471,7 @@ pub(crate) fn append_file_rules_group(
         }
         registry_keys.extend(entry.reg_keys.iter().cloned());
     }
-    registry_keys
+    (registry_keys, complete)
 }
 
 pub(crate) fn clean_registry_keys(keys: &[(String, String)]) {

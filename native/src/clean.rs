@@ -782,12 +782,29 @@ pub fn measure(option: CleanOption) -> u64 {
 
 /// 带时间预算的量体积：界面逐项填行，一项最多占这么久。
 pub fn measure_within(option: CleanOption, budget: std::time::Duration) -> u64 {
+    measure_within_report(option, budget).0
+}
+
+/// 带截止时刻的量体积，并如实报告数字是不是下界：返回 (bytes, complete)。
+/// complete=false 的三种来源都算：规则没挂全（Winapp2 规则库挂到一半预算到点）、
+/// 目录没走完（预算到点）、或规则本身结构上量不全（整盘规则、受保护目录）。
+/// `--ai scan` 用它给每一项标 `truncated`，不再把截断值当完整值静默报出去。
+pub fn measure_within_report(option: CleanOption, budget: std::time::Duration) -> (u64, bool) {
     if option == CleanOption::RecycleBin {
-        return recycle_bin_size();
+        return (recycle_bin_size(), true);
     }
+    let deadline = std::time::Instant::now() + budget;
     let mut plan = CleanupPlan::default();
-    append_rules_for(&mut plan, option);
-    plan.measure_within(budget)
+    let built_complete = match winapp2_group(option) {
+        Some(group) => crate::winapp2::append_file_rules_group_within(&mut plan, group, deadline).1,
+        None => {
+            append_rules_for(&mut plan, option);
+            true
+        }
+    };
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let (bytes, walked_complete) = plan.measure_within_report(remaining);
+    (bytes, built_complete && walked_complete)
 }
 
 pub fn quick_options() -> &'static [CleanOption] {

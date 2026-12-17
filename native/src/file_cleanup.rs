@@ -1533,7 +1533,7 @@ mod tests {
         let visits = Mutex::new(HashMap::<PathBuf, usize>::new());
         let result = plan.run_observed(
             &|path| {
-                *visits.lock().unwrap().entry(path_key(path)).or_default() += 1;
+                *visits.lock().unwrap_or_else(|e| e.into_inner()).entry(path_key(path)).or_default() += 1;
             },
             &|_, _| {},
         );
@@ -1652,7 +1652,7 @@ mod tests {
         let deleting = Mutex::new(std::collections::HashSet::new());
         let called = std::sync::atomic::AtomicUsize::new(0);
         let result = plan.run_observed(&|_| {}, &|_, _| {
-            deleting.lock().unwrap().insert(std::thread::current().id());
+            deleting.lock().unwrap_or_else(|e| e.into_inner()).insert(std::thread::current().id());
             called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -1699,7 +1699,7 @@ mod tests {
         // The target assertion is about not following a junction; the fixture is direct-only.
         plan.set_direct(true);
         let result = plan.run_observed(
-            &|path| visits.lock().unwrap().push(path.to_path_buf()),
+            &|path| visits.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_path_buf()),
             &|_, _| {},
         );
         assert!(result.errors.is_empty(), "{:?}", result.errors);

@@ -241,7 +241,7 @@ mod tests {
         let (mut object, state) = fixture();
         let status = unsafe { pre_delete(&mut object, 0, std::ptr::null_mut()) };
         assert_eq!(status, E_ABORT);
-        let state = state.lock().unwrap();
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(state.pre_seen);
         assert!(state.vetoed);
     }
@@ -253,7 +253,7 @@ mod tests {
             pre_delete(&mut object, TSF_DELETE_RECYCLE_IF_POSSIBLE, std::ptr::null_mut())
         };
         assert_eq!(status, 0);
-        let state = state.lock().unwrap();
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(state.pre_seen);
         assert!(!state.vetoed);
     }
@@ -265,7 +265,7 @@ mod tests {
             post_delete(&mut object, 0, std::ptr::null_mut(), 0, std::ptr::null_mut())
         };
         assert_eq!(status, E_FAIL);
-        let state = state.lock().unwrap();
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(state.post_seen);
         assert_eq!(state.delete_result, 0);
         assert!(state.payload.is_none());

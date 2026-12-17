@@ -1059,9 +1059,9 @@ fn wire_zidu(ui: &Shell) {
             let cancel = rule_library::cancel_flag();
             cancel.store(false, Ordering::Relaxed);
             rule_library::clear_timestamp();
-            zidu_rule_sizes().lock().unwrap().clear();
+            zidu_rule_sizes().lock().unwrap_or_else(|e| e.into_inner()).clear();
             rule_library::clear_aggregate();
-            zidu_sizes().lock().unwrap().clear();
+            zidu_sizes().lock().unwrap_or_else(|e| e.into_inner()).clear();
             ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed);
             ZIDU_RULE_SCANNING.store(true, Ordering::Relaxed);
             ZIDU_MEASURED.store(false, Ordering::Relaxed);
@@ -1082,7 +1082,7 @@ fn wire_zidu(ui: &Shell) {
                     rule_library::queue_refresh(weak2.clone(), "正在测量自定义路径", 0.65);
                     if !list.is_empty() && !cancel.load(Ordering::Relaxed) {
                         let report = custom_paths::scan_with_cancel(&list, Duration::from_secs(45), Some(&cancel));
-                        let mut sizes = zidu_sizes().lock().unwrap();
+                        let mut sizes = zidu_sizes().lock().unwrap_or_else(|e| e.into_inner());
                         for item in report.items {
                             if let Some(cp) = list.iter().find(|cp| cp.path.eq_ignore_ascii_case(&item.path)) { sizes.insert(cp.id.clone(), item.bytes); }
                         }
@@ -1252,7 +1252,7 @@ fn wire_zidu(ui: &Shell) {
                 rule_library::clear_aggregate();
                 ZIDU_RULE_SCAN_COMPLETE.store(false, Ordering::Relaxed);
                 ZIDU_MEASURED.store(false, Ordering::Relaxed);
-                for tool in zidu_tools_state().lock().unwrap().iter_mut() { tool.bytes = 0; }
+                for tool in zidu_tools_state().lock().unwrap_or_else(|e| e.into_inner()).iter_mut() { tool.bytes = 0; }
                 rule_library::set_progress(None);
                 let spent = started_at.elapsed().as_secs();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -1711,6 +1711,22 @@ mod ai_protocol_tests {
     }
 
     #[test]
+    fn scan_measurement_reports_truncation_instead_of_silently_smaller_numbers() {
+        // 零预算 = 截止时刻就是现在：一项都不能量，结果必须是 0 且 complete=false（→ truncated:true）。
+        let (bytes, complete) =
+            clean::measure_within_report(clean::CleanOption::UserTemp, std::time::Duration::ZERO);
+        assert_eq!(bytes, 0);
+        assert!(!complete);
+        // 危险项清单不允许被 --ai clean 放行：这里锁死哪些项属于「必须人工确认」。
+        for option in [clean::CleanOption::RecycleBin, clean::CleanOption::RestorePoints, clean::CleanOption::Hibernation, clean::CleanOption::SystemLeftovers] {
+            assert!(option.danger(), "{option:?}");
+        }
+        for option in [clean::CleanOption::UserTemp, clean::CleanOption::Prefetch, clean::CleanOption::Defender] {
+            assert!(!option.danger(), "{option:?}");
+        }
+    }
+
+    #[test]
     fn skipped_cleanup_items_are_partial_failure() {
         let mut result = clean::CleanResult::new();
         assert_eq!(ai_clean_exit_code(&result, false), 0);
@@ -2079,10 +2095,11 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // ── AI 接口：机器可读、固定退出码、能报预计时间 ──
     // 退出码约定：0 成功 / 2 参数错 / 3 部分失败（有占用或拒绝）/ 4 需要提权。
-    // 4 真的会产出：--ai clean 的整批项都属系统级目录（CleanOption::needs_admin）、
-    // 当前进程未提权、且一个字节都没清走时，stdout 只有一条
-    // {"event":"error","code":4,"reason":"elevation_required",...}，进程退出 4。
-    // 部分成功（清走了一部分）仍然走 3，不提权也不改判。
+    // 4 的触发：--ai clean 的整批项都属系统级目录（CleanOption::needs_admin）、当前进程未提权
+    // → 在动任何目录之前直接产出唯一一条
+    // {"event":"error","code":4,"reason":"elevation_required",...}，进程退出 4，不试删（见 clean 分支）。
+    // 混合批（含用户级项）照常执行，删掉一部分或全部失败都走 3 / 0，不提权也不改判。
+    // 危险项（danger()：还原点 / 休眠文件 / 回收站 / 系统残留）在 clean 分支一律 exit 2 拒绝。
     // 只输出 JSON 到 stdout，不输出人类寒暄——调用方是程序，不是人。
     if let Some(position) = std::env::args().position(|a| a == "--ai") {
         let args: Vec<String> = std::env::args().collect();
@@ -2122,14 +2139,31 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
             }
             "scan" => {
+                // --budget-ms 现在是整条 scan 的总墙钟预算：所有项共享同一个截止时刻。
+                // 以前的写法是每项各拿一份完整预算（20 项 × 200 ms + Winapp2 规则挂载 ≈ 26 s），
+                // 调用方按 budget_ms 设超时会被误杀。量不完的项 bytes 只是下界，逐项标 truncated。
                 let budget = parse_ai_budget_ms(&args).unwrap_or_else(|error| ai_argument_error(error));
+                let started = std::time::Instant::now();
+                let deadline = started + std::time::Duration::from_millis(budget);
                 let mut rows = Vec::new();
                 let mut total = 0u64;
+                let mut budget_exhausted = false;
+                let mut any_truncated = false;
                 for option in clean::quick_options() {
-                    let bytes = clean::measure_within(
-                        *option,
-                        std::time::Duration::from_millis(budget),
-                    );
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let (bytes, complete) = if remaining.is_zero() {
+                        // 预算已用尽：不再进这一项（不进目录、也不挂规则库），如实报 0 + truncated。
+                        budget_exhausted = true;
+                        (0, false)
+                    } else {
+                        clean::measure_within_report(*option, remaining)
+                    };
+                    if !complete {
+                        any_truncated = true;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        budget_exhausted = true;
+                    }
                     total += bytes;
                     // 件数这时还不知道，按 64 KB 中位估。预测一律标低置信并写明依据，
                     // 不把实验室系数伪装成实测值（论文 7.7 的条件二）。
@@ -2142,6 +2176,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         "predicted_ms": (est_files as f64 * 3.1).round() as u64,
                         "confidence": "low",
                         "basis": "3.1 ms/件（逐件进回收站，4000 件实测中位）",
+                        "truncated": !complete,
                     }));
                 }
                 println!(
@@ -2150,6 +2185,9 @@ fn main() -> Result<(), slint::PlatformError> {
                         "event": "scan",
                         "total_bytes": total,
                         "budget_ms": budget,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                        "budget_exhausted": budget_exhausted,
+                        "truncated": any_truncated,
                         "items": rows,
                     })
                 );
@@ -2174,6 +2212,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 {
                     ai_argument_error("winapp2 cannot be combined with its categories");
                 }
+                // 危险项（还原点 / 休眠文件 / 回收站 / 系统残留）在图形界面里必须由人当场确认，
+                // `clean.rs` 的 is_dangerous() 也写明「自动清理一律跳过」。命令行没有确认通道，
+                // 一律拒绝（exit 2），--dry-run 也不放行，免得调用方把「预览」当擦边通道。
+                let dangerous: Vec<String> = options
+                    .iter()
+                    .copied()
+                    .filter(|option| option.danger())
+                    .map(option_id)
+                    .collect();
+                if !dangerous.is_empty() {
+                    ai_argument_error(format!(
+                        "refused: dangerous item requires interactive confirmation: {}",
+                        dangerous.join(",")
+                    ));
+                }
                 let dry_run = args.iter().any(|a| a == "--dry-run");
                 let dry_budget = parse_ai_budget_ms(&args).unwrap_or_else(|error| ai_argument_error(error));
                 if dry_run {
@@ -2197,6 +2250,26 @@ fn main() -> Result<(), slint::PlatformError> {
                     return Ok(());
                 }
                 let show_progress = args.iter().any(|a| a == "--progress");
+                // 整批都是系统级项、当前又没提权：在动任何目录之前就报 exit 4。
+                // 以前是「先试着删，删到 0 字节才算需要提权」——非提权下个别项其实删得掉一部分
+                // （实测 defender 历史 77,824 B、prefetch 4,096 B，都会静默「部分成功」），
+                // 调用方拿不到「请提权」的信号，系统目录还被动过了。现在直接告诉调用方去提权，
+                // 整批原样重跑，不留半截。
+                let admin_batch = options.iter().all(|option| option.needs_admin());
+                if admin_batch && !clean::is_elevated() {
+                    emit_json_line(serde_json::json!({
+                        "event": "error",
+                        "code": 4,
+                        "reason": "elevation_required",
+                        "error": "整批项都是系统级目录、当前未提权，没有清理任何内容",
+                        "items": options.iter().map(|option| option_id(*option)).collect::<Vec<_>>(),
+                        "elevated": false,
+                        "skipped_denied": 0,
+                        "skipped_locked": 0,
+                        "errors": 0,
+                    }));
+                    std::process::exit(4);
+                }
                 let started = std::time::Instant::now();
                 let result = if show_progress {
                     // 分母只能先预算一遍；量不完就按已清字节走，NDJSON 里标明这是下限。
@@ -2227,24 +2300,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     clean::run(&options)
                 };
-                let admin_batch = options.iter().all(|option| option.needs_admin());
                 let exit_code = ai_clean_exit_code(&result, admin_batch);
-                if exit_code == 4 {
-                    // 终止事件只发一条 error：调用方读到一个 code 就知道该去提权，
-                    // 不必再分辨 done 里的 skipped_denied 是什么意思。
-                    emit_json_line(serde_json::json!({
-                        "event": "error",
-                        "code": 4,
-                        "reason": "elevation_required",
-                        "error": "整批项都是系统级目录、当前未提权，没有清理任何内容",
-                        "items": options.iter().map(|option| option_id(*option)).collect::<Vec<_>>(),
-                        "elevated": clean::is_elevated(),
-                        "skipped_denied": result.skipped_denied,
-                        "skipped_locked": result.skipped_locked,
-                        "errors": result.errors.len(),
-                    }));
-                    std::process::exit(4);
-                }
                 emit_json_line(serde_json::json!({
                     "event": "done",
                     "freed_bytes": result.bytes_freed,
@@ -3187,9 +3243,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some((items, truncated, age)) = health::ui_scan_cached() {
                     let rows = build_health_rows(&items);
                     let count = rows.len();
-                    *items_store_rescan.lock().unwrap() = items;
-                    *truncated_store_rescan.lock().unwrap() = truncated;
-                    *all_rows_rescan.lock().unwrap() = rows;
+                    *items_store_rescan.lock().unwrap_or_else(|e| e.into_inner()) = items;
+                    *truncated_store_rescan.lock().unwrap_or_else(|e| e.into_inner()) = truncated;
+                    *all_rows_rescan.lock().unwrap_or_else(|e| e.into_inner()) = rows;
                     health_view(&ui, &all_rows_rescan);
                     ui.set_health_busy(false);
                     ui.set_health_progress(1.0);
@@ -3222,10 +3278,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 let got = std::panic::catch_unwind(|| health::ui_scan(fresh));
                 let (items, truncated) = got.unwrap_or_else(|_| (Vec::new(), false));
                 let rows = build_health_rows(&items);
-                *items_store.lock().unwrap() = items;
-                *truncated_store.lock().unwrap() = truncated;
-                *all_rows.lock().unwrap() = rows;
-                let count = all_rows.lock().unwrap().len();
+                *items_store.lock().unwrap_or_else(|e| e.into_inner()) = items;
+                *truncated_store.lock().unwrap_or_else(|e| e.into_inner()) = truncated;
+                *all_rows.lock().unwrap_or_else(|e| e.into_inner()) = rows;
+                let count = all_rows.lock().unwrap_or_else(|e| e.into_inner()).len();
                 let all_rows2 = Arc::clone(&all_rows);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
@@ -3262,7 +3318,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let view: Vec<HealthRow> = ui.get_health_rows().iter().collect();
             let Some(row) = view.get(index as usize) else { return };
             let item_idx = row.idx as usize;
-            let items = items_store2.lock().unwrap();
+            let items = items_store2.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = items.get(item_idx) else { return };
             let id = item.id.clone();
             let risk = item.risk;
@@ -3274,7 +3330,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let effective = health::ui_set_policy(&id, risk, wanted);
             {
-                let mut all = all_rows_pol.lock().unwrap();
+                let mut all = all_rows_pol.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = all.get_mut(item_idx) {
                     r.policy = match effective {
                         health::model::Policy::Auto => 0,
@@ -3304,7 +3360,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let view: Vec<HealthRow> = ui.get_health_rows().iter().collect();
             let Some(row) = view.get(index as usize) else { return };
             let item_idx = row.idx as usize;
-            let mut items = items_store3.lock().unwrap();
+            let mut items = items_store3.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = items.get_mut(item_idx) else { return };
             let mut store = health::policy::Store::load();
             // 点了按钮就是明确要修这一条；Never 项按钮本身不出现，
@@ -3320,7 +3376,7 @@ fn main() -> Result<(), slint::PlatformError> {
             drop(items);
             if let Some((new_items, _)) = &refreshed {
                 let fresh_rows = build_health_rows(new_items);
-                let mut all = all_rows_fix.lock().unwrap();
+                let mut all = all_rows_fix.lock().unwrap_or_else(|e| e.into_inner());
                 if fresh_rows.len() == all.len() {
                     *all = fresh_rows;
                 }
@@ -3342,12 +3398,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let truncated_store2 = Arc::clone(&truncated_store);
         ui.on_health_export(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let items = items_store4.lock().unwrap().clone();
+            let items = items_store4.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if items.is_empty() {
                 ui.set_health_hint("还没有可导出的结果，先扫一次".into());
                 return;
             }
-            let truncated = *truncated_store2.lock().unwrap();
+            let truncated = *truncated_store2.lock().unwrap_or_else(|e| e.into_inner());
             match health::ui_export(&items, truncated) {
                 Ok(dir) => ui.set_health_hint(
                     slint::format!("导出完成：{}（health.json / health.tsv / health.md）", dir.display())
@@ -3385,7 +3441,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(row) = view.get(index as usize) else { return };
             let item_idx = row.idx as usize;
             {
-                let mut all = all_rows_toggle.lock().unwrap();
+                let mut all = all_rows_toggle.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = all.get_mut(item_idx) {
                     if r.fixable && r.risk != 2 {
                         r.selected = !r.selected;
@@ -3406,7 +3462,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let cat = ui.get_health_cat();
             let filter = ui.get_health_risk_filter();
             {
-                let mut all = all_rows_all.lock().unwrap();
+                let mut all = all_rows_all.lock().unwrap_or_else(|e| e.into_inner());
                 let hit = |r: &HealthRow| {
                     r.cat == cat && (filter == -1 || r.risk == filter) && r.fixable && r.risk != 2
                 };
@@ -3433,7 +3489,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_health_clear_selection(move || {
             let Some(ui) = weak.upgrade() else { return };
             {
-                let mut all = all_rows_clear.lock().unwrap();
+                let mut all = all_rows_clear.lock().unwrap_or_else(|e| e.into_inner());
                 for row in all.iter_mut() {
                     row.selected = false;
                 }
@@ -3453,7 +3509,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let cat = ui.get_health_cat();
             let idx: Vec<usize> = {
-                let all = all_rows_safe.lock().unwrap();
+                let all = all_rows_safe.lock().unwrap_or_else(|e| e.into_inner());
                 all.iter()
                     .filter(|r| r.cat == cat && r.risk == 0 && r.fixable && r.status != 0)
                     .map(|r| r.idx as usize)
@@ -3477,7 +3533,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let idx: Vec<usize> = {
-                let all = all_rows_selected.lock().unwrap();
+                let all = all_rows_selected.lock().unwrap_or_else(|e| e.into_inner());
                 all.iter()
                     .filter(|r| r.selected && r.fixable && r.risk != 2)
                     .map(|r| r.idx as usize)
@@ -4098,7 +4154,7 @@ fn health_view(ui: &Shell, all_rows: &Arc<Mutex<Vec<HealthRow>>>) {
     let cat = ui.get_health_cat();
     let filter = ui.get_health_risk_filter();
     let view: Vec<HealthRow> = {
-        let all = all_rows.lock().unwrap();
+        let all = all_rows.lock().unwrap_or_else(|e| e.into_inner());
         all.iter()
             .filter(|r| r.cat == cat && (filter == -1 || r.risk == filter))
             .cloned()
@@ -4111,7 +4167,7 @@ fn health_view(ui: &Shell, all_rows: &Arc<Mutex<Vec<HealthRow>>>) {
 /// 体检顶部与底部那几个数字的统一来源：分类计数、类内风险计数、已选条数与可读体积。
 /// 计数永远按全量行算（不是当前视野），否则切一个 Tab 数字就变，看着像丢东西。
 fn health_refresh_meta(ui: &Shell, all_rows: &Arc<Mutex<Vec<HealthRow>>>) {
-    let rows = all_rows.lock().unwrap();
+    let rows = all_rows.lock().unwrap_or_else(|e| e.into_inner());
     let cat = ui.get_health_cat().clamp(0, 5);
     let mut counts = [0i32; 6];
     let mut risk = [0i32; 3];
@@ -4231,7 +4287,7 @@ fn health_apply_batch(
                     }
                 });
             }
-            let mut items = items_store.lock().unwrap();
+            let mut items = items_store.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = items.get_mut(idx) else { continue };
             let rep = health::fix::apply(item, true, &mut store);
             if rep.applied {
@@ -4246,7 +4302,7 @@ fn health_apply_batch(
         }
         let _ = store.save();
         {
-            let mut all = all_rows.lock().unwrap();
+            let mut all = all_rows.lock().unwrap_or_else(|e| e.into_inner());
             for idx in &done {
                 if let Some(r) = all.get_mut(*idx) {
                     r.selected = false;

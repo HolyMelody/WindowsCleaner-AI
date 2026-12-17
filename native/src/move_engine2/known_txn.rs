@@ -257,7 +257,7 @@ mod tests {
             &snap,
             "test-folder",
             move |path| {
-                *set_pointer.lock().unwrap() = path.to_path_buf();
+                *set_pointer.lock().unwrap_or_else(|e| e.into_inner()) = path.to_path_buf();
                 Ok(())
             },
             |_| Err("injected remove failure".into()),
@@ -275,14 +275,14 @@ mod tests {
         rollback_with_adapters(
             &journal,
             &snap,
-            move |_| Ok(get_pointer.lock().unwrap().clone()),
+            move |_| Ok(get_pointer.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             move |_, path| {
-                *set_pointer.lock().unwrap() = path.to_path_buf();
+                *set_pointer.lock().unwrap_or_else(|e| e.into_inner()) = path.to_path_buf();
                 Ok(())
             },
         )
         .unwrap();
-        assert_eq!(*pointer.lock().unwrap(), source);
+        assert_eq!(*pointer.lock().unwrap_or_else(|e| e.into_inner()), source);
         assert!(dest.join("nested/data.bin").is_file());
         assert_eq!(journal.last_stage().as_deref(), Some("rolled_back"));
         let _ = std::fs::remove_dir_all(root);
@@ -305,21 +305,21 @@ mod tests {
                 serde_json::json!({"known_folder": "test-folder"}),
             )
             .unwrap();
-        *pointer.lock().unwrap() = dest.clone();
+        *pointer.lock().unwrap_or_else(|e| e.into_inner()) = dest.clone();
         let get_pointer = Arc::clone(&pointer);
         let set_pointer = Arc::clone(&pointer);
         let error = rollback_with_adapters(
             &journal,
             &snap,
-            move |_| Ok(get_pointer.lock().unwrap().clone()),
+            move |_| Ok(get_pointer.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             move |_, path| {
-                *set_pointer.lock().unwrap() = path.to_path_buf();
+                *set_pointer.lock().unwrap_or_else(|e| e.into_inner()) = path.to_path_buf();
                 Ok(())
             },
         )
         .unwrap_err();
         assert!(error.contains("校验不一致"));
-        assert_eq!(*pointer.lock().unwrap(), dest);
+        assert_eq!(*pointer.lock().unwrap_or_else(|e| e.into_inner()), dest);
         assert!(dest.join("nested/data.bin").is_file());
         assert_ne!(journal.last_stage().as_deref(), Some("rolled_back"));
         let _ = std::fs::remove_dir_all(root);
@@ -336,7 +336,7 @@ mod tests {
                     serde_json::json!({"known_folder": "test-folder"}),
                 )
                 .unwrap();
-            *pointer.lock().unwrap() = dest.clone();
+            *pointer.lock().unwrap_or_else(|e| e.into_inner()) = dest.clone();
             match mode {
                 "file" => std::fs::remove_file(source.join("nested/data.bin")).unwrap(),
                 "directory" => std::fs::remove_dir_all(source.join("nested")).unwrap(),
@@ -350,11 +350,11 @@ mod tests {
             let result = rollback_with_adapters(
                 &journal,
                 &snap,
-                move |_| Ok(get_pointer.lock().unwrap().clone()),
+                move |_| Ok(get_pointer.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 |_, _| panic!("must not redirect an incomplete source"),
             );
             assert!(result.is_err(), "{mode}");
-            assert_eq!(*pointer.lock().unwrap(), dest);
+            assert_eq!(*pointer.lock().unwrap_or_else(|e| e.into_inner()), dest);
             assert_eq!(
                 std::fs::read(dest.join("nested/data.bin")).unwrap(),
                 vec![0x5a; 8192]
@@ -374,7 +374,7 @@ mod tests {
                 serde_json::json!({"known_folder": "test-folder"}),
             )
             .unwrap();
-        *pointer.lock().unwrap() = dest.clone();
+        *pointer.lock().unwrap_or_else(|e| e.into_inner()) = dest.clone();
         let result = rollback_with_adapters(
             &journal,
             &snap,
@@ -382,7 +382,7 @@ mod tests {
             |_, _| Err("injected pointer failure".into()),
         );
         assert!(result.unwrap_err().contains("恢复 known-folder 指针失败"));
-        assert_eq!(*pointer.lock().unwrap(), dest);
+        assert_eq!(*pointer.lock().unwrap_or_else(|e| e.into_inner()), dest);
         assert!(dest.join("nested/data.bin").is_file());
         assert_ne!(journal.last_stage().as_deref(), Some("rolled_back"));
         std::fs::remove_dir_all(root).unwrap();

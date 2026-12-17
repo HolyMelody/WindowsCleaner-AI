@@ -533,7 +533,7 @@ mod tests {
     fn throughput_tracks_success_bytes_and_decays_during_stalls() {
         let p = Progress::new();
         let t0 = Instant::now();
-        p.rate.lock().unwrap().throughput_points.clear();
+        p.rate.lock().unwrap_or_else(|e| e.into_inner()).throughput_points.clear();
         assert_eq!(p.throughput_at(t0, 0, 0), (None, None));
         let sample = p.throughput_at(t0 + Duration::from_secs(1), 20, 2 * 1024 * 1024);
         assert_eq!(sample, (Some(2.0 * 1024.0 * 1024.0), Some(20.0)));
