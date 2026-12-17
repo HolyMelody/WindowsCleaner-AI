@@ -5287,6 +5287,10 @@ extern "system" {
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn GetDpiForWindow(hwnd: isize) -> u32;
+    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
 }
 
 #[repr(C)]
@@ -5405,11 +5409,44 @@ fn toggle_max(hwnd: isize) {
 const MIN_WINDOW_W: f32 = 960.0;
 const MIN_WINDOW_H: f32 = 620.0;
 
+static OWN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static OWN_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 按 pid + 标题前缀找自己的主窗。
+/// 不能用 tray::main_hwnd()：那里要求标题**等于** "Dustless"，只读预览窗的标题是
+/// "Dustless · 只读设计预览"，等号匹配会一个都找不到，最小尺寸就形同没装。
+unsafe extern "system" fn own_window_cb(hwnd: isize, _param: isize) -> i32 {
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != OWN_PID.load(Ordering::SeqCst) || IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut buf = [0u16; 96];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 95);
+    if n > 0 {
+        let title = String::from_utf16_lossy(&buf[..n as usize]);
+        if title.starts_with("Dustless") {
+            OWN_HWND.store(hwnd, Ordering::SeqCst);
+            return 0;
+        }
+    }
+    1
+}
+
+fn own_window_hwnd() -> isize {
+    OWN_PID.store(std::process::id(), Ordering::SeqCst);
+    OWN_HWND.store(0, Ordering::SeqCst);
+    unsafe {
+        EnumWindows(own_window_cb, 0);
+    }
+    OWN_HWND.load(Ordering::SeqCst)
+}
+
 fn clamp_min_window() {
     static HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
     let mut hwnd = HWND.load(Ordering::SeqCst);
     if hwnd == 0 {
-        hwnd = crate::tray::main_hwnd();
+        hwnd = own_window_hwnd();
         if hwnd == 0 {
             return;
         }
