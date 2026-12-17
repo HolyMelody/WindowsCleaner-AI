@@ -52,13 +52,17 @@ export component HomePane inherits Rectangle {
     callback to-tray();
     callback dismiss();
 
-    property <length> ts: min(378px, root.height * 0.45);
+    // 盘的大小跟着窗口高度走：留出三分之一圆环作呼吸空间。
+    // 第三项是硬账：这一列固定块（标题、数字、拂拭、莲台…）合计约 374px，
+    // 窗口压到最小 620px 高时不许让盘把底下的莲台和标签挤出画面。
+    property <length> ts: min(378px, min(root.height * 0.45, max(140px, root.height - 374px)));
 
     VerticalLayout {
         width: parent.width;
         height: parent.height;
         padding-top: 26px;
-        padding-bottom: 16px;
+        // 底部留白按「标签不贴边」给：莲台那行字离窗口下沿至少还留一圈空气
+        padding-bottom: 20px;
         spacing: 0px;
 
         // 顶部一句：一色谓之生，一色谓之死
