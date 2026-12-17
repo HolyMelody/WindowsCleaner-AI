@@ -53,9 +53,10 @@ export component HomePane inherits Rectangle {
     callback dismiss();
 
     // 盘的大小跟着窗口高度走：留出三分之一圆环作呼吸空间。
-    // 第三项是硬账：这一列固定块（标题、数字、拂拭、莲台…）合计约 374px，
+    // 第三项是硬账：这一列固定块（顶句 20、数字 46、诗 18、图例 20、拂拭 50、
+    // 可清 16、提示 16、莲台 94，加四段留白与上下内边距）合计 386px，
     // 窗口压到最小 620px 高时不许让盘把底下的莲台和标签挤出画面。
-    property <length> ts: min(378px, min(root.height * 0.45, max(140px, root.height - 374px)));
+    property <length> ts: min(378px, min(root.height * 0.45, max(140px, root.height - 386px)));
 
     VerticalLayout {
         width: parent.width;
@@ -213,7 +214,7 @@ export component HomePane inherits Rectangle {
             }
         }
 
-        Rectangle { height: 14px; }
+        Rectangle { height: 18px; }
 
         // ── 数字 ──
         Text {
@@ -228,6 +229,8 @@ export component HomePane inherits Rectangle {
             letter-spacing: 1px;
         }
 
+        Rectangle { height: 2px; }
+
         Text {
             height: 18px;
             horizontal-alignment: center;
@@ -238,43 +241,32 @@ export component HomePane inherits Rectangle {
             letter-spacing: 2px;
         }
 
+        Rectangle { height: 10px; }
+
+        // 图例：一行安静的注脚。不再用两颗药丸框住，免得和主按钮一样重、和上下的字挤在一起。
         HorizontalLayout {
-            height: 28px;
+            height: 20px;
             alignment: center;
-            spacing: 8px;
-            Rectangle {
-                height: 28px;
-                border-radius: 14px;
-                background: T.card;
-                border-width: 1px;
-                border-color: T.hair-2;
-                HorizontalLayout {
-                    height: parent.height;
-                    padding-left: 11px; padding-right: 11px; spacing: 7px;
-                    Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 5px; background: T.ink; }
-                    Text { height: parent.height; text: "黑 · 已用 " + root.used-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
-                }
+            spacing: 24px;
+            HorizontalLayout {
+                height: parent.height;
+                spacing: 6px;
+                Rectangle { y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 4px; background: T.ink; }
+                Text { height: parent.height; text: "已用 " + root.used-share; color: T.ink-3; font-size: 11px; letter-spacing: 0.5px; vertical-alignment: center; }
             }
-            Rectangle {
-                height: 28px;
-                border-radius: 14px;
-                background: T.card;
-                border-width: 1px;
-                border-color: T.hair-2;
-                HorizontalLayout {
-                    height: parent.height;
-                    padding-left: 11px; padding-right: 11px; spacing: 7px;
-                    Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 5px; background: T.paper; border-width: 1px; border-color: T.ink-3; }
-                    Text { height: parent.height; text: "白 · 可用 " + root.free-share; color: T.ink-2; font-size: 11px; vertical-alignment: center; }
-                }
+            HorizontalLayout {
+                height: parent.height;
+                spacing: 6px;
+                Rectangle { y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 4px; background: T.paper; border-width: 1px; border-color: T.ink-3; }
+                Text { height: parent.height; text: "可用 " + root.free-share; color: T.ink-3; font-size: 11px; letter-spacing: 0.5px; vertical-alignment: center; }
             }
         }
 
-        Rectangle { height: 16px; }
+        Rectangle { height: 20px; }
 
-        // ── 拂拭：右边挂可清多少，不抢按钮的意境 ──
+        // ── 拂拭：主按钮独占一行居中；可清多少另起一行安静挂在下面，不与按钮争位 ──
         Rectangle {
-            height: 52px;
+            height: 50px;
             width: parent.width;
 
             Rectangle {
@@ -310,29 +302,23 @@ export component HomePane inherits Rectangle {
                     }
                 }
             }
-
-            Rectangle {
-                x: (parent.width - 176px) / 2 + 176px + 14px;
-                y: (parent.height - 30px) / 2;
-                width: 150px;
-                height: 30px;
-                border-radius: 15px;
-                background: T.card;
-                border-width: 1px;
-                border-color: T.hair-2;
-                Text {
-                    x: 6px; width: parent.width - 12px; height: parent.height;
-                    text: root.cleanable + " · 预计可清理";
-                    color: T.ink-3;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
         }
 
-        Rectangle { height: 12px; }
+        Rectangle { height: 8px; }
+
+        // 可清多少：从按钮右侧的胶囊挪到按钮正下方，居中一行小字；数字仍来自 root.cleanable，没扫过就是「—」
+        Text {
+            height: 16px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: "预计可清理 " + root.cleanable;
+            color: T.ink-3;
+            font-size: 11px;
+            letter-spacing: 0.5px;
+            overflow: elide;
+        }
+
+        Rectangle { height: 2px; }
 
         // ── 进度：一条会渗的墨线，下面两行小字，再一行状态 ──
         if root.clean-state != 0 : VerticalLayout {
@@ -382,7 +368,7 @@ export component HomePane inherits Rectangle {
                 Text {
                     text: root.progress-text;
                     color: T.ink-2;
-                    font-size: 10px;
+                    font-size: 10.5px;
                     letter-spacing: 0.5px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -401,7 +387,7 @@ export component HomePane inherits Rectangle {
                     y: 0;
                     height: 14px;
                     color: T.ink-4;
-                    font-size: 9.5px;
+                    font-size: 10.5px;
                     wrap: no-wrap;
                     vertical-alignment: center;
                 }
@@ -476,7 +462,7 @@ export component HomePane inherits Rectangle {
             horizontal-alignment: center;
             text: root.hint;
             color: T.ink-3;
-            font-size: 10px;
+            font-size: 10.5px;
             letter-spacing: 0.5px;
             overflow: elide;
             visible: root.clean-state == 0;
