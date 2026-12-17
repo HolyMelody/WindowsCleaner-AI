@@ -21,9 +21,11 @@ component NavRow inherits Rectangle {
     in property <bool> active: false;
     in property <bool> enabled: true;
     in property <bool> wide: true;
+    // 窗口不高时收一档行高，7 个入口全部露出来，不靠滚动兜底
+    in property <bool> compact: false;
     callback picked();
 
-    height: 44px;
+    height: root.compact ? 38px : 44px;
     border-radius: T.radius-pill;
     accessible-role: button;
     accessible-label: root.label;
@@ -175,6 +177,9 @@ export component Shell inherits Window {
     // 左栏：展开 200 / 收起 0（收起不留黑带，只在标题栏左侧浮一个 ≡）
     in-out property <bool> rail-open: true;
     out property <length> rail-w: (!root.rules-preview || root.design-preview) && root.rail-open ? 200px : 0px;
+    // 高度低于 700 时左栏转紧凑：否则 960×620 下 Flickable 视口只有约 478px，
+    // 「关于」会被裁在视口外且没有任何滚动提示。
+    property <bool> rail-compact: root.height < 700px;
 
     // ── 概览 ──
     in-out property <string> home-left: "—";
@@ -640,63 +645,66 @@ export component Shell inherits Window {
                     height: parent.height;
                     padding-left: 14px;
                     padding-right: 14px;
-                    padding-top: 20px;
-                    padding-bottom: 20px;
-                    spacing: 8px;
+                    padding-top: root.rail-compact ? 12px : 20px;
+                    padding-bottom: root.rail-compact ? 12px : 20px;
+                    spacing: root.rail-compact ? 6px : 8px;
 
                     nav-scroll := Flickable {
                         vertical-stretch: 1;
                         min-height: 0px;
                         interactive: true;
                         viewport-width: self.width;
-                        viewport-height: max(self.height, 520px);
+                        viewport-height: max(self.height, root.rail-compact ? 380px : 520px);
 
                         VerticalLayout {
                             width: nav-scroll.viewport-width;
-                            height: max(nav-scroll.height, 520px);
-                            spacing: 3px;
+                            height: max(nav-scroll.height, root.rail-compact ? 380px : 520px);
+                            spacing: root.rail-compact ? 2px : 3px;
 
                             if root.rail-open : Text {
-                                height: 20px; text: "工作台"; color: T.rail-text-2;
+                                height: root.rail-compact ? 16px : 20px; text: "工作台"; color: T.rail-text-2;
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
+                            NavRow { label: "概览"; short: "概"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 0; picked => { root.goto(0); } }
 
-                            Rectangle { height: 5px; }
+                            Rectangle { height: root.rail-compact ? 2px : 5px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
                             if root.rail-open : Text {
-                                height: 24px; text: "清理"; color: T.rail-text-2;
+                                height: root.rail-compact ? 18px : 24px; text: "清理"; color: T.rail-text-2;
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "文件与空间"; short: "清"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
+                            NavRow { label: "文件与空间"; short: "清"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 1; picked => { root.goto(1); } }
 
-                            NavRow { label: "应用与自定义"; short: "用"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
+                            NavRow { label: "应用与自定义"; short: "用"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 2; picked => { root.goto(2); } }
 
-                            Rectangle { height: 5px; }
+                            Rectangle { height: root.rail-compact ? 2px : 5px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
                             if root.rail-open : Text {
-                                height: 24px; text: "系统工具"; color: T.rail-text-2;
+                                height: root.rail-compact ? 18px : 24px; text: "系统工具"; color: T.rail-text-2;
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "系统体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
-                            NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
+                            NavRow { label: "系统体检"; short: "检"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 7; picked => { root.goto(7); } }
+                            NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
 
-                            Rectangle { height: 5px; }
+                            Rectangle { height: root.rail-compact ? 2px : 5px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
                             if root.rail-open : Text {
-                                height: 24px; text: "记录与设置"; color: T.rail-text-2;
+                                height: root.rail-compact ? 18px : 24px; text: "记录与设置"; color: T.rail-text-2;
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "清理记录与恢复"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
-                            NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
-                            NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
+                            NavRow { label: "清理记录与恢复"; short: "记"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 4; picked => { root.goto(4); } }
+                            NavRow { label: "设置"; short: "设"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 5; picked => { root.goto(5); } }
+                            NavRow { label: "关于"; short: "关"; wide: root.rail-open; compact: root.rail-compact; active: root.page == 6; picked => { root.goto(6); } }
                         }
                     }
+                    // 撑杆：Flickable 没吃满时由它顶住，页脚两行始终贴底，高低窗口都不会被拉开
+                    Rectangle { vertical-stretch: 1; }
                     VerticalLayout {
+                        height: 52px;
                         padding-left: 6px;
                         padding-right: 2px;
                         spacing: 6px;
