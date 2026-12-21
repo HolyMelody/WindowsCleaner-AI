@@ -400,13 +400,28 @@ pub fn clean_with(
                         }
                     }
                     Err(error) => {
-                        if crate::recycle::is_locked(&error) {
-                            crate::file_cleanup::record_locked(&root);
-                            result.locked += 1;
+                        // 整棵改名失败最常见的原因就是树里有文件被占用，这时整棵零删除。
+                        // 先试逐文件退路：能删的照删，被占用的点名，别让一个文件毁掉整棵树。
+                        let salvaged = salvage_tree(
+                            &root,
+                            cp.recursive,
+                            progress.as_ref().map(|p| p.as_ref()),
+                            &mut result,
+                        );
+                        if salvaged {
+                            result.failed.push((
+                                cp.path.clone(),
+                                format!("整棵回收失败（{error}），已逐文件清掉可删部分；未删项按文件逐条列出"),
+                            ));
+                        } else {
+                            if is_share_violation(&error) {
+                                crate::file_cleanup::record_locked(&root);
+                                result.locked += 1;
+                            }
+                            result
+                                .failed
+                                .push((cp.path.clone(), format!("回收站拒绝：{error}")));
                         }
-                        result
-                            .failed
-                            .push((cp.path.clone(), format!("回收站拒绝：{error}")));
                         if let Some(p) = &progress { p.finish_item(0, &cp.path); }
                     }
                 }
@@ -435,7 +450,7 @@ pub fn clean_with(
                             }
                         }
                         Err(error) => {
-                            if crate::recycle::is_locked(&error) {
+                            if is_share_violation(&error) {
                                 crate::file_cleanup::record_locked(&path);
                                 result.locked += 1;
                             }
@@ -477,7 +492,7 @@ pub fn clean_with(
                     }
                 }
                 Err(error) => {
-                    if crate::recycle::is_locked(&error) {
+                    if is_share_violation(&error) {
                         crate::file_cleanup::record_locked(&root);
                         result.locked += 1;
                     }
@@ -564,6 +579,133 @@ fn measure_tree(root: &Path) -> u64 {
         }
     }
     bytes
+}
+
+/// 从被包装过的 `io::Error` 里挖回最内层的 Win32 码。
+///
+/// `recycle.rs` 走 `io::Error::other(...)` 兜底时会把原始错误包一层，
+/// 外层的 `raw_os_error()` 已经是 None；只看外层会把「文件被占用」误判成普通失败。
+fn win32_code(error: &io::Error) -> Option<i32> {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = source {
+        if let Some(inner) = current.downcast_ref::<io::Error>() {
+            if let Some(code) = inner.raw_os_error() {
+                return Some(code);
+            }
+        }
+        source = current.source();
+    }
+    None
+}
+
+/// ERROR_SHARING_VIOLATION(32) / ERROR_LOCK_VIOLATION(33)：有别的进程正拿着这个文件。
+///
+/// 结构化判断优先；`recycle.rs` 里 `io::Error::other(format!(...))` 那一层会把 raw 码
+/// 只剩下文本里（std 固定拼 ` (os error N)`，与系统语言无关），所以再补一次文本判定。
+fn is_share_violation(error: &io::Error) -> bool {
+    if matches!(win32_code(error), Some(32) | Some(33)) || crate::recycle::is_locked(error) {
+        return true;
+    }
+    let text = error.to_string();
+    text.contains("os error 32") || text.contains("os error 33")
+}
+
+/// 整棵回收失败后的逐文件退路。
+///
+/// 整目录是同卷事务改名：只要树里有一个文件被别的进程打开，整棵改名就会以
+/// `ERROR_ACCESS_DENIED` 失败，结局是「零删除 + 一条目录级的拒绝」——用户既没删掉任何东西，
+/// 也不知道到底卡在哪个文件。这里把能删的逐个送进回收站，被占用的单独点名，
+/// 最后自底向上收掉已经空了的目录骨架。
+///
+/// 返回 true 表示至少有一个文件成功进了回收站。
+fn salvage_tree(
+    root: &Path,
+    recursive: bool,
+    progress: Option<&crate::progress::Progress>,
+    result: &mut CleanResult,
+) -> bool {
+    /// 逐文件失败时最多点名这么多条，避免一棵脏树把 failed 撑爆。
+    const MAX_FAILED_LINES: usize = 20;
+
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            if meta.is_dir() {
+                if !recursive {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                stack.push(path.clone());
+                dirs.push(path);
+            } else if meta.is_file() {
+                files.push((path, meta.len()));
+            }
+        }
+    }
+    dirs.push(root.to_path_buf());
+
+    let mut moved_any = false;
+    for (path, size) in files {
+        if progress.is_some_and(|p| p.is_cancelled()) {
+            break;
+        }
+        if crate::recycle::bin_has_room(&path, size) == Some(false) {
+            if result.failed.len() < MAX_FAILED_LINES {
+                result
+                    .failed
+                    .push((path.display().to_string(), "超出回收站容量，已跳过".to_string()));
+            }
+            continue;
+        }
+        match send_to_bin(&path) {
+            Ok(()) => {
+                crate::manifest::record_sized(&path, size);
+                result.moved += 1;
+                result.bytes = result.bytes.saturating_add(size);
+                moved_any = true;
+                if let Some(p) = progress {
+                    p.tick(&path, size);
+                }
+            }
+            Err(error) => {
+                if is_share_violation(&error) {
+                    crate::file_cleanup::record_locked(&path);
+                    result.locked += 1;
+                }
+                if result.failed.len() < MAX_FAILED_LINES {
+                    result
+                        .failed
+                        .push((path.display().to_string(), format!("回收站拒绝：{error}")));
+                }
+                if let Some(p) = progress {
+                    p.tick(&path, 0);
+                }
+            }
+        }
+    }
+
+    // 自底向上摘空目录：还有占用文件留在里面的目录会以 ERROR_DIR_NOT_EMPTY 失败，
+    // 那就留着它——用户能看见是哪个文件没删掉。
+    dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in dirs {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    moved_any
 }
 
 // ── 回收站（照抄 recycle.rs 的 FFI 写法，去掉"永久删除"兜底）──
@@ -833,6 +975,22 @@ mod tests {
 
     fn cp(path: &str) -> CustomPath {
         CustomPath::new(path, "dir")
+    }
+
+    #[test]
+    fn share_violation_survives_one_wrapper_layer() {
+        // 直接带 raw 码
+        assert!(is_share_violation(&io::Error::from_raw_os_error(32)));
+        assert!(is_share_violation(&io::Error::from_raw_os_error(33)));
+        // 拒绝访问不是占用
+        assert!(!is_share_violation(&io::Error::from_raw_os_error(5)));
+        // recycle.rs 会把内层错误 format 进文本再包一层，raw 码只剩 " (os error 32)"
+        let wrapped = io::Error::other(format!(
+            "回收站拒绝：回收失败；源或可恢复状态已保留：{}",
+            io::Error::from_raw_os_error(32)
+        ));
+        assert!(wrapped.raw_os_error().is_none());
+        assert!(is_share_violation(&wrapped));
     }
 
     #[test]
