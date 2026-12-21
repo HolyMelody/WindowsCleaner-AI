@@ -414,7 +414,7 @@ pub fn clean_with(
                                 format!("整棵回收失败（{error}），已逐文件清掉可删部分；未删项按文件逐条列出"),
                             ));
                         } else {
-                            if is_share_violation(&error) {
+                            if crate::recycle::is_locked(&error) {
                                 crate::file_cleanup::record_locked(&root);
                                 result.locked += 1;
                             }
@@ -450,7 +450,7 @@ pub fn clean_with(
                             }
                         }
                         Err(error) => {
-                            if is_share_violation(&error) {
+                            if crate::recycle::is_locked(&error) {
                                 crate::file_cleanup::record_locked(&path);
                                 result.locked += 1;
                             }
@@ -492,7 +492,7 @@ pub fn clean_with(
                     }
                 }
                 Err(error) => {
-                    if is_share_violation(&error) {
+                    if crate::recycle::is_locked(&error) {
                         crate::file_cleanup::record_locked(&root);
                         result.locked += 1;
                     }
@@ -581,35 +581,6 @@ fn measure_tree(root: &Path) -> u64 {
     bytes
 }
 
-/// 从被包装过的 `io::Error` 里挖回最内层的 Win32 码。
-///
-/// `recycle.rs` 走 `io::Error::other(...)` 兜底时会把原始错误包一层，
-/// 外层的 `raw_os_error()` 已经是 None；只看外层会把「文件被占用」误判成普通失败。
-fn win32_code(error: &io::Error) -> Option<i32> {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = source {
-        if let Some(inner) = current.downcast_ref::<io::Error>() {
-            if let Some(code) = inner.raw_os_error() {
-                return Some(code);
-            }
-        }
-        source = current.source();
-    }
-    None
-}
-
-/// ERROR_SHARING_VIOLATION(32) / ERROR_LOCK_VIOLATION(33)：有别的进程正拿着这个文件。
-///
-/// 结构化判断优先；`recycle.rs` 里 `io::Error::other(format!(...))` 那一层会把 raw 码
-/// 只剩下文本里（std 固定拼 ` (os error N)`，与系统语言无关），所以再补一次文本判定。
-fn is_share_violation(error: &io::Error) -> bool {
-    if matches!(win32_code(error), Some(32) | Some(33)) || crate::recycle::is_locked(error) {
-        return true;
-    }
-    let text = error.to_string();
-    text.contains("os error 32") || text.contains("os error 33")
-}
-
 /// 整棵回收失败后的逐文件退路。
 ///
 /// 整目录是同卷事务改名：只要树里有一个文件被别的进程打开，整棵改名就会以
@@ -683,7 +654,7 @@ fn salvage_tree(
                 }
             }
             Err(error) => {
-                if is_share_violation(&error) {
+                if crate::recycle::is_locked(&error) {
                     crate::file_cleanup::record_locked(&path);
                     result.locked += 1;
                 }
@@ -975,22 +946,6 @@ mod tests {
 
     fn cp(path: &str) -> CustomPath {
         CustomPath::new(path, "dir")
-    }
-
-    #[test]
-    fn share_violation_survives_one_wrapper_layer() {
-        // 直接带 raw 码
-        assert!(is_share_violation(&io::Error::from_raw_os_error(32)));
-        assert!(is_share_violation(&io::Error::from_raw_os_error(33)));
-        // 拒绝访问不是占用
-        assert!(!is_share_violation(&io::Error::from_raw_os_error(5)));
-        // recycle.rs 会把内层错误 format 进文本再包一层，raw 码只剩 " (os error 32)"
-        let wrapped = io::Error::other(format!(
-            "回收站拒绝：回收失败；源或可恢复状态已保留：{}",
-            io::Error::from_raw_os_error(32)
-        ));
-        assert!(wrapped.raw_os_error().is_none());
-        assert!(is_share_violation(&wrapped));
     }
 
     #[test]

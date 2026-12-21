@@ -62,6 +62,10 @@ pub struct Progress {
     cancelled: AtomicBool,
     stage_seq: AtomicU64,
     rate: Mutex<RateState>,
+    /// 创建时刻；`beat_at` 里的毫秒相对它计。
+    clock: Instant,
+    /// 最后一次「有进展」的时刻（距 `clock` 毫秒）。看门狗靠它判挂起。
+    beat_at: AtomicU64,
 }
 
 pub struct Snapshot {
@@ -96,6 +100,8 @@ impl Default for Progress {
             cancelled: AtomicBool::new(false),
             stage_seq: AtomicU64::new(0),
             rate: Mutex::new(RateState::new()),
+            clock: Instant::now(),
+            beat_at: AtomicU64::new(0),
         }
     }
 }
@@ -107,11 +113,13 @@ impl Progress {
 
     pub fn set_total(&self, bytes: u64) {
         self.total_bytes.store(bytes, Ordering::Relaxed);
+        self.beat();
         self.reset_rate();
     }
 
     pub fn set_total_items(&self, items: u64) {
         self.total_items.store(items, Ordering::Relaxed);
+        self.beat();
         self.reset_rate();
     }
 
@@ -120,7 +128,76 @@ impl Progress {
             guard.clear();
             guard.push_str(text);
         }
+        self.beat();
         self.reset_rate();
+    }
+
+    /// 记一次「有进展」。看门狗拿它判挂起：很久没有 beat 且进程 CPU 时间也不涨，
+    /// 才判定为卡在系统调用里（例如回收站的模态等待），而不是慢盘上的长单步。
+    pub fn beat(&self) {
+        self.beat_at
+            .store(self.clock.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// 距最后一次进展过了多久。
+    pub fn stalled_for(&self) -> Duration {
+        let now = self.clock.elapsed().as_millis() as u64;
+        Duration::from_millis(now.saturating_sub(self.beat_at.load(Ordering::Relaxed)))
+    }
+
+    /// 起一个后台看门狗：连续 `limit` 没有进展、且进程 CPU 时间也停住时，调一次 `on_stall`。
+    ///
+    /// `on_stall` 跑在看门狗线程上，不要在里面做重活；CLI 用它打印一行原因并退出，
+    /// 界面用它把状态改成「正在等系统响应」，两者都不会让调用方无限期挂起。
+    pub fn spawn_stall_watch(
+        self: &Arc<Self>,
+        limit: Duration,
+        on_stall: impl FnOnce(Duration) + Send + 'static,
+    ) -> StallWatch {
+        // 检查间隔取阈值的四分之一，夹在 250 ms – 2 s：既不会明显拖慢，也不会漏掉短挂起。
+        let interval = (limit / 4).clamp(Duration::from_millis(250), Duration::from_secs(2));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let bus = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("stall-watch".to_string())
+            .spawn(move || {
+                let mut reported = false;
+                let mut on_stall = Some(on_stall);
+                loop {
+                    if stop_thread.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(interval);
+                    if stop_thread.load(Ordering::SeqCst) || reported {
+                        continue;
+                    }
+                    let stalled = bus.stalled_for();
+                    if stalled < limit {
+                        continue;
+                    }
+                    // 超时了还要再确认一次：单核满载的长单步（大目录整棵搬运、慢盘）
+                    // 也会长时间没有 tick，但 CPU 时间在涨，那不是挂死。
+                    let cpu_before = cpu_ms();
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if bus.stalled_for() < stalled {
+                        continue;
+                    }
+                    let cpu_after = cpu_ms();
+                    let busy = match (cpu_before, cpu_after) {
+                        (Some(before), Some(after)) => after.saturating_sub(before) > 100,
+                        _ => true,
+                    };
+                    if busy {
+                        continue;
+                    }
+                    reported = true;
+                    if let Some(callback) = on_stall.take() {
+                        callback(bus.stalled_for());
+                    }
+                }
+            });
+        StallWatch { stop }
     }
 
     /// 阶段或分母变了，旧样本作废：扫描的单价不能记到删除头上。
@@ -145,6 +222,7 @@ impl Progress {
     /// 名字对界面没有精度价值（每 300ms 才读一次），但每件都拼一次字符串、
     /// 抢一次 Mutex，在两万个小文件上就是两万次分配——比删除本身还贵。
     pub fn tick(&self, path: &Path, bytes: u64) {
+        self.beat();
         let bytes_now = self
             .done_bytes
             .fetch_add(bytes, Ordering::Relaxed)
@@ -163,6 +241,7 @@ impl Progress {
 
     /// 整项完成（自定路径按条、AI 专清按工具、规则按项）。
     pub fn finish_item(&self, bytes: u64, label: &str) {
+        self.beat();
         let bytes_now = self
             .done_bytes
             .fetch_add(bytes, Ordering::Relaxed)
@@ -365,6 +444,63 @@ impl Progress {
     }
 }
 
+/// 看门狗句柄：drop 掉就通知线程退出。
+pub struct StallWatch {
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for StallWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 本进程累计 CPU 时间（内核 + 用户，毫秒）。拿不到就返回 None，
+/// 看门狗此时按「还在忙」处理，宁可漏报也不误报。
+#[cfg(windows)]
+fn cpu_ms() -> Option<u64> {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(
+            process: *mut std::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    unsafe {
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        ) == 0
+        {
+            return None;
+        }
+        let ticks = |ft: FileTime| ((ft.high as u64) << 32) | ft.low as u64;
+        // FILETIME 单位是 100 ns。
+        Some((ticks(kernel) + ticks(user)) / 10_000)
+    }
+}
+
+#[cfg(not(windows))]
+fn cpu_ms() -> Option<u64> {
+    None
+}
+
 fn median_sorted(values: &[f64]) -> f64 {
     let n = values.len();
     if n == 0 {
@@ -527,6 +663,31 @@ mod tests {
         assert!(!p.snapshot().estimating);
         p.set_stage("删除");
         assert!(p.snapshot().estimating);
+    }
+
+    #[test]
+    fn stall_watch_reports_when_nothing_beats() {
+        let p = Progress::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watch = p.spawn_stall_watch(Duration::from_millis(100), move |stalled| {
+            let _ = tx.send(stalled);
+        });
+        let stalled = rx
+            .recv_timeout(Duration::from_secs(6))
+            .expect("watchdog should report a stall");
+        assert!(stalled >= Duration::from_millis(100));
+        drop(watch);
+    }
+
+    #[test]
+    fn beat_resets_the_stall_clock() {
+        let p = Progress::new();
+        p.tick(Path::new(r"D:\a"), 0);
+        let before = p.stalled_for();
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(p.stalled_for() > before);
+        p.beat();
+        assert!(p.stalled_for() < Duration::from_millis(60));
     }
 
     #[test]

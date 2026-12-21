@@ -2023,12 +2023,27 @@ fn main() -> Result<(), slint::PlatformError> {
         } else {
             None
         };
-        let progress = if show_progress {
-            Some(bus.clone())
-        } else {
-            None
-        };
+        let progress = Some(bus.clone());
+        // 挂死兜底：实测出现过清理卡在系统调用里、6 分钟没有任何进展也没有输出。
+        // 看门狗只在「连续 N 秒没有一次进展 + 进程 CPU 时间也不涨」时才动手，
+        // 慢盘上的长单步不会被误杀；命中时已完成的条目都已写进 last-clean.tsv。
+        // 阈值默认 180 s，可用 DUSTLESS_STALL_SECS 覆盖（实测与排障时不必等三分钟）。
+        let stall_limit = std::env::var("DUSTLESS_STALL_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(180));
+        let stall_watch = bus.spawn_stall_watch(stall_limit, |stalled| {
+            eprintln!(
+                "zidu-clean stall: 连续 {} 秒没有任何进展，进程 CPU 时间也不再增长；\
+                 清理卡在系统调用里（多半是回收站的模态等待）。已完成的条目已写入清单，退出码 3。",
+                stalled.as_secs()
+            );
+            std::process::exit(3);
+        });
         let outcome = custom_paths::clean_with(&list, progress);
+        drop(stall_watch);
         manifest::flush();
         if let Some((writer, stop)) = writer {
             stop.store(true, Ordering::SeqCst);

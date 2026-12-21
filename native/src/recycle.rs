@@ -192,9 +192,34 @@ pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
         Err(error) => Err(error),
     }
 }
-/// ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process holds it open.
+/// 从被包装过的 `io::Error` 里挖回最内层的 Win32 码。
+///
+/// `send_to_bin` 在 `undo::delete_to_bin` 返回 `Unsupported` 时会走
+/// `io::Error::other(...)` 兜底，把原始 `io::Error` 包一层；外层的 `raw_os_error()`
+/// 已经是 `None`。只看外层会把「文件被占用」误判成普通失败，所以沿 `source()` 链往下挖。
+pub(crate) fn win32_code(error: &io::Error) -> Option<i32> {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = source {
+        if let Some(inner) = current.downcast_ref::<io::Error>() {
+            if let Some(code) = inner.raw_os_error() {
+                return Some(code);
+            }
+        }
+        source = current.source();
+    }
+    None
+}
+
+/// ERROR_SHARING_VIOLATION(32) / ERROR_LOCK_VIOLATION(33)：有别的进程正拿着这个文件。
+///
+/// 结构化判断优先；`io::Error::other(format!(...))` 那一层会把 raw 码只剩下文本里，
+/// std 固定拼 ` (os error N)`（与系统语言无关），所以再补一次文本判定。
 pub(crate) fn is_locked(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(32) | Some(33))
+    if matches!(win32_code(error), Some(32) | Some(33)) {
+        return true;
+    }
+    let text = error.to_string();
+    text.contains("os error 32") || text.contains("os error 33")
 }
 
 /// ERROR_ACCESS_DENIED: needs higher privilege than the current process has.
@@ -373,5 +398,35 @@ mod tests {
 
         assert_eq!(result.unwrap(), 7);
         assert!(!recycle_called.get());
+    }
+
+    #[test]
+    fn locked_detection_survives_the_string_wrapper() {
+        use super::{is_locked, win32_code};
+        // 直连 raw 码
+        assert!(is_locked(&io::Error::from_raw_os_error(32)));
+        assert!(is_locked(&io::Error::from_raw_os_error(33)));
+        // 拒绝访问不是占用
+        assert!(!is_locked(&io::Error::from_raw_os_error(5)));
+        assert_eq!(win32_code(&io::Error::from_raw_os_error(32)), Some(32));
+        // `purge::recycle_tree` 返回 `Result<_, String>`，调用方的 `.map_err(io::Error::other)`
+        // 拿到的是一个字符串：raw 码只剩在显示文本里，结构挖码挖不到，只能靠文本兜底。
+        // 这正是现场 `locked=0` 被误判成普通失败的原因。
+        let wrapped = io::Error::other(format!(
+            "回收站拒绝：回收失败；源或可恢复状态已保留：{}",
+            io::Error::from_raw_os_error(32)
+        ));
+        assert_eq!(wrapped.raw_os_error(), None);
+        assert_eq!(win32_code(&wrapped), None);
+        assert!(is_locked(&wrapped));
+        let wrapped_text = io::Error::other(format!("回收站拒绝：{}", io::Error::from_raw_os_error(33)));
+        assert!(is_locked(&wrapped_text));
+        // 普通的拒绝访问文本不会被当成占用
+        let denied = io::Error::other(format!(
+            "回收站拒绝：{}",
+            io::Error::from_raw_os_error(5)
+        ));
+        assert!(!is_locked(&denied));
+        assert!(!is_locked(&io::Error::other("普通失败")));
     }
 }
