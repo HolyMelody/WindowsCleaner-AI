@@ -210,9 +210,9 @@ Move-Item -LiteralPath $R -Destination ... : Access to the path is denied.（53 
 ## 待办
 
 1. `file_cleanup.rs` / `clean.rs` 的目录清理同样接入逐文件退路（同 D-1 的失效模式）。—— 已核实**不需要**：`file_cleanup.rs:1005` 的 `whole_dir` 失败本来就 `batch.push(Job::Files)` 退回逐件，逐件路径也已判 `is_locked`。
-2. 给清理调用加超时看门狗：超过 N 秒无进展时中断并汇报，不让界面或 CLI 无限期挂起（D-2）。—— 0.24.4 已做（`progress::spawn_stall_watch`），端到端触发仍待可重放场景。
+2. 给清理调用加超时看门狗：超过 N 秒无进展时中断并汇报，不让界面或 CLI 无限期挂起（D-2）。—— 0.24.4 已做（`progress::spawn_stall_watch`），端到端触发见下面的 K5 轮次（已验「该杀时杀」）。
 3. 还原后恢复只读属性（目前 `$R` 侧属性在还原时丢失）。—— 0.24.5 已做（复制通道补 `mirror_readonly`）。
-4. 复现 2a 的挂死条件：把「GUI 实例并发清理 + CLI 清理」做成固定场景再测三轮。
+4. 复现 2a 的挂死条件：把「GUI 实例并发清理 + CLI 清理」做成固定场景再测三轮。—— 已做，六轮未复现，见下面的 K5 轮次。
 5. `--zidu-add` 与 GUI 共用去重逻辑（D-3）。—— 0.24.4 已做（`custom_paths::push_unique`）。
 6. 查清 Shell 移动（`IFileOperation::MoveItem` 从 `$R` 搬出）为什么总是失败、落入复制退路：若能走移动通道，还原会更快且天然保住全部属性。
 
@@ -237,6 +237,42 @@ Move-Item -LiteralPath $R -Destination ... : Access to the path is denied.（53 
 对照 0.24.5（release）的 3,554 ms，同环境下少了约 2.5 s；1,039 ms 仍高于 180 ms 的硬件下限，
 差别来自逐件 `open`（安全软件扫描）与逐件属性镜像，留作后续观察项，不再本版处理。
 
+## K5 轮次：2a 的挂死还复现得了吗（0.24.6 之后）
+
+把 2a 的场景固定下来：重建 38 文件树 → 用 `hold.ps1` 独占 `edge/locked_by_holder.txt` →
+`DUSTLESS_STALL_SECS=10` 跑 `--zidu-clean`（外层 120 s 超时兜底）。判据：exit 0 正常、
+exit 3 看门狗判定挂死、exit 124 外层杀掉。
+
+| 层 | 轮次 | 出口 | 墙钟 | 结果 |
+|---|---|---|---|---|
+| 纯 CLI | 1 / 2 / 3 | 0 / 0 / 0 | 3,886 / 2,955 / 3,078 ms | 每轮 `moved=37 bytes=61,786,744 locked=1 locked_owners=["pwsh.exe"]`，树里只剩被占用那 1 个文件 |
+| 并起一个无参数 GUI | 1 / 2 / 3 | 0 / 0 / 0 | 2,347 / 2,798 / 2,733 ms | 同上 |
+
+**六轮都没有复现挂死**，也没有一次被看门狗判为 stalled。两个必须写清的事实：
+
+- 并起 GUI 的那三轮里，新实例**根本没跑起来**：`tray::acquire_single_instance()` 检测到已有实例后
+  静默 `exit 0`（`gui_alive_during_clean=false`）。所以那三轮的「GUI 并发」是我以为有、实际没有。
+- 但 2a 现场的 GUI 实例**至今仍在运行**（PID 13828，11:05:07 启动，`ps` 可见），
+  它在这六轮里全程存在——也就是说「CLI 清理 + 一个活着的 GUI 实例」这个条件，六轮都真的成立。
+
+对 2a 的机制判断也变了：2a 卡住时 `tree/` 一件没少、CPU 不涨，说明停在**整棵 rename** 那一步的同步等待里；
+D-1 之后整棵失败会立刻退到 `salvage_tree()` 逐件送，实测每轮 3 s 左右返回（含 2 条 `failed` 说明），
+不再有那个 6 分钟停住的状态。**结论：2a 的挂死在本机已不可复现，风险降级为「不可复现但看门狗兜底」。**
+
+### 看门狗的「该杀时杀」（端到端）
+
+之前只验过「不误杀」，没验过「该杀时杀」。为此加了一个只在设环境变量时生效的测试钩子
+`DUSTLESS_TEST_STALL_MS`（`main.rs` 的 `--zidu-clean` 分支，进 `clean_with` 前 `sleep` 指定毫秒，
+期间不产生 tick、不吃 CPU，正是挂死的形态）：
+
+| 用例 | 环境 | 出口 | 墙钟 | stderr |
+|---|---|---|---|---|
+| 人为挂死 | `DUSTLESS_STALL_SECS=10` + `DUSTLESS_TEST_STALL_MS=20000` | **3** | 11,664 ms | `zidu-clean stall: 连续 11 秒没有任何进展，进程 CPU 时间也不再增长；清理卡在系统调用里（多半是回收站的模态等待）。已完成的条目已写入清单，退出码 3。` |
+| 正常清理 | 只设 `DUSTLESS_STALL_SECS=10` | 0 | 922 ms | 空 |
+
+阈值 10 s，实际 11.6 s 时退出（含一次 1.5 s 的 CPU 复核），符合设计；正常清理 922 ms 未被打断。
+也就是说，**真出现 2a 那种无限期挂起时，进程不会等人来 `Stop-Process`，最多多等阈值的四分之一。**
+
 ## 证据路径
 
 - 沙箱与脚本：`.tools/tmp/destructive-20261221/`（`setup.py`、`check.py`、`hold.ps1`、`before.tsv`、`before-run1.tsv`）
@@ -244,3 +280,4 @@ Move-Item -LiteralPath $R -Destination ... : Access to the path is denied.（53 
 - 正式产物输出（A 轮）：`rc-a-add.txt`、`rc-a-scan.txt`、`rc-a-clean.txt`
 - 正式产物输出（B 轮）：`rc-b-clean.txt`、`rc-b-restore.txt`
 - 备份：`custom-paths.json.bak`、`last-clean.tsv.bak`（测前，可回滚配置与清单）；测后 `custom-paths.json` 已还原为 `{"paths": []}`
+- K5 轮次：`k5-run.py` / `k5-gui-run.py`（场景脚本）、`k5-rounds.txt`（六轮记录）、`k5-r{1,2,3}.out/.err`、`k5g-r{1,2,3}.out/.err`、`k5-watch-stall.out/.err`、`k5-watch-normal.out/.err`
