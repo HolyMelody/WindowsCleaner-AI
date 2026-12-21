@@ -216,6 +216,27 @@ Move-Item -LiteralPath $R -Destination ... : Access to the path is denied.（53 
 5. `--zidu-add` 与 GUI 共用去重逻辑（D-3）。—— 0.24.4 已做（`custom_paths::push_unique`）。
 6. 查清 Shell 移动（`IFileOperation::MoveItem` 从 `$R` 搬出）为什么总是失败、落入复制退路：若能走移动通道，还原会更快且天然保住全部属性。
 
+## 0.24.6 轮次：还原提速（两条死通道都跳过）
+
+先量了硬件下限：同一棵树（38 文件 / 61,790,840 B / 12 目录）用 `shutil.copytree` 同卷复制，
+**180 ms**（约 335 KB/ms）。也就是说 0.24.5 还原花的 3,554 ms 里，真正搬数据的部分不到 0.2 s，
+其余两秒多全耗在两条注定失败的通道上：每件先 `fs::rename`（53 ms 后被 ACL 拒绝），再
+`IFileOperation`（hr=0 但不搬，白跑一次 COM）。
+
+改法：`restore_one` 生产路径直接进复制通道（`restore_one_impl` 保留注入口，单测仍覆盖 rename / Shell 退路）；
+复制缓冲从 `io::copy` 的 8 KB 换成按文件大小取 64 KB–1 MB（Windows 上 `io::copy` 没有
+`sendfile`/`copy_file_range` 特化，61 MB 要七千多次 read/write）。
+
+本机实测（dev profile，未优化，只看相对变化）：
+
+| 轮次 | 内容 | 墙钟 | 结果 |
+|---|---|---|---|
+| A | `--zidu-clean` 清整棵树 | 2,309 ms | `moved=1 bytes=61,790,840 locked=0 failed=[]` |
+| B | `--restore-i` 还原 | **1,039 ms** | `ok=true`、38/38 size+sha256 一致、`readonly_attr_kept=True`、`ALL_MATCH=true` |
+
+对照 0.24.5（release）的 3,554 ms，同环境下少了约 2.5 s；1,039 ms 仍高于 180 ms 的硬件下限，
+差别来自逐件 `open`（安全软件扫描）与逐件属性镜像，留作后续观察项，不再本版处理。
+
 ## 证据路径
 
 - 沙箱与脚本：`.tools/tmp/destructive-20261221/`（`setup.py`、`check.py`、`hold.ps1`、`before.tsv`、`before-run1.tsv`）
