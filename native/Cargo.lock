@@ -3280,7 +3280,7 @@ dependencies = [
 
 [[package]]
 name = "omnisweep-native"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "serde",
  "serde_json",
