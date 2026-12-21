@@ -2057,6 +2057,15 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             std::process::exit(3);
         });
+        // 仅测试用钩子：模拟「清理卡在系统调用里」——不产生 tick、也不吃 CPU，
+        // 用来验证看门狗在真的挂死时会动手（否则只能证明它不误杀）。
+        // 不设该变量即完全不生效；用法见 docs/DESTRUCTIVE-20261221.md 的 K5 轮次。
+        if let Some(ms) = std::env::var("DUSTLESS_TEST_STALL_MS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         let outcome = custom_paths::clean_with(&list, progress);
         drop(stall_watch);
         manifest::flush();
