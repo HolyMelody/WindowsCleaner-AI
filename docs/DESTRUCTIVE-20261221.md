@@ -161,13 +161,60 @@ SHA-256 `033709fffd5067f5f750421eb8b678fd1a77a9e5f20e6d5f7f99ad7672ba8728`，19,
 
 结论：D-3 已消（去重生效，重复项不再制造假失败），D-2 的看门狗只在真挂死时动手（本轮只验了不误杀）。
 
+### 0.24.5 轮次：只读属性为什么丢，以及丢在哪一步
+
+先把「丢」拆成三步分别观测（沙箱 `.tools/tmp/k4/`：3 个文件，其中 2 个 `ReadOnly`）：
+
+| 步骤 | 观测 | 结论 |
+|---|---|---|
+| 清理后看回收站里的 `$R` | `ro.txt`、`ro2.txt` 仍是 `ReadOnly, Archive` | **回收站没丢属性**，问题不在保存侧 |
+| 还原后看目标目录 | 两个文件都变回 `-rw`（无只读位） | 丢在还原侧 |
+| 还原后看 `$I` / `$R` 是否还在 | 两者都还在；`restore-copy-state` 里新增一条 `.done` 标记 | 这次还原走的是**复制退路**，不是 Shell 移动 |
+
+所以根因是复制通道：`copy_file_new` 用 `io::copy` + `create_new` 建新文件，新文件默认无 `FILE_ATTRIBUTE_READONLY`，
+而 `copy_dir_all` 逐件复制时没人把源文件的属性带过来——Shell 移动本身会保留属性，但只要落到复制退路就一定掉。
+
+修法（`native/src/undo.rs`）：复制成功后 `mirror_readonly($R, 目标)` 按**相对路径**把只读位补回去
+（目标被 Shell 改名成 `(restored)` 也照样对齐，因为不按文件名映射），best-effort：补不上不影响已写好的副本。
+
+修后实测（同一脚本、同一棵树）：
+
+| 场景 | 修前 | 修后 |
+|---|---|---|
+| 3 文件小树（2 个只读）还原后属性 | 两个都掉成可写 | `ro.txt` / `ro2.txt` 仍 `ReadOnly, Archive`，`plain.txt` 仍可写 |
+| 38 文件 / 61,790,840 B 整棵还原 | `readonly_attr_kept=false` | `readonly_attr_kept=True`，`ALL_MATCH=true`，`missing=[] extra=[] size_mismatch=[] sha_mismatch=[]` |
+
+#### 正式产物（`88cf248`）复测
+
+被测产物：SHA-256 `744e422a0e4e8dfc69e642c3074c86d25171413579d02c35155ece3b5e9addd7`，19,696,640 B。
+
+| 项 | 值 |
+|---|---|
+| B 轮 `--zidu-clean` | 退出码 0，**65 ms**，`moved=1` / `bytes=61,790,840` |
+| B 轮 `--restore-i` | 退出码 0，**3,554 ms**，`ok=true` |
+| 还原后校验 | 38/38 size+sha256 全一致，**`readonly_attr_kept=True`**（修前 `False`） |
+| A 轮（1 个文件被独占） | 退出码 0，**3,595 ms**，`moved=37` / `bytes=61,786,744` / `locked=1` / `locked_owners=["pwsh.exe"]`，`failed` 2 条，残留 1 个 4,096 B 文件 |
+
+#### Shell 通道与 rename 通道：两条都指望不上
+
+用 `DUSTLESS_COM_TRACE=1` 跑一次还原，Shell 通道的痕迹是 `move hr=0`、`perform hr=0`，但 `$R` 仍在原地、
+目标目录没出现——报成功却没搬。于是本版让 `fs::rename` 排在它前面，实测同样不行：
+
+```
+Move-Item -LiteralPath $R -Destination ... : Access to the path is denied.（53 ms 失败）
+```
+
+回收站目录受 ACL 保护，`$R` 搬不出来。所以**实际仍走复制通道**，还原 38 文件约 3.5 s；`rename` 只多花一次
+失败的 syscall 就落到复制，对本版不是性能收益，只把一个"能不能"的问题答清楚：不能。
+
 ## 待办
 
-1. `file_cleanup.rs` / `clean.rs` 的目录清理同样接入逐文件退路（同 D-1 的失效模式）。
-2. 给清理调用加超时看门狗：超过 N 秒无进展时中断并汇报，不让界面或 CLI 无限期挂起（D-2）。
-3. 还原后恢复只读属性（目前 `$R` 侧属性在还原时丢失）。
+1. `file_cleanup.rs` / `clean.rs` 的目录清理同样接入逐文件退路（同 D-1 的失效模式）。—— 已核实**不需要**：`file_cleanup.rs:1005` 的 `whole_dir` 失败本来就 `batch.push(Job::Files)` 退回逐件，逐件路径也已判 `is_locked`。
+2. 给清理调用加超时看门狗：超过 N 秒无进展时中断并汇报，不让界面或 CLI 无限期挂起（D-2）。—— 0.24.4 已做（`progress::spawn_stall_watch`），端到端触发仍待可重放场景。
+3. 还原后恢复只读属性（目前 `$R` 侧属性在还原时丢失）。—— 0.24.5 已做（复制通道补 `mirror_readonly`）。
 4. 复现 2a 的挂死条件：把「GUI 实例并发清理 + CLI 清理」做成固定场景再测三轮。
-5. `--zidu-add` 与 GUI 共用去重逻辑（D-3）。
+5. `--zidu-add` 与 GUI 共用去重逻辑（D-3）。—— 0.24.4 已做（`custom_paths::push_unique`）。
+6. 查清 Shell 移动（`IFileOperation::MoveItem` 从 `$R` 搬出）为什么总是失败、落入复制退路：若能走移动通道，还原会更快且天然保住全部属性。
 
 ## 证据路径
 
