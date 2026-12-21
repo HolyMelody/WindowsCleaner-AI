@@ -79,16 +79,17 @@
 | [x] | R1 | push `origin` / `gitee` | 2026-12-21 核对：`codex/dustless-archive` 与 tag `v0.24.2` 两端已推；v0.24.0、v0.24.1、v0.24.2 均发布。0.24.3 推送与 tag 见 R3 |
 | [x] | R2 | 发 release | 2026-12-17 已发 v0.24.0 与 v0.24.1（补丁版：危险项拒绝 exit 2 / 早判 exit 4 / 114 处锁毒化 / scan 共享截止时刻）；v0.24.1 = GitHub release 486513294、Gitee release 1469181，附件 `omnisweep-native.exe` 19,669,504 B，sha256 `1cfc7680…12bc18ce`；说明见 `docs/RELEASE-NOTES-0.24.1.md`。2026-12-21 已发 v0.24.2（N1 概览页路径字对比度 2.81:1→4.87:1；AC1 12 处 animate 动效可退）：GitHub release 490630210、Gitee release 1487000（attach 4259344），附件 19,674,624 B，sha256 `ef00828c…778022c`；说明见 `docs/RELEASE-NOTES-0.24.2.md` |
 | [x] | R3 | v0.24.3 补丁版（D-1 修复 + 破坏性链路实测） | 缺陷：自定路径整棵回收遇到 1 个被占用文件 → `moved=0`、只报一条目录级 `os error 5`。修法：`custom_paths.rs` 新增 `salvage_tree()` 逐文件退路 + `win32_code()` / `is_share_violation()`，提交 `17d79e3`；版本号提交 `9cc4fee`。正式产物 19,691,520 B、sha256 `033709ff…2ba8728`、构建 1175 s、就绪 17/17、协议 7/7。实测（`docs/DESTRUCTIVE-20261221.md`）：占用场景 `moved=37 / bytes=61,786,744 / locked=1 / owners=["pwsh.exe"]`（修前 0），2,405 ms；无占用闭环 `moved=1` → `--restore-i` → 38/38 文件 sha256 全一致。说明见 `docs/RELEASE-NOTES-0.24.3.md`。已发布：tag `v0.24.3`（`593b5fe`，两端在 `efd0b0d`）；GitHub release 490711914、Gitee release 1487666，附件 `omnisweep-native.exe` 19,691,520 B，回读确认 `uploaded` |
+| [ ] | R4 | v0.24.4 补丁版（看门狗 + 判定统一 + 去重） | `progress::spawn_stall_watch`（无 beat + CPU 静止才判挂死，`--zidu-clean` 默认 180 s、`DUSTLESS_STALL_SECS` 可覆盖、命中 exit 3）；`recycle::is_locked` 收敛为「挖 source 链 + `os error 32/33` 文本兜底」供 `custom_paths` / `file_cleanup` 共用；`custom_paths::push_unique` 给 GUI 与 `--zidu-add` 共用。`cargo test` 128 passed；正式产物 19,695,616 B、sha256 `772ffe53…36b53c4`、commit `006c709`、构建 1051 s、就绪 18/18（`warnings: []`）、协议 7/7。实测：占用场景 2,609 ms / `moved=37` / `locked=1`；无占用闭环 908 ms → restore 2,110 ms → 38/38 一致；`DUSTLESS_STALL_SECS=10` 下正常清理未误杀。说明见 `docs/RELEASE-NOTES-0.24.4.md` |
 
-## D-2. 清理健壮性欠账（D-1 实测暴露）
+## K. 清理健壮性欠账（D-1 实测暴露；ID 用 K，避免与 B 节的论文 D2 撞名）
 
 | 状态 | ID | 任务 | 工时估 | 说明 |
 |---|---|---|---|---|
-| [ ] | D2 | 清理调用加超时看门狗（D-2） | 1–2 h | 实测出现过一次清理进程 6 分钟无 CPU、无进展、无输出，主线程 `WaitReason=UserRequest`，只能人工结束；成因未定位（唯一未排除的环境差异是并发 GUI 实例同时在写回收站） |
-| [ ] | D3 | `file_cleanup.rs` / `clean.rs` 目录分支接入逐文件退路 | 2–3 h | 内置目录（Temp 等）仍走整棵 `recycle_tree`，同样的占用场景仍是零删除（与 0.24.3 修掉的 D-1 同一失效模式） |
-| [ ] | D4 | `--zidu-add` 与 GUI 共用去重逻辑（D-3） | 0.5 h | 自检入口不去重、GUI 的 `add_custom_path()` 已去重；重复添加会让 `--zidu-clean` 多出一条 `读取失败 os error 2` 假失败（GUI 用户走不到） |
-| [ ] | D5 | 还原后恢复只读属性 | 1–2 h | `$R` 侧属性在还原时丢失，`chmod 444` 的文件还原后不再只读（内容与 sha256 不受影响） |
-| [ ] | D6 | 固定场景复现 2a 挂死（GUI 并发清理 + CLI 清理）三轮 | 2 h | 2a 六分钟挂死只出现一次，未定位；需做成可重放场景再判「必现 / 偶发」 |
+| [x] | K1 | 清理挂死看门狗（原记 D-2） | 1–2 h | 已实现 `progress::spawn_stall_watch`：判据是「连续 N 秒没有任何 beat，且进程 CPU 时间（`GetProcessTimes`）也不再增长」，慢盘上的长单步不会被误杀。`--zidu-clean` 默认阈值 180 s，`DUSTLESS_STALL_SECS` 可覆盖；命中时 stderr 打一行原因并 `exit 3`（已完成的条目都已写进 `last-clean.tsv`）。单测 `stall_watch_reports_when_nothing_beats` / `beat_resets_the_stall_clock` 跑真实线程通过；**端到端触发 `NOT_OBSERVED`**（需要一个真挂死场景才能验） |
+| [x] | K2 | 占用判定统一（原记 D-3） | 2–3 h | 核实后修正：`file_cleanup.rs` 的整棵目录失败本来就会 `batch.push(Job::Files)` 退回逐件，不是零删除。真缺口是判定：`recycle::is_locked` 只认 `raw_os_error()`，而 `purge::recycle_tree` 返回 `Result<_, String>`、调用方 `.map_err(io::Error::other)` 之后 raw 码只剩在文本里 → 现场 `locked=0`、被当普通失败。已把 `is_locked` 升级为「沿 `source()` 链挖码 + `(os error 32/33)` 文本兜底」，`file_cleanup` 与 `custom_paths` 共用一处；单测 `locked_detection_survives_the_string_wrapper` |
+| [x] | K3 | 自定路径去重（原记 D-3/D-4） | 0.5 h | `custom_paths::push_unique`，GUI 的 `add_custom_path()` 与自检入口 `--zidu-add` 共用；重复时 `--zidu-add` 打印 `zidu-add dup`。实测前配置里已积了 3 条同一路径，清理报 `locked=3`、`failed` 6 条重复，修后不再产生；单测 `push_unique_rejects_the_same_path_twice` |
+| [ ] | K4 | 还原后恢复只读属性（原记 D-5） | 1–2 h | `$R` 侧属性在还原时丢失，`chmod 444` 的文件还原后不再只读（内容与 sha256 不受影响） |
+| [ ] | K5 | 固定场景复现 2a 挂死（GUI 并发清理 + CLI 清理）三轮（原记 D-6） | 2 h | 2a 六分钟挂死只出现一次，未定位；需做成可重放场景再判「必现 / 偶发」，也是 K1 端到端验收的前置 |
 
 ---
 

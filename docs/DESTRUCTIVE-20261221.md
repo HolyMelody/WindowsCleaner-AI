@@ -148,6 +148,19 @@ SHA-256 `033709fffd5067f5f750421eb8b678fd1a77a9e5f20e6d5f7f99ad7672ba8728`，19,
 影响面：只要不经 GUI 手写配置或用自检入口，GUI 用户走不到。修法（0.24.4）：把 `--zidu-add` 分支改成复用
 `add_custom_path()` 的去重判定，或直接在 `custom_paths::` 提供一个 `add_unique()` 给两处共用。
 
+### 0.24.4 轮次：去重 + 看门狗一起复测
+
+被测产物：`006c709` 构建的正式 exe，SHA-256 `772ffe53602589d29bfbe3b92b19cd21b0af090cf6b330038c29fe0be36b53c4`，19,695,616 B。
+
+| 场景 | 结果 |
+|---|---|
+| A：树里 1 个文件被独占 | 退出码 0，2,609 ms，`moved=37` / `bytes=61,786,744` / `locked=1` / `locked_owners=["pwsh.exe"]`；`failed` 2 条；磁盘只剩那 1 个 4 KB 文件 |
+| 同一路径连加两次 | 第二次输出 `zidu-add dup … total=1`；`--zidu-scan` 仍是 `paths=1 items=1 bytes=61790840`（修前会翻成 `paths=3 items=3 bytes=185372520`，并让 `locked` 记 3 次、`failed` 6 条重复） |
+| A 轮挂死看门狗 | 阈值压到 10 s（`DUSTLESS_STALL_SECS=10`），2.6 s 的正常清理**未触发**、未出现 `exit 3` |
+| B：无占用整棵删除 → 回收站 → 还原 | `moved=1` / `bytes=61,790,840`，908 ms；`--restore-i` 2,110 ms，`ok=true`；还原后 38/38 文件 size 与 sha256 全一致（`ALL_MATCH=true`），只读属性仍丢失 |
+
+结论：D-3 已消（去重生效，重复项不再制造假失败），D-2 的看门狗只在真挂死时动手（本轮只验了不误杀）。
+
 ## 待办
 
 1. `file_cleanup.rs` / `clean.rs` 的目录清理同样接入逐文件退路（同 D-1 的失效模式）。
