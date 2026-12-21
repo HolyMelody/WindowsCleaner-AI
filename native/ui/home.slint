@@ -28,6 +28,8 @@ export component HomePane inherits Rectangle {
     in property <bool> preview: false;
     in property <bool> reduce-motion: false;
     in property <string> hint: "";
+    in property <string> update-text: "";
+    in property <bool> update-busy: false;
     in property <string> cleanable: "—";
     in property <bool> progress-on: false;
     in property <float> progress: 0;
@@ -51,6 +53,7 @@ export component HomePane inherits Rectangle {
     callback stop();
     callback to-tray();
     callback dismiss();
+    callback check-update();
 
     // 盘的大小跟着窗口高度走：留出三分之一圆环作呼吸空间。
     // 第三项是硬账：这一列固定块（顶句 20、数字 46、诗 18、图例 20、拂拭 50、
@@ -468,6 +471,27 @@ export component HomePane inherits Rectangle {
             letter-spacing: 0.5px;
             overflow: elide;
             visible: root.clean-state == 0;
+        }
+
+        // 版本与更新：一行字，点一下先查、查到了再点就升。
+        // 清理中（clean-state != 0）让位给进度，不显示。
+        HorizontalLayout {
+            height: 16px;
+            alignment: center;
+            visible: root.clean-state == 0 && root.update-text != "";
+            Text {
+                text: root.update-text;
+                color: root.update-busy ? T.ink-3 : T.ink-2;
+                font-size: 10.5px;
+                letter-spacing: 0.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                clicked => {
+                    if !root.update-busy { root.check-update(); }
+                }
+            }
         }
 
         Rectangle { vertical-stretch: 1; }

@@ -189,6 +189,8 @@ export component Shell inherits Window {
     in-out property <bool> home-busy: false;
     in-out property <float> home-frac: 0.0;
     in-out property <string> home-hint: "";
+    in-out property <string> home-update: "";
+    in-out property <bool> home-update-busy: false;
     in-out property <int> home-mode: 1;
     in-out property <string> home-black: "";
     in-out property <string> home-light: "";
@@ -370,6 +372,7 @@ export component Shell inherits Window {
     callback home-pick(int);
     callback home-observe();
     callback home-drive(string);
+    callback home-update-check();
     callback disk-toggle(int);
     callback disk-run();
     callback disk-rescan();
@@ -748,6 +751,8 @@ export component Shell inherits Window {
                     capacity-valid: root.home-capacity-valid;
                     busy: root.home-busy;
                     hint: root.home-hint;
+                    update-text: root.home-update;
+                    update-busy: root.home-update-busy;
                     mode: root.home-mode;
                     black: root.home-black;
                     light: root.home-light;
@@ -776,6 +781,7 @@ export component Shell inherits Window {
                     dismiss => { root.home-dismiss(); }
                     observe => { root.home-observe(); }
                     open-drive(l) => { root.home-drive(l); }
+                    check-update => { root.home-update-check(); }
                 }
 
                 if root.page == 1 : DiskPane {

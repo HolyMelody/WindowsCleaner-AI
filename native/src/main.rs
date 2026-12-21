@@ -2628,6 +2628,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_home_mode(mode);
         apply_gauge(&ui, 0.58, 0.0);
         design_preview::home_fixture(&ui);
+        // 预览里也放真实版本号，好核对这一行的字号、颜色和位置
+        ui.set_home_update(format!("v{} · 检查更新", env!("CARGO_PKG_VERSION")).into());
         design_preview::schedule_capture(&ui, &args);
         if args.iter().any(|arg| arg == "--preview-motion") {
             ui.set_home_busy(true);
@@ -2690,6 +2692,7 @@ fn main() -> Result<(), slint::PlatformError> {
     UI_HANDLE.with(|h| *h.borrow_mut() = Some(ui.as_weak()));
     ui.on_win_cmd(|c| window_cmd(c.as_str()));
     install_min_window();
+    setup_update_entry(&ui);
 
     // 提权：标题栏那颗胶囊。普通权限时点它 → 放掉单实例锁 → runas 重开自己 → 本进程退出。
     // 用户点「否」时 ShellExecuteExW 返回 1223，我们把锁抢回来、在原位提示，什么都不改。
@@ -5646,6 +5649,156 @@ fn clamp_min_window() {
         dbg_log(&format!("[min] {w}x{h} -> {nw}x{nh} (scale {s})"));
         SetWindowPos(hwnd, 0, rc.left, rc.top, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+}
+
+/// 概览页底部那行「版本 · 检查更新」。
+/// 一次点击按当前状态分流：空闲 → 查；已查到新版 → 下载并替换；查/下载中 → 忽略；已升级完 → 忽略。
+fn setup_update_entry(ui: &Shell) {
+    use std::sync::atomic::AtomicU8;
+
+    const IDLE: u8 = 0;
+    const CHECKING: u8 = 1;
+    const HAS_UPDATE: u8 = 2;
+    const DOWNLOADING: u8 = 3;
+    const DONE: u8 = 4;
+
+    /// 界面只有一行字，失败原因得掐短；完整原因 CLI 会原样打出来。
+    fn shorten(raw: &str, limit: usize) -> String {
+        let cleaned = raw.replace('\n', " ");
+        if cleaned.chars().count() <= limit {
+            return cleaned;
+        }
+        let mut out: String = cleaned.chars().take(limit).collect();
+        out.push('…');
+        out
+    }
+
+    let version = env!("CARGO_PKG_VERSION");
+    ui.set_home_update(format!("v{version} · 检查更新").into());
+    ui.set_home_update_busy(false);
+
+    let phase = std::sync::Arc::new(AtomicU8::new(IDLE));
+    let found = std::sync::Arc::new(Mutex::new(None::<update::Info>));
+
+    let weak = ui.as_weak();
+    let version_owned = version.to_string();
+    ui.on_home_update_check(move || {
+        let state = phase.load(Ordering::SeqCst);
+        if state == CHECKING || state == DOWNLOADING || state == DONE {
+            return;
+        }
+        if state == HAS_UPDATE {
+            let Some(info) = found.lock().ok().and_then(|slot| slot.clone()) else {
+                return;
+            };
+            phase.store(DOWNLOADING, Ordering::SeqCst);
+            if let Some(ui) = weak.upgrade() {
+                ui.set_home_update_busy(true);
+                ui.set_home_update(format!("正在下载 {} · 0%", info.latest).into());
+            }
+            let weak_dl = weak.clone();
+            let phase_dl = phase.clone();
+            std::thread::spawn(move || {
+                // 进度：直接读暂存文件涨到多少，比起解析 curl 的输出稳。
+                let stop = std::sync::Arc::new(AtomicBool::new(false));
+                if let (Some(staged), Some(total)) = (update::staged_path(), info.size) {
+                    if total > 0 {
+                        let weak_p = weak_dl.clone();
+                        let stop_p = stop.clone();
+                        let latest = info.latest.clone();
+                        std::thread::spawn(move || {
+                            while !stop_p.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(400));
+                                let done = std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0);
+                                let pct = (done.min(total) * 100 / total);
+                                let text = format!("正在下载 {latest} · {pct}%");
+                                let weak_pp = weak_p.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = weak_pp.upgrade() {
+                                        if ui.get_home_update_busy() {
+                                            ui.set_home_update(text.into());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+                let result = update::apply();
+                stop.store(true, Ordering::SeqCst);
+                match result {
+                    Ok(applied) => {
+                        phase_dl.store(DONE, Ordering::SeqCst);
+                        let latest = applied.to.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_dl.upgrade() {
+                                ui.set_home_update_busy(false);
+                                ui.set_home_update(
+                                    format!("已升级到 {latest} · 关掉重开即生效").into(),
+                                );
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        phase_dl.store(HAS_UPDATE, Ordering::SeqCst);
+                        let text = format!("没升成 · {}（点此重试）", shorten(&error, 44));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_dl.upgrade() {
+                                ui.set_home_update_busy(false);
+                                ui.set_home_update(text.into());
+                            }
+                        });
+                    }
+                }
+            });
+            return;
+        }
+
+        phase.store(CHECKING, Ordering::SeqCst);
+        if let Some(ui) = weak.upgrade() {
+            ui.set_home_update_busy(true);
+            ui.set_home_update(format!("v{version_owned} · 正在查…").into());
+        }
+        let weak_c = weak.clone();
+        let phase_c = phase.clone();
+        let found_c = found.clone();
+        std::thread::spawn(move || match update::check() {
+            Ok(info) => {
+                let current = info.current.clone();
+                let latest = info.latest.clone();
+                let newer = info.newer;
+                if newer {
+                    phase_c.store(HAS_UPDATE, Ordering::SeqCst);
+                    if let Ok(mut slot) = found_c.lock() {
+                        *slot = Some(info);
+                    }
+                } else {
+                    phase_c.store(IDLE, Ordering::SeqCst);
+                }
+                let text = if newer {
+                    format!("v{current} → {latest} · 点此升级")
+                } else {
+                    format!("v{current} · 已是最新")
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_c.upgrade() {
+                        ui.set_home_update_busy(false);
+                        ui.set_home_update(text.into());
+                    }
+                });
+            }
+            Err(error) => {
+                phase_c.store(IDLE, Ordering::SeqCst);
+                let text = format!("检查没成 · {}（点此重试）", shorten(&error, 40));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_c.upgrade() {
+                        ui.set_home_update_busy(false);
+                        ui.set_home_update(text.into());
+                    }
+                });
+            }
+        });
+    });
 }
 
 /// 装一次就够了：第一次量到 HWND 立刻夹一次，之后每 200 ms 兜一次。

@@ -16,6 +16,7 @@ const REPO: &str = "HolyMelody/WindowsCleaner-AI";
 const UA: &str = "dustless-updater/1";
 const ASSET: &str = "omnisweep-native.exe";
 
+#[derive(Clone)]
 pub struct Info {
     pub current: String,
     pub latest: String,
@@ -329,6 +330,12 @@ fn sibling(current: &Path, suffix: &str) -> PathBuf {
         .and_then(|n| n.to_str())
         .unwrap_or("omnisweep-native.exe");
     current.with_file_name(format!("{name}{suffix}"))
+}
+
+/// 正在下载的暂存文件路径（`xxx.exe.new`），供界面轮询显示进度。
+pub fn staged_path() -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    Some(sibling(&current, ".new"))
 }
 
 fn swap_in_place(current: &Path, staged: &Path) -> Result<(), String> {
