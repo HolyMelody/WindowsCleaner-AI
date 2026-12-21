@@ -2,6 +2,16 @@
 
 slint::include_modules!();
 
+/// 写一行到 stdout：管道读端提前关闭（如 `| head`）时不 panic、不中断任务。
+/// 机器接口（--ai/--zidu 等）靠它保证「读端走了，写端安静收场」。
+macro_rules! out_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($arg)*);
+    }};
+}
+
+
 mod ai_models;
 mod ai_tools;
 mod app_inventory;
@@ -335,7 +345,7 @@ fn start_pump(
 /// 机器接口：一事件一行，写完立即 flush，管道读端才能实时收到。
 fn emit_json_line(value: serde_json::Value) {
     use std::io::Write;
-    println!("{value}");
+    out_line!("{value}");
     let _ = std::io::stdout().flush();
 }
 
@@ -1957,13 +1967,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 match custom_paths::validate_path(&cp) {
                     Ok(()) => {
                         if !custom_paths::push_unique(&mut list, cp) {
-                            println!("zidu-add dup {} total={}", dir, list.len());
+                            out_line!("zidu-add dup {} total={}", dir, list.len());
                         } else {
                             let _ = custom_paths::save(&list);
-                            println!("zidu-add ok {} total={}", dir, list.len());
+                            out_line!("zidu-add ok {} total={}", dir, list.len());
                         }
                     }
-                    Err(e) => println!("zidu-add reject {e}"),
+                    Err(e) => out_line!("zidu-add reject {e}"),
                 }
                 return Ok(());
             }
@@ -1972,7 +1982,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--zidu-scan") {
         let list = custom_paths::load();
         let r = custom_paths::scan(&list, Duration::from_secs(60));
-        println!(
+        out_line!(
             "zidu-scan paths={} items={} bytes={} skipped={:?}",
             list.len(),
             r.items.len(),
@@ -1980,7 +1990,7 @@ fn main() -> Result<(), slint::PlatformError> {
             r.skipped
         );
         for it in r.items.iter().take(12) {
-            println!("  {} {}", it.bytes, it.path);
+            out_line!("  {} {}", it.bytes, it.path);
         }
         return Ok(());
     }
@@ -2078,7 +2088,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         "scanned_files": scanned.1,
                     }));
                 } else {
-                    println!(
+                    out_line!(
                         "zidu-clean moved={} bytes={} locked={} locked_owners={:?} failed={:?}",
                         r.moved,
                         r.bytes,
@@ -2092,7 +2102,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if show_progress {
                     emit_json_line(serde_json::json!({"event": "error", "error": e}));
                 } else {
-                    println!("zidu-clean error {e}");
+                    out_line!("zidu-clean error {e}");
                 }
             }
         }
@@ -2148,7 +2158,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         })
                     })
                     .collect();
-                println!(
+                out_line!(
                     "{}",
                     serde_json::json!({
                         "tool": "dustless",
@@ -2199,7 +2209,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         "truncated": !complete,
                     }));
                 }
-                println!(
+                out_line!(
                     "{}",
                     serde_json::json!({
                         "event": "scan",
@@ -2263,7 +2273,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             })
                         })
                         .collect();
-                    println!(
+                    out_line!(
                         "{}",
                         serde_json::json!({"event": "dry-run", "items": rows})
                     );
@@ -2369,7 +2379,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     )
                 })
                 .collect();
-            println!(
+            out_line!(
                 "{{\"measured\":{},\"total_rules\":{},\"total_bytes\":{},\"groups\":[{}]}}",
                 score,
                 total_rules,
@@ -2377,7 +2387,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 rows.join(",")
             );
         } else {
-            println!(
+            out_line!(
                 "{:<8} {:>6} {:>6} {:>6} {:>6} {:>12} {:>10}",
                 "大类", "条目", "本机", "规则", "可挂", "可清", "安全/可选/慎"
             );
@@ -2389,7 +2399,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     "—".to_string()
                 };
-                println!(
+                out_line!(
                     "{:<8} {:>6} {:>6} {:>6} {:>6} {:>12} {:>10}",
                     s.name,
                     s.entries,
@@ -2403,7 +2413,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     )
                 );
             }
-            println!(
+            out_line!(
                 "合计 {} 条规则{}",
                 total_rules,
                 if score {
@@ -2421,7 +2431,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(position) = std::env::args().position(|a| a == "--cleanlog-test") {
         let args: Vec<String> = std::env::args().collect();
         let Some(target) = args.get(position + 1) else {
-            println!("用法: --cleanlog-test <目录>");
+            out_line!("用法: --cleanlog-test <目录>");
             return Ok(());
         };
         let started = cleanlog::epoch_secs();
@@ -2450,14 +2460,14 @@ fn main() -> Result<(), slint::PlatformError> {
             + result.errors.len() as u64;
         let items = cleanlog::len();
         match cleanlog::flush(started, result.bytes_freed, failed) {
-            Some(path) => println!(
+            Some(path) => out_line!(
                 "日志 {} freed={} errors={} items={}",
                 path.display(),
                 result.bytes_freed,
                 result.errors.len(),
                 items
             ),
-            None => println!(
+            None => out_line!(
                 "日志未落盘 freed={} errors={}",
                 result.bytes_freed,
                 result.errors.len()
@@ -3020,7 +3030,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let start = std::time::Instant::now();
             while !reader_done.load(AOrd::SeqCst) {
                 let s = reader_bus.snapshot();
-                println!(
+                out_line!(
                     "tick frac={:?} bytes={}/{} items={}/{} stage={} cur={} eta={:?}",
                     s.frac,
                     s.done_bytes,
@@ -3038,18 +3048,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let measured = clean::measure_options(&opts, Duration::from_millis(1500));
         bus.set_total(measured);
         bus.set_total_items(0);
-        println!("measured={measured}");
+        out_line!("measured={measured}");
         let r = clean::run_with(&opts, bus);
         done.store(true, AOrd::SeqCst);
         let _ = reader.join();
-        println!("progress-test freed={} errors={:?}", r.bytes_freed, r.errors);
+        out_line!("progress-test freed={} errors={:?}", r.bytes_freed, r.errors);
         return Ok(());
     }
     // 自检入口：--clean-test 走一遍清理引擎（只动可再生的缓存）
     if std::env::args().any(|a| a == "--clean-test") {
         let opts = [CleanOption::Prefetch, CleanOption::Thumbnails];
         let r = clean::run(&opts);
-        println!(
+        out_line!(
             "clean-test freed={} errors={:?} locked={} denied={}",
             r.bytes_freed, r.errors, r.skipped_locked, r.skipped_denied
         );
@@ -3098,7 +3108,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .and_then(|p| args.get(p + 1).cloned())
             .unwrap_or_default();
         let report = undo::restore_scope(Some(tag.as_str()));
-        println!(
+        out_line!(
             "undo-scope tag={} empty={} restored={} bytes={} skipped={} scanned={}",
             tag, report.empty, report.restored, report.bytes, report.skipped, report.scanned
         );
@@ -3107,7 +3117,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // 自检入口：--undo-test 走一遍「撤销上一次清理」
     if std::env::args().any(|a| a == "--undo-test") {
         let report = undo::restore_last_clean();
-        println!(
+        out_line!(
             "undo-test empty={} restored={} bytes={} skipped={} scanned={}",
             report.empty, report.restored, report.bytes, report.skipped, report.scanned
         );
@@ -3117,7 +3127,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--move-scan") {
         let started = Instant::now();
         let list = move_engine::scan_software().unwrap_or_default();
-        println!(
+        out_line!(
             "move-scan count={} ms={}",
             list.len(),
             started.elapsed().as_millis()
