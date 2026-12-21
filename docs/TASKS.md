@@ -76,8 +76,8 @@
 
 | 状态 | ID | 任务 | 说明 |
 |---|---|---|---|
-| [x] | R1 | push `origin` / `gitee` | 2026-12-18 核对：`codex/dustless-archive` 与 tag `v0.24.1` 两端已推；v0.24.0、v0.24.1 均发布。其后 `home.slint` 一行改动与 `UI-AUDIT-20261217-AFTER.md` 提交后同样推两端 |
-| [x] | R2 | 发 release | 2026-12-17 已发 v0.24.0 与 v0.24.1（补丁版：危险项拒绝 exit 2 / 早判 exit 4 / 114 处锁毒化 / scan 共享截止时刻）；v0.24.1 = GitHub release 486513294、Gitee release 1469181，附件 `omnisweep-native.exe` 19,669,504 B，sha256 `1cfc7680…12bc18ce`；说明见 `docs/RELEASE-NOTES-0.24.1.md` |
+| [x] | R1 | push `origin` / `gitee` | 2026-12-21 核对：`codex/dustless-archive`（`76d6f7a`）与 tag `v0.24.2` 两端已推；v0.24.0、v0.24.1、v0.24.2 均发布 |
+| [x] | R2 | 发 release | 2026-12-17 已发 v0.24.0 与 v0.24.1（补丁版：危险项拒绝 exit 2 / 早判 exit 4 / 114 处锁毒化 / scan 共享截止时刻）；v0.24.1 = GitHub release 486513294、Gitee release 1469181，附件 `omnisweep-native.exe` 19,669,504 B，sha256 `1cfc7680…12bc18ce`；说明见 `docs/RELEASE-NOTES-0.24.1.md`。2026-12-21 已发 v0.24.2（N1 概览页路径字对比度 2.81:1→4.87:1；AC1 12 处 animate 动效可退）：GitHub release 490630210、Gitee release 1487000（attach 4259344），附件 19,674,624 B，sha256 `ef00828c…778022c`；说明见 `docs/RELEASE-NOTES-0.24.2.md` |
 
 ---
 
