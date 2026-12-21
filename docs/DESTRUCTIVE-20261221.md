@@ -1,0 +1,165 @@
+# 破坏性链路实测 2026-12-21
+
+> 目的：把 0.24.x 发布说明里长期挂在「`[暂缓，未运行]` 真实删除、回收站清空、恢复、回滚」的那条链路补上实测。
+> 全程只用自建沙箱目录树，不碰任何系统目录与用户真实文件；每个数字都来自本轮实际运行。
+
+## 方法
+
+沙箱：`.tools/tmp/destructive-20261221/`
+
+| 组成 | 内容 |
+|---|---|
+| `tree/` | 38 个文件、12 个子目录、61,790,840 B（58.93 MiB） |
+| 结构覆盖 | 20 个 4 KB–2 MB 普通文件；1 个 40 MB 大文件；6 层深嵌套（每层 2 文件）；0 B 空文件；空目录；`chmod 444` 只读文件；中文与空格文件名；含 emoji 的文件名；1 个供占用测试的文件 |
+| `setup.py` | 建树并写 `before.tsv`（每文件 size + sha256） |
+| `check.py` | 还原后逐文件比对 size / sha256 / 只读属性 |
+| `hold.ps1` | 以 `FileShare::None` 独占打开 `edge/locked_by_holder.txt`，模拟「删除时被占用」 |
+
+被测入口：先 v0.24.2 正式 exe（sha256 `ef00828c…778022c`，定位缺陷），修后用 `release-fast` 验证版与 v0.24.3 正式产物（sha256 `033709ff…2ba8728`）各复测一轮。清理链路走「自定路径」：
+
+```
+EXE --zidu-add <tree>     # 写入 %APPDATA%\wc.dyblog.online\custom-paths.json（测前已备份）
+EXE --zidu-scan           # items=1 bytes=61790840 skipped=[]
+EXE --zidu-clean          # 真实删除，目录走回收站
+EXE --restore-i <$I 路径>  # 从回收站还原
+```
+
+## 结果 1：无占用文件时的删除 → 还原闭环（通过）
+
+| 步骤 | 观测 |
+|---|---|
+| `--zidu-scan` | `paths=1 items=1 bytes=61790840 skipped=[]`，与 `before.tsv` 合计完全一致 |
+| `--zidu-clean` | 墙钟 1 s，`moved=1 bytes=61790840 locked=0 failed=[]`，退出码 0；`tree/` 整个消失 |
+| 回收站 | 产生 `$IDustless_4260_18f326868fe06fd0_0_0`，解析出的原路径为 sandbox `tree`，size 61,790,840 |
+| `--restore-i` | `{"bytes":61790840,"event":"restore","ok":true,"path":"…\destructive-20261221\tree"}`，退出码 0 |
+| 还原后校验 | `before_files=38 after_files=38`，`missing=[] extra=[] size_mismatch=[] sha_mismatch=[]`，`ALL_MATCH=true` |
+
+结论：**删除 → 回收站 → 按 `$I` 记录还原**这条路，内容级完全可逆，38/38 文件字节一致。
+
+一个瑕疵：`chmod 444` 的只读属性在还原后丢失（`readonly_attr_kept=false`），内容不受影响。
+
+## 结果 2：树里有一个被占用文件（暴露缺陷）
+
+### 2a. 第一次（进程挂死）
+
+- `--zidu-clean` 启动后 **6 分钟以上无任何进展**：`tree/` 仍是 38 个文件一个没少，进程 CPU 时间不再增长（0.3125 s → 0.3125 s），10 个线程全部处于 `Wait`（主线程 `WaitReason=UserRequest`）。
+- 宿主 `timeout` 未设，命令被移到后台；期间回收站 `$I` 计数从 8584 涨到 8597（与本次删除无关的第三方写入）。
+- 处置：`Stop-Process -Id 6616 -Force`。
+- 附注：同时存在一个无参数启动的 GUI 实例（PID 13828，11:05 启动），与本次 CLI 并发。
+
+### 2b. 第二次（快速失败）
+
+- 重建同一棵树、重新独占上锁，`timeout 90` 下 **3 s 返回，退出码 0**：
+
+```
+zidu-clean moved=0 bytes=0 locked=0 locked_owners=[] failed=[("…\destructive-20261221\tree",
+"回收站拒绝：回收失败；源或可恢复状态已保留：拒绝访问。 (os error 5)")]
+```
+
+- `tree/` 仍是 38 个文件一个没少。
+
+### 两次差异未定位
+
+2a 的挂死与 2b 的快速失败，环境差异只有「并发 GUI 实例的自动清理是否正在写回收站」这一项无法排除；本轮没有复现到同一挂死状态，不写成「必现」，按偶发记录。
+
+## 缺陷
+
+**D-1（已修）整棵回收遇到占用文件时零删除，且不点名是哪个文件**
+
+目录（`kind=dir`、无通配符）走「整棵同卷事务改名」：只要树里有一个文件被别的进程打开，整棵改名就以 `ERROR_ACCESS_DENIED` 失败，`moved=0`、`bytes=0`，`failed` 里只有一条目录级拒绝。用户视角是「点了清理什么都没删，还说拒绝访问」，既拿不到释放空间，也不知道该关掉哪个程序。
+
+**D-2（未修）清理调用偶发无限期挂起**
+
+见 2a：主线程阻塞在同步等待，无 CPU 消耗、无输出、无超时。当前没有任何看门狗，只能靠人工结束进程。
+
+## D-1 的修法
+
+`native/src/custom_paths.rs` 新增 `salvage_tree()`：整棵改名失败后，退一步逐文件送回收站——
+
+- 能删的照删，`moved` / `bytes` 按文件累加，清单照写（`manifest::record_sized`）；
+- 被占用的记 `locked` 并点名到 `failed`（`file_cleanup::record_locked`）；
+- 逐文件失败条目上限 20 条，避免一棵脏树把 `failed` 撑爆；
+- 最后自底向上 `remove_dir` 收掉空目录骨架；仍有占用文件的目录会 `ERROR_DIR_NOT_EMPTY` 失败，原样保留，用户能看见残留是哪个文件；
+- 至少一个文件成功时，额外留一条整棵原因说明，避免只看到「已部分清理」而不知道原委。
+
+影响范围：只改「自度（自定路径）」的目录清理分支。`file_cleanup.rs` 里 Temp 等目录仍走整棵 `recycle_tree`，同样的占用场景仍是零删除，见「待办」。
+
+## D-1 修后的实测（release-fast 验证版）
+
+同一棵树（38 文件 / 61,790,840 B）、同一个文件被独占：
+
+| 项 | 修前（0.24.2） | 修后（验证版） |
+|---|---|---|
+| 退出码 / 墙钟 | 0，3 s | 0，6 s |
+| `moved` | 0 | **37** |
+| `bytes` | 0 | **61,786,744**（= 61,790,840 − 4,096，正好少那一个被占用文件） |
+| `locked` / `locked_owners` | 0 / `[]` | **1 / `["pwsh.exe"]`** |
+| `failed` | 1 条目录级「拒绝访问」 | 2 条：被占用文件 +4,096 B 具名（`os error 32`），整棵失败原因留作说明 |
+| 磁盘残留 | 38 个文件 | **1 个文件**（`edge/locked_by_holder.txt`）与它的父目录 |
+
+`locked` 计数能对上，靠的是新增的 `is_share_violation()`：`recycle.rs` 走 `io::Error::other(...)` 时外层的 `raw_os_error()` 已经丢了，只判外层会把「被占用」误判成普通失败，所以先沿 `source()` 链挖内层码，再补一次 `(os error 32/33)` 文本判定。
+
+单元测试新增 `custom_paths::tests::share_violation_survives_one_wrapper_layer`：raw 32/33 判真、raw 5 判假、被 `format!` 包过一层后 `raw_os_error()==None` 仍判真。全量 `cargo test`：**125 passed；0 failed；2 filtered out**。
+
+## 正式产物（0.24.3）复测
+
+被测产物：`native/target/release-gnu/release/omnisweep-native.exe`，`[profile.release]` 构建，
+SHA-256 `033709fffd5067f5f750421eb8b678fd1a77a9e5f20e6d5f7f99ad7672ba8728`，19,691,520 B，来源提交 `9cc4fee`。
+（上面的 6 s 数据来自 `release-fast` 验证版，不是发布口径，故另跑本轮。）
+
+### A 轮：树里仍有一个被占用文件
+
+同一棵 38 文件 / 61,790,840 B 的树，`edge/locked_by_holder.txt` 被另一个 pwsh 以 `FileShare::None` 独占。
+
+| 项 | 值 |
+|---|---|
+| `--zidu-add` / `--zidu-scan` | `total=1`；`paths=1 items=1 bytes=61790840 skipped=[]` |
+| `--zidu-clean` 退出码 / 墙钟 | 0 / **2,405 ms** |
+| `moved` / `bytes` | **37** / **61,786,744**（= 61,790,840 − 4,096） |
+| `locked` / `locked_owners` | **1** / `["pwsh.exe"]` |
+| `failed` | 2 条：`…\tree\edge\locked_by_holder.txt`「另一个程序正在使用此文件… (os error 32)」+ 整棵失败说明 |
+| 磁盘残留 | 仅 `tree/edge/locked_by_holder.txt`（4,096 B）与父目录 `edge` |
+
+与 `release-fast` 验证版同结论（37 个可删项全部真实进回收站、具名点名占用者），墙钟由 6 s 降到 2.4 s。
+`last-clean.tsv` 追加 37 行（来源列 `自度`，路径逐条可查），回收站 `$I` 相应新增 37 条。
+
+### B 轮：无占用时的整棵删除 → 还原闭环
+
+重建同一棵树后不加占用，先 `--zidu-add`，再 `--zidu-clean`：
+
+| 步骤 | 观测 |
+|---|---|
+| `--zidu-clean` | 退出码 0，墙钟 **1,671 ms**，`moved=1 bytes=61790840 locked=0`，`tree/` 整个消失 |
+| 回收站 | 新增一条 `$IDustless_342c_18f32aa70fca59d0_0_0`（`$R` 同名换前缀） |
+| `--restore-i` | 退出码 0，墙钟 **2,597 ms**，`{"bytes":61790840,"event":"restore","ok":true,"path":"…\destructive-20261221\tree"}` |
+| 还原后校验 | `before_files=38 after_files=38`，`missing=[] extra=[] size_mismatch=[] sha_mismatch=[]`，`ALL_MATCH=true` |
+| 只读属性 | `readonly_attr_kept=false`（`chmod 444` 的那个文件还原后不再只读，内容不差） |
+
+结论：正式产物上，**删除 → 回收站 → 按 `$I` 还原**依旧 38/38 字节一致；占用场景从零删除变成 37/38 可删。
+
+### D-3（新发现，未修，不影响 GUI 用户）重复添加同一路径会让清理多出一条假失败
+
+自检入口 `--zidu-add` 直接 `list.push(cp)`，不查重；GUI 的 `add_custom_path()`（`main.rs:787`）有
+`list.iter().any(|p| p.path.eq_ignore_ascii_case(&cp.path))` 去重，会提示「这条路径已经在列表里了」。
+本轮 B 轮里正是因为 A 轮已加过同一路径、B 轮又加一次，`--zidu-scan` 出现 `items=2` 且两条同路径同字节数，
+`--zidu-clean` 在第一条整棵成功后对第二条报 `读取失败：系统找不到指定的文件。 (os error 2)`——
+`moved=1` 是对的，但用户会看到一条红字失败，误以为没删干净。
+
+影响面：只要不经 GUI 手写配置或用自检入口，GUI 用户走不到。修法（0.24.4）：把 `--zidu-add` 分支改成复用
+`add_custom_path()` 的去重判定，或直接在 `custom_paths::` 提供一个 `add_unique()` 给两处共用。
+
+## 待办
+
+1. `file_cleanup.rs` / `clean.rs` 的目录清理同样接入逐文件退路（同 D-1 的失效模式）。
+2. 给清理调用加超时看门狗：超过 N 秒无进展时中断并汇报，不让界面或 CLI 无限期挂起（D-2）。
+3. 还原后恢复只读属性（目前 `$R` 侧属性在还原时丢失）。
+4. 复现 2a 的挂死条件：把「GUI 实例并发清理 + CLI 清理」做成固定场景再测三轮。
+5. `--zidu-add` 与 GUI 共用去重逻辑（D-3）。
+
+## 证据路径
+
+- 沙箱与脚本：`.tools/tmp/destructive-20261221/`（`setup.py`、`check.py`、`hold.ps1`、`before.tsv`、`before-run1.tsv`）
+- 验证版输出：`zidu-scan.txt`、`zidu-clean.txt`、`repro-clean.out/.err`、`repro2.out/.err`、`restore.out`
+- 正式产物输出（A 轮）：`rc-a-add.txt`、`rc-a-scan.txt`、`rc-a-clean.txt`
+- 正式产物输出（B 轮）：`rc-b-clean.txt`、`rc-b-restore.txt`
+- 备份：`custom-paths.json.bak`、`last-clean.tsv.bak`（测前，可回滚配置与清单）；测后 `custom-paths.json` 已还原为 `{"paths": []}`
