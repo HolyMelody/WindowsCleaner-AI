@@ -655,7 +655,16 @@ fn restore_one(payload: &Path, original: &str) -> Option<PathBuf> {
 fn restore_one_with(
     payload: &Path,
     original: &str,
+    shell_move: impl FnMut(&Path, &Path) -> ShellMoveResult,
+) -> Option<PathBuf> {
+    restore_one_impl(payload, original, shell_move, true)
+}
+
+fn restore_one_impl(
+    payload: &Path,
+    original: &str,
     mut shell_move: impl FnMut(&Path, &Path) -> ShellMoveResult,
+    try_rename: bool,
 ) -> Option<PathBuf> {
     let original = Path::new(original);
     let parent = original.parent().filter(|p| !p.as_os_str().is_empty());
@@ -670,6 +679,18 @@ fn restore_one_with(
         if dest.exists() {
             continue;
         }
+        // 同卷 rename 排在 Shell 之前：一次目录项改名，毫秒级，且时间戳与全部属性
+        // （含 FILE_ATTRIBUTE_READONLY）原样跟过去 —— 复制通道只能事后补只读位。
+        // 实测 IFileOperation 从 `$R` 搬出会返回 hr=0 但**什么都没搬**（见
+        // docs/DESTRUCTIVE-20261221.md 的 0.24.5 轮次），所以它不再是首选。
+        if try_rename {
+            match fs::rename(payload, &dest) {
+                Ok(()) => return Some(dest),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                // 跨卷（ERROR_NOT_SAME_DEVICE=17）等情形交给后续通道。
+                Err(_) => {}
+            }
+        }
         match shell_move(payload, &dest) {
             ShellMoveResult::Moved(actual) => return Some(actual),
             ShellMoveResult::MovedUnidentified => return None,
@@ -679,7 +700,7 @@ fn restore_one_with(
         match copy_payload_new(payload, &dest) {
             Ok(_receipt) => {
                 // fallback 仅复制恢复。递归删除桶中原件可能中途失败，导致原件
-                // 不完整，因此保留 payload 与 $I。只有 Shell 成功移动才清理 $I。
+                // 不完整，因此保留 payload 与 $I。只有移动成功才清理 $I。
                 return Some(dest);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -961,7 +982,7 @@ pub(crate) fn last_clean_entry_count() -> u64 {
 mod tests {
     use super::{
         copy_payload_new, copy_restore_done_at, copy_restore_marker_in,
-        mark_copy_restore_done_at, parse_record, restore_one_with, ShellMoveResult,
+        mark_copy_restore_done_at, parse_record, restore_one_impl, restore_one_with, ShellMoveResult,
     };
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
@@ -1002,9 +1023,10 @@ mod tests {
         fs::write(&original, b"original owner").unwrap();
         fs::write(&occupied, b"previous restore").unwrap();
 
-        let actual = restore_one_with(&payload, original.to_str().unwrap(), |_, _| {
+        // 这里要验的是复制退路本身，所以显式关掉 rename 首选通道。
+        let actual = restore_one_impl(&payload, original.to_str().unwrap(), |_, _| {
             ShellMoveResult::Failed
-        })
+        }, false)
         .unwrap();
 
         assert_eq!(actual, fixture.0.join("original.bin (restored 2)"));
@@ -1098,15 +1120,66 @@ mod tests {
     }
 
     #[test]
+    fn rename_channel_keeps_readonly_and_never_reaches_shell() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload");
+        let original = fixture.0.join("original");
+        fs::create_dir(&payload).unwrap();
+        let locked = payload.join("readonly.bin");
+        fs::write(&locked, b"locked payload").unwrap();
+        let mut permissions = fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&locked, permissions).unwrap();
+
+        let actual = restore_one_with(&payload, original.to_str().unwrap(), |_, _| {
+            panic!("同卷 rename 应当先成功，不该再走 Shell 通道")
+        })
+        .unwrap();
+
+        assert_eq!(actual, original);
+        assert!(!payload.exists());
+        let restored = original.join("readonly.bin");
+        assert!(fs::metadata(&restored).unwrap().permissions().readonly());
+
+        // 放开只读位，否则 Fixture::drop 的 remove_dir_all 删不掉这个临时目录。
+        let mut writable = fs::metadata(&restored).unwrap().permissions();
+        writable.set_readonly(false);
+        fs::set_permissions(&restored, writable).unwrap();
+    }
+
+    #[test]
+    fn rename_channel_respects_occupied_names() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload.bin");
+        let original = fixture.0.join("original.bin");
+        fs::write(&payload, b"recoverable payload").unwrap();
+        fs::write(&original, b"original owner").unwrap();
+
+        let actual = restore_one_with(&payload, original.to_str().unwrap(), |_, _| {
+            ShellMoveResult::Failed
+        })
+        .unwrap();
+
+        assert_eq!(actual, fixture.0.join("original.bin (restored)"));
+        assert!(!payload.exists());
+        assert_eq!(fs::read(&original).unwrap(), b"original owner");
+        assert_eq!(fs::read(&actual).unwrap(), b"recoverable payload");
+    }
+
+    #[test]
     fn unidentified_shell_move_never_starts_fallback_copy() {
         let fixture = Fixture::new();
         let payload = fixture.0.join("payload.bin");
         let dest = fixture.0.join("restore.bin");
         fs::write(&payload, b"payload").unwrap();
 
-        let result = restore_one_with(&payload, dest.to_str().unwrap(), |_, _| {
-            ShellMoveResult::MovedUnidentified
-        });
+        // 显式关掉 rename 首选通道，验「身份无法唯一确认时绝不落回复制」。
+        let result = restore_one_impl(
+            &payload,
+            dest.to_str().unwrap(),
+            |_, _| ShellMoveResult::MovedUnidentified,
+            false,
+        );
 
         assert!(result.is_none());
         assert!(!dest.exists());
