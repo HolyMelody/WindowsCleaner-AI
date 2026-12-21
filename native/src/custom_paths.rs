@@ -112,9 +112,24 @@ pub fn load() -> Vec<CustomPath> {
     }
 }
 
+/// 去重追加：同一路径（大小写不敏感）已经在表里就不再加。
+///
+/// GUI 的「＋目录 / ＋文件 / 通配」与自检入口 `--zidu-add` 都走这里，
+/// 否则同一路径进两次会让扫描报双份字节、清理多出一条「读取失败 os error 2」的假失败。
+/// 返回 `true` 表示真的加进去了。
+pub fn push_unique(list: &mut Vec<CustomPath>, cp: CustomPath) -> bool {
+    if list
+        .iter()
+        .any(|item| item.path.eq_ignore_ascii_case(&cp.path))
+    {
+        return false;
+    }
+    list.push(cp);
+    true
+}
+
 /// 原子写入：先写 `.tmp` 并 flush 到盘，再 `rename` 覆盖正式文件。
-pub fn save(list: &[CustomPath]) -> Result<(), String> {
-    use std::io::Write;
+pub fn save(list: &[CustomPath]) -> Result<(), String> {    use std::io::Write;
 
     let path = config_file().ok_or_else(|| "找不到 APPDATA 环境变量".to_string())?;
     let dir = path
@@ -946,6 +961,18 @@ mod tests {
 
     fn cp(path: &str) -> CustomPath {
         CustomPath::new(path, "dir")
+    }
+
+    #[test]
+    fn push_unique_rejects_the_same_path_twice() {
+        let mut list = Vec::new();
+        assert!(push_unique(&mut list, cp(r"D:\temp")));
+        // 大小写不敏感：Windows 上同一条路径换个大小写还是同一个目录。
+        assert!(!push_unique(&mut list, cp(r"d:\TEMP")));
+        assert!(!push_unique(&mut list, cp(r"D:\temp")));
+        assert_eq!(list.len(), 1);
+        assert!(push_unique(&mut list, cp(r"D:\other")));
+        assert_eq!(list.len(), 2);
     }
 
     #[test]

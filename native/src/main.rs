@@ -788,12 +788,14 @@ fn add_custom_path(ui: &Shell, cp: custom_paths::CustomPath) {
         return;
     }
     let mut list = custom_paths::load();
-    if list.iter().any(|p| p.path.eq_ignore_ascii_case(&cp.path)) {
+    if !custom_paths::push_unique(&mut list, cp) {
         ui.set_zidu_hint("这条路径已经在列表里了".into());
         return;
     }
-    let label = cp.path.clone();
-    list.push(cp);
+    let label = list
+        .last()
+        .map(|item| item.path.clone())
+        .unwrap_or_default();
     match custom_paths::save(&list) {
         Ok(()) => {
             ui.set_zidu_hint(format!("已加入 {label}").into());
@@ -1954,9 +1956,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 let cp = custom_paths::CustomPath::new(dir.clone(), "dir");
                 match custom_paths::validate_path(&cp) {
                     Ok(()) => {
-                        list.push(cp);
-                        let _ = custom_paths::save(&list);
-                        println!("zidu-add ok {} total={}", dir, list.len());
+                        if !custom_paths::push_unique(&mut list, cp) {
+                            println!("zidu-add dup {} total={}", dir, list.len());
+                        } else {
+                            let _ = custom_paths::save(&list);
+                            println!("zidu-add ok {} total={}", dir, list.len());
+                        }
                     }
                     Err(e) => println!("zidu-add reject {e}"),
                 }
