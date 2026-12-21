@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -377,6 +377,7 @@ fn shell_move(payload: &Path, dest: &Path) -> ShellMoveResult {
 }
 
 /// COM 需要线程先初始化；已是 STA 时 CoInitializeEx 返回 S_FALSE，仍可直接用。
+#[allow(dead_code)] // 生产路径不再调用；留作 DUSTLESS_COM_TRACE 诊断与回归对照
 fn move_via_shell(payload: &Path, dest: &Path) -> ShellMoveResult {
     let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
     // S_OK 和 S_FALSE 都代表本次初始化成功，且都必须配对 CoUninitialize。
@@ -541,7 +542,24 @@ fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Resul
         path: to.to_path_buf(),
         identity,
     });
-    io::copy(&mut source, &mut target)?;
+    // io::copy 在 Windows 上没有 sendfile/copy_file_range 特化，退化成 8 KB 缓冲：
+    // 61 MB 的树要七千多次 read/write，实测只有 17 MB/s。换成按文件大小取的
+    // 64 KB–1 MB 缓冲，系统调用降两个数量级，同卷还原的吞吐瓶颈就在这里。
+    let chunk = source
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(0)
+        .clamp(64 << 10, 1 << 20) as usize;
+    let mut buffer = vec![0u8; chunk];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        target.write_all(&buffer[..read])?;
+    }
     target.flush()?;
     Ok(())
 }
@@ -649,9 +667,14 @@ fn mirror_readonly(source: &Path, dest: &Path) -> usize {
 
 
 fn restore_one(payload: &Path, original: &str) -> Option<PathBuf> {
-    restore_one_with(payload, original, move_via_shell)
+    // 生产路径直接走复制：回收站目录的 ACL 让 fs::rename 与 IFileOperation 都搬不动原件
+    // （实测 rename 53 ms 后 Access denied；IFileOperation 返回 hr=0 但 `$R` 原地不动，
+    // 见 docs/DESTRUCTIVE-20261221.md 的 0.24.5 轮次）。两条通道每件白等 50 ms 以上，
+    // 38 个文件就多花两秒，所以不再尝试；restore_one_impl 保留注入口，供测试覆盖历史路径。
+    restore_one_impl(payload, original, |_, _| ShellMoveResult::Failed, false)
 }
 
+#[allow(dead_code)] // 生产路径已改直连复制；保留注入口给单测覆盖 rename / Shell 退路
 fn restore_one_with(
     payload: &Path,
     original: &str,
