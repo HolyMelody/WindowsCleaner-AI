@@ -604,8 +604,49 @@ fn copy_payload_new(payload: &Path, dest: &Path) -> io::Result<CopyReceipt> {
         receipt.rollback();
         return Err(error);
     }
+    let restored = mirror_readonly(payload, dest);
+    if restored > 0 {
+        trace(&format!("restore readonly bits={restored}"));
+    }
     Ok(receipt)
 }
+
+/// 回收站里的 `$R` 是保留 `FILE_ATTRIBUTE_READONLY` 的（实测 `edge/readonly.txt` 仍是只读），
+/// 但复制通道用 `io::copy` + `create_new` 新建文件，只读位不会跟过来 —— 于是"还原"回来的
+/// 文件和删之前不一样（内容与 sha256 都对，就是属性掉了）。这里按相对路径把只读位补回去，
+/// 目标被 Shell 改名（`(restored)`）也照样对齐，因为按的是相对路径而不是文件名。
+/// best-effort：补不上不影响已经写好的副本，只返回补成功的个数。
+fn mirror_readonly(source: &Path, dest: &Path) -> usize {
+    let Ok(meta) = fs::metadata(source) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        let Ok(entries) = fs::read_dir(source) else {
+            return 0;
+        };
+        let mut restored = 0;
+        for entry in entries.flatten() {
+            let target = dest.join(entry.file_name());
+            if target.exists() {
+                restored += mirror_readonly(&entry.path(), &target);
+            }
+        }
+        return restored;
+    }
+    if !meta.permissions().readonly() {
+        return 0;
+    }
+    let Ok(target_meta) = fs::metadata(dest) else {
+        return 0;
+    };
+    let mut permissions = target_meta.permissions();
+    if permissions.readonly() {
+        return 0;
+    }
+    permissions.set_readonly(true);
+    usize::from(fs::set_permissions(dest, permissions).is_ok())
+}
+
 
 fn restore_one(payload: &Path, original: &str) -> Option<PathBuf> {
     restore_one_with(payload, original, move_via_shell)
@@ -1025,6 +1066,35 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"new owner");
         assert_eq!(fs::read(&moved).unwrap(), b"payload");
         assert_eq!(fs::read(&payload).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn fallback_restores_readonly_flag() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("payload");
+        let dest = fixture.0.join("restore");
+        fs::create_dir(&payload).unwrap();
+        fs::write(payload.join("plain.bin"), b"plain").unwrap();
+        let locked = payload.join("readonly.bin");
+        fs::write(&locked, b"locked payload").unwrap();
+        let mut permissions = fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&locked, permissions).unwrap();
+
+        copy_payload_new(&payload, &dest).unwrap();
+
+        let restored = dest.join("readonly.bin");
+        assert_eq!(fs::read(&restored).unwrap(), b"locked payload");
+        assert!(fs::metadata(&restored).unwrap().permissions().readonly());
+        assert!(!fs::metadata(dest.join("plain.bin"))
+            .unwrap()
+            .permissions()
+            .readonly());
+
+        // 放开只读位，否则 Fixture::drop 的 remove_dir_all 删不掉这个临时目录。
+        let mut writable = fs::metadata(&restored).unwrap().permissions();
+        writable.set_readonly(false);
+        fs::set_permissions(&restored, writable).unwrap();
     }
 
     #[test]
