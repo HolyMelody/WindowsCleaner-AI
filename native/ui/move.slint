@@ -7,6 +7,7 @@ export component MovePane inherits Rectangle {
     background: transparent;
 
     in property <[AppRow]> apps: [];
+    in property <bool> reduce-motion: false;
     in property <[RecRow]> records: [];
     in property <[string]> drives: [];
     in property <bool> busy: false;
@@ -261,7 +262,7 @@ export component MovePane inherits Rectangle {
                         height: 44px;
                         border-radius: 16px;
                         background: (root.busy || root.picked < 0) ? T.soft : go.pressed ? T.accent : go.has-hover ? T.ink-2 : T.ink;
-                        animate background { duration: 120ms; }
+                        animate background { duration: root.reduce-motion ? 0ms : 120ms; }
                         Text {
                             width: parent.width;
                             height: parent.height;

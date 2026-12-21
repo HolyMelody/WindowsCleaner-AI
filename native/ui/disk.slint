@@ -8,6 +8,7 @@ export component DiskPane inherits Rectangle {
     background: transparent;
 
     in-out property <string> title: "文件与空间";
+    in property <bool> reduce-motion: false;
     in-out property <bool> areas-on: true;
     in-out property <[CleanRow]> rows: [];
     in-out property <[CleanRow]> areas: [];
@@ -166,7 +167,7 @@ export component DiskPane inherits Rectangle {
                     height: 44px;
                     border-radius: 22px;
                     background: root.busy ? T.ink-3 : scan-hit.pressed ? T.accent : scan-hit.has-hover ? T.ink-2 : T.ink;
-                    animate background { duration: 120ms; }
+                    animate background { duration: root.reduce-motion ? 0ms : 120ms; }
                     Text {
                         width: parent.width;
                         height: parent.height;
@@ -431,7 +432,7 @@ export component DiskPane inherits Rectangle {
                         height: 40px;
                         border-radius: 10px;
                         background: root.busy ? T.soft : btn.pressed ? T.accent : btn.has-hover ? T.ink-2 : T.ink;
-                        animate background { duration: 120ms; }
+                        animate background { duration: root.reduce-motion ? 0ms : 120ms; }
                         Text {
                             width: parent.width;
                             height: parent.height;

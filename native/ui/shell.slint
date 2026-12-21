@@ -21,6 +21,7 @@ component NavRow inherits Rectangle {
     in property <bool> active: false;
     in property <bool> enabled: true;
     in property <bool> wide: true;
+    in property <bool> reduce-motion: false;
     callback picked();
 
     // 40px：7 个入口 + 3 个分组标题在 960×620（可用约 476px）下全部露出来，不靠滚动兜底
@@ -54,7 +55,7 @@ component NavRow inherits Rectangle {
         border-radius: 3px;
         background: T.accent-2;
         opacity: root.active ? 1 : 0;
-        animate opacity { duration: 140ms; }
+        animate opacity { duration: root.reduce-motion ? 0ms : 140ms; }
     }
     HorizontalLayout {
         // 折叠时不能只把字藏起来：Slint 里 visible:false 的元件照样占位，
@@ -87,7 +88,7 @@ component NavRow inherits Rectangle {
             font-family: T.font-action;
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
-            animate color { duration: 140ms; }
+            animate color { duration: root.reduce-motion ? 0ms : 140ms; }
         }
         if !root.wide : Text {
             width: parent.width;
@@ -105,13 +106,14 @@ component WinBtn inherits Rectangle {
     in property <string> glyph: "";
     in property <bool> danger: false;
     in property <string> tip: "";
+    in property <bool> reduce-motion: false;
     callback act();
 
     width: 44px;
     height: 40px;
     border-radius: T.radius-pill;
     background: hit.pressed ? (root.danger ? T.zhu : T.selected) : hit.has-hover ? (root.danger ? T.zhu : T.soft) : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: root.reduce-motion ? 0ms : 120ms; }
     accessible-role: button;
     accessible-label: root.tip;
     accessible-action-default => { root.act(); }
@@ -444,7 +446,7 @@ export component Shell inherits Window {
                 width: root.rail-w;
                 height: parent.height;
                 background: T.rail;
-                animate width { duration: 160ms; easing: ease-out; }
+                animate width { duration: root.reduce-motion ? 0ms : 160ms; easing: ease-out; }
             }
             Rectangle {
                 x: root.rail-w;
@@ -476,7 +478,7 @@ export component Shell inherits Window {
                 background: root.admin ? T.selected : (adm-box.has-hover ? T.soft : transparent);
                 border-width: 1px;
                 border-color: root.admin ? T.accent-hair : T.hair;
-                animate background { duration: 120ms; }
+                animate background { duration: root.reduce-motion ? 0ms : 120ms; }
 
                 Text {
                     x: 8px;
@@ -570,6 +572,7 @@ export component Shell inherits Window {
             // 最小化
             WinBtn {
                 x: parent.width - 132px;
+                reduce-motion: root.reduce-motion;
                 glyph: "—";
                 tip: "最小化";
                 act => { root.win-cmd("min"); }
@@ -577,6 +580,7 @@ export component Shell inherits Window {
             // 铺满工作区
             WinBtn {
                 x: parent.width - 88px;
+                reduce-motion: root.reduce-motion;
                 glyph: "□";
                 tip: "最大化 / 还原";
                 act => { root.win-cmd("max"); }
@@ -584,6 +588,7 @@ export component Shell inherits Window {
             // 关闭
             WinBtn {
                 x: parent.width - 44px;
+                reduce-motion: root.reduce-motion;
                 glyph: "×";
                 danger: true;
                 tip: "关闭（下次启动继续收尾）";
@@ -634,7 +639,7 @@ export component Shell inherits Window {
                 vertical-stretch: 1;
                 background: T.rail;
                 clip: true;
-                animate width { duration: 160ms; easing: ease-out; }
+                animate width { duration: root.reduce-motion ? 0ms : 160ms; easing: ease-out; }
 
                 VerticalLayout {
                     width: 200px;
@@ -663,7 +668,7 @@ export component Shell inherits Window {
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "概览"; short: "概"; wide: root.rail-open; active: root.page == 0; picked => { root.goto(0); } }
+                            NavRow { label: "概览"; short: "概"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 0; picked => { root.goto(0); } }
 
                             Rectangle { height: 3px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
@@ -672,9 +677,9 @@ export component Shell inherits Window {
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "文件与空间"; short: "清"; wide: root.rail-open; active: root.page == 1; picked => { root.goto(1); } }
+                            NavRow { label: "文件与空间"; short: "清"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 1; picked => { root.goto(1); } }
 
-                            NavRow { label: "应用与自定义"; short: "用"; wide: root.rail-open; active: root.page == 2; picked => { root.goto(2); } }
+                            NavRow { label: "应用与自定义"; short: "用"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 2; picked => { root.goto(2); } }
 
                             Rectangle { height: 3px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
@@ -683,8 +688,8 @@ export component Shell inherits Window {
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "系统体检"; short: "检"; wide: root.rail-open; active: root.page == 7; picked => { root.goto(7); } }
-                            NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
+                            NavRow { label: "系统体检"; short: "检"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 7; picked => { root.goto(7); } }
+                            NavRow { label: "搬迁"; short: "搬"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 8 || root.page == 3; picked => { root.goto(8); } }
 
                             Rectangle { height: 3px; }
                             Rectangle { height: 1px; width: parent.width - 8px; background: T.hair; }
@@ -693,9 +698,9 @@ export component Shell inherits Window {
                                 font-size: 10px; font-family: "OmniSerif"; letter-spacing: 2px;
                                 vertical-alignment: center;
                             }
-                            NavRow { label: "清理记录与恢复"; short: "记"; wide: root.rail-open; active: root.page == 4; picked => { root.goto(4); } }
-                            NavRow { label: "设置"; short: "设"; wide: root.rail-open; active: root.page == 5; picked => { root.goto(5); } }
-                            NavRow { label: "关于"; short: "关"; wide: root.rail-open; active: root.page == 6; picked => { root.goto(6); } }
+                            NavRow { label: "清理记录与恢复"; short: "记"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 4; picked => { root.goto(4); } }
+                            NavRow { label: "设置"; short: "设"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 5; picked => { root.goto(5); } }
+                            NavRow { label: "关于"; short: "关"; wide: root.rail-open; reduce-motion: root.reduce-motion; active: root.page == 6; picked => { root.goto(6); } }
                         }
                     }
                     // 撑杆：Flickable 没吃满时由它顶住，页脚两行始终贴底，高低窗口都不会被拉开
@@ -778,6 +783,7 @@ export component Shell inherits Window {
                     height: content.height;
                     title: root.disk-title;
                     areas-on: root.disk-areas-on;
+                    reduce-motion: root.reduce-motion;
                     rows: root.disk-rows;
                     areas: root.disk-areas;
                     left: root.disk-left;
@@ -863,6 +869,7 @@ export component Shell inherits Window {
                     width: content.width;
                     height: content.height;
                     apps: root.move-apps;
+                    reduce-motion: root.reduce-motion;
                     records: root.move-records;
                     drives: root.move-drives;
                     busy: root.move-busy;
@@ -940,6 +947,7 @@ export component Shell inherits Window {
                     width: content.width;
                     height: content.height;
                     rows: root.gz-rows;
+                    reduce-motion: root.reduce-motion;
                     tab: root.gz-tab;
                     total: root.gz-total;
                     hint: root.gz-hint;

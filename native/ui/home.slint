@@ -360,8 +360,8 @@ export component HomePane inherits Rectangle {
                     background: T.accent;
                     y: root.clean-state == 2 ? 18px : -6px;
                     opacity: root.clean-state == 2 ? 0 : 1;
-                    animate y { duration: 420ms; easing: ease-in; }
-                    animate opacity { duration: 260ms; delay: 260ms; }
+                    animate y { duration: root.reduce-motion ? 0ms : 420ms; easing: ease-in; }
+                    animate opacity { duration: root.reduce-motion ? 0ms : 260ms; delay: root.reduce-motion ? 0ms : 260ms; }
                 }
             }
             HorizontalLayout {

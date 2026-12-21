@@ -121,6 +121,7 @@ export component GuizangPane inherits Rectangle {
     background: T.paper;
 
     in property <[GzRow]> rows: [];
+    in property <bool> reduce-motion: false;
     in property <int> tab: 0;
     in property <string> total: "—";
     in property <string> hint: "";
@@ -221,7 +222,7 @@ export component GuizangPane inherits Rectangle {
                     height: 38px;
                     border-radius: 12px;
                     background: root.busy ? T.ink-3 : gate.pressed ? T.accent : gate.has-hover ? T.ink-2 : T.ink;
-                    animate background { duration: 120ms; }
+                    animate background { duration: root.reduce-motion ? 0ms : 120ms; }
                     Text {
                         width: parent.width;
                         height: parent.height;
