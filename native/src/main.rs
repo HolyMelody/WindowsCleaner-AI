@@ -43,6 +43,7 @@ mod system_leftover;
 mod tencent;
 mod tray;
 mod undo;
+mod update;
 mod winapp2;
 
 use clean::{CleanOption, CleanResult};
@@ -1940,6 +1941,47 @@ fn main() -> Result<(), slint::PlatformError> {
     validate_ai_arguments(&args).unwrap_or_else(|error| ai_argument_error(error));
     if let Some(code) = product_check::cli(&args) {
         std::process::exit(code);
+    }
+    // 自更新：--update-check 只查（输出 JSON）；--update-apply 下载、校验后原地替换自身。
+    if args.iter().any(|a| a == "--update-check") {
+        match update::check() {
+            Ok(info) => {
+                emit_json_line(info.to_json());
+                return Ok(());
+            }
+            Err(error) => {
+                emit_json_line(
+                    serde_json::json!({"event": "update", "ok": false, "error": error}),
+                );
+                std::process::exit(3);
+            }
+        }
+    }
+    if args.iter().any(|a| a == "--update-apply") {
+        match update::apply() {
+            Ok(applied) => {
+                emit_json_line(serde_json::json!({
+                    "event": "update",
+                    "ok": true,
+                    "applied": true,
+                    "from": applied.from,
+                    "to": applied.to,
+                    "exe": applied.exe.to_string_lossy(),
+                    "bytes": applied.bytes,
+                    "proxy_used": applied.proxy_used,
+                }));
+                return Ok(());
+            }
+            Err(error) => {
+                emit_json_line(serde_json::json!({
+                    "event": "update",
+                    "ok": false,
+                    "applied": false,
+                    "error": error
+                }));
+                std::process::exit(3);
+            }
+        }
     }
     if let Some(pos) = args.iter().position(|a| a == "--restore-i") {
         let Some(raw) = args.get(pos + 1).filter(|p| !p.starts_with("--")) else {

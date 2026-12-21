@@ -125,7 +125,7 @@ fn ntstatus(result: i32, operation: &str) -> io::Result<()> {
     if result >= 0 { Ok(()) } else { Err(io::Error::other(format!("{operation} failed with NTSTATUS 0x{:08X}", result as u32))) }
 }
 
-fn sha256_file(path: &Path) -> io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
     let mut algorithm = std::ptr::null_mut();
     let mut hash = std::ptr::null_mut();
     let mut hash_created = false;
