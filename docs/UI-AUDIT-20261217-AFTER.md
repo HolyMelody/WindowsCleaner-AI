@@ -49,7 +49,7 @@ $EXE --rules-preview                --preview-width  960 --preview-height 1000 -
 可视高度约 150 逻辑 px，小于「分组头 40 + 卡位 134」。这是滚动可视区的必然裁切，不是卡片内部溢出；滚到该卡后内容完整（由 960×1000 帧证明）。
 960×620 下首屏要看全一张规则卡仍需滚动，属布局预算问题，本轮不改。
 
-## 新发现（本轮已修，随下一版构建生效）
+## 新发现（本轮已修，随 0.24.2 构建生效）
 
 **N1 · 概览页「当前清理项」路径字仍用装饰色 `ink-4`**
 
@@ -57,7 +57,7 @@ $EXE --rules-preview                --preview-width  960 --preview-height 1000 -
 - 现状：`progress-item`（Rust 端 `snap.current`，即正在清理的当前文件路径）在 10.5px 下用 `T.ink-4 #92939A`，纸底 `#F5F5F7` 上对比度 **2.81:1**，正文不达 4.5:1。
 - 改法：改 `T.ink-3 #6A6B72` → 纸底 **4.87:1**；只改颜色常量，不动布局。已改并提交（见下）。
 - 验证：Slint 编译重跑（独立 build script，`OUT_DIR=.tools/tmp/slint-check-after`）生成 `app.rs` 10,937,754 B、零告警（改前审计 10,937,648 B）；`cargo check --offline` 600 s 超时被杀（本机同时有无关 cargo 构建，未跑完，`NOT RUN`）。
-- 改后帧 `[暂缓，未运行]`：该行只在 `clean-state != 0` 时显示，`--home-preview` 不注入 `clean_state`；正常路径可用 `--demo-progress` 打开窗口目检。待下一版（0.24.2）产物构建后补帧。
+- 改后帧 `[暂缓，未运行]`：该行只在 `clean-state != 0` 时显示，`--home-preview` 不注入 `clean_state`；正常路径可用 `--demo-progress` 打开窗口目检。0.24.2 正式产物已构建并通过就绪/协议校验（见 `docs/RELEASE-NOTES-0.24.2.md`），该帧仍未取。
 - 另两处 `ink-4`（`home.slint:201` busy 下的禁用态模式标签）属禁用控件，不改。
 
 ## 未覆盖 / 限制
@@ -73,3 +73,11 @@ $EXE --rules-preview                --preview-width  960 --preview-height 1000 -
 |---|---|
 | 本文件 | `docs/UI-AUDIT-20261217-AFTER.md` |
 | 紧随的 `[代码]` 提交 | `native/ui/home.slint:390` `T.ink-4 → T.ink-3`（N1） |
+
+## 0.24.2 复核（AC1 落地）
+
+- **AC1 已实现**（提交 `86760a5`）：`native/ui/*.slint` 全部 12 处 `animate` 的时长与 1 处 `delay` 改为 `root.reduce-motion ? 0ms : 原值`；`NavRow` / `WinBtn` / `DiskPane` / `GuizangPane` / `MovePane` 新增 `in property <bool> reduce-motion: false`，`shell.slint` 将其透传到各实例。默认 `false`，行为不变。
+- **G1 未按建议改**：Slint 编译报 `Unknown property vertical-alignment in Rectangle`，`guizang.slint` 圆点 `y:` 保持原样。
+- **静帧对比**：0.24.2 正式 exe 重抓同参数 9 帧（`v242-*.bmp`），与 0.24.1 的 `after-*.bmp` 逐像素差异 **0**（9/9，exit 0、stderr 0 B）。
+- **未取**：`reduce-motion = true` 分支实机帧（预览只读系统 `SPI_GETCLIENTAREAANIMATION`）；N1 的概览页改后帧。
+- 完整数据见 `docs/RELEASE-NOTES-0.24.2.md`。
