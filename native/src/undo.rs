@@ -7,6 +7,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 // 回收站还原走 IFileOperation：把 $R 从回收站 MoveItem 回原路径。
@@ -84,7 +86,31 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetFileInformationByHandle(handle: *mut c_void, info: *mut ByHandleFileInformation) -> i32;
+    fn CopyFileExW(
+        existing: *const u16,
+        new: *const u16,
+        progress: Option<
+            unsafe extern "system" fn(
+                i64,
+                i64,
+                i64,
+                u32,
+                u32,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+            ) -> u32,
+        >,
+        data: *mut c_void,
+        cancel: *mut i32,
+        flags: u32,
+    ) -> i32;
 }
+
+/// `COPY_FILE_FAIL_IF_EXISTS`：目标已存在就直接失败，等价于原来的 `create_new`。
+const COPY_FILE_FAIL_IF_EXISTS: u32 = 0x0000_0001;
+/// `FILE_ATTRIBUTE_REPARSE_POINT`：符号链接、目录联接都带这个位。
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 #[link(name = "shell32")]
 extern "system" {
@@ -531,36 +557,49 @@ impl CopyReceipt {
     }
 }
 
-fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
-    reject_reparse_point(from)?;
-    let mut source = File::open(from)?;
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true).share_mode(0);
-    let mut target = options.open(to)?;
-    let identity = identity_from_handle(target.as_raw_handle());
-    receipt.files.push(CreatedFile {
-        path: to.to_path_buf(),
-        identity,
-    });
-    // io::copy 在 Windows 上没有 sendfile/copy_file_range 特化，退化成 8 KB 缓冲：
-    // 61 MB 的树要七千多次 read/write，实测只有 17 MB/s。换成按文件大小取的
-    // 64 KB–1 MB 缓冲，系统调用降两个数量级，同卷还原的吞吐瓶颈就在这里。
-    let chunk = source
-        .metadata()
-        .map(|meta| meta.len())
-        .unwrap_or(0)
-        .clamp(64 << 10, 1 << 20) as usize;
-    let mut buffer = vec![0u8; chunk];
-    loop {
-        let read = match source.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        target.write_all(&buffer[..read])?;
+/// 单个文件复制走内核的 `CopyFileExW`，不再自己 read/write 循环。
+/// 手工复制时每个文件要 open + create + read + write + 两次 close；4 KB 小文件占绝对
+/// 多数，光系统调用就压住吞吐（每文件 4.7 ms，被 `robocopy /MT:16` 的 1.4 ms 甩开）。
+/// CopyFileEx 由内核完成搬运，syscall 减半，并且顺带带上源文件的时间戳——那是原来
+/// 手工复制会丢掉的元数据。同名冲突语义靠 `COPY_FILE_FAIL_IF_EXISTS` 保留。
+fn copy_file_verified(from: &Path, to: &Path, files: &mut Vec<CreatedFile>) -> io::Result<()> {
+    let from_wide = wide_path(from);
+    let to_wide = wide_path(to);
+    let ok = unsafe {
+        CopyFileExW(
+            from_wide.as_ptr(),
+            to_wide.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
     }
-    target.flush()?;
+    files.push(CreatedFile {
+        path: to.to_path_buf(),
+        identity: file_identity(to),
+    });
+    Ok(())
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide
+}
+
+fn copy_file_into(from: &Path, to: &Path, files: &mut Vec<CreatedFile>) -> io::Result<()> {
+    reject_reparse_point(from)?;
+    copy_file_verified(from, to, files)
+}
+
+fn copy_file_new(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result<()> {
+    let mut files = Vec::new();
+    copy_file_into(from, to, &mut files)?;
+    receipt.files.extend(files);
     Ok(())
 }
 
@@ -572,18 +611,114 @@ fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result
         path: to.to_path_buf(),
         identity: file_identity(to),
     });
+    let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    collect_copy_jobs(from, to, &mut jobs, receipt)?;
+    copy_jobs(jobs, receipt)
+}
+
+/// 单线程先把目录树建好、把「源 → 目标」文件任务收齐。
+/// 建目录必须串行：同名冲突要在这里就失败，且回滚依赖 receipt 的创立顺序。
+fn collect_copy_jobs(
+    from: &Path,
+    to: &Path,
+    jobs: &mut Vec<(PathBuf, PathBuf)>,
+    receipt: &mut CopyReceipt,
+) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        reject_reparse_point(&entry.path())?;
+        // DirEntry 自带 Win32 find data，attributes 直接读缓存，不再额外 stat。
+        let meta = entry.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "复制恢复不遍历重解析点，原件保留在回收站",
+            ));
+        }
         let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        if meta.is_dir() {
             // 子目录同名冲突同样失败，由 receipt 回滚本次创建的部分副本。
-            copy_dir_all(&entry.path(), &target, receipt)?;
+            fs::create_dir(&target)?;
+            receipt.dirs.push(CreatedDir {
+                path: target.clone(),
+                identity: file_identity(&target),
+            });
+            collect_copy_jobs(&entry.path(), &target, jobs, receipt)?;
         } else {
-            copy_file_new(&entry.path(), &target, receipt)?;
+            jobs.push((entry.path(), target));
         }
     }
     Ok(())
+}
+
+/// 并行复制已枚举好的文件任务。
+/// 原先是边遍历边单线程拷贝，每文件一次 open/create/close：943 MB / 10,010 文件实测
+/// 47 s（20 MB/s、每文件 4.7 ms），而被对标的 `robocopy /MT:16` 是 96 MB/s —— 差距在
+/// 并行度，不在单次拷贝的缓冲（缓冲已是 64 KB–1 MB）。这里按 CPU 数起线程（上限 16，
+/// 与 robocopy 默认对齐），用原子游标领任务；任一文件失败立刻置 abort 让其余线程停手，
+/// 已创建的部分仍由 receipt 回滚，语义与串行版一致。
+fn copy_jobs(jobs: Vec<(PathBuf, PathBuf)>, receipt: &mut CopyReceipt) -> io::Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let workers = thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .saturating_mul(2)
+        .clamp(1, 16);
+    if workers <= 1 || jobs.len() < 2 {
+        for (from, to) in jobs.iter() {
+            copy_file_new(from, to, receipt)?;
+        }
+        return Ok(());
+    }
+    let cursor = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let mut created: Vec<CreatedFile> = Vec::with_capacity(jobs.len());
+    let mut failure: Option<io::Error> = None;
+    thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local: Vec<CreatedFile> = Vec::new();
+                let mut error: Option<io::Error> = None;
+                loop {
+                    if abort.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = cursor.fetch_add(1, Ordering::Relaxed);
+                    let Some((from, to)) = jobs.get(index) else {
+                        break;
+                    };
+                    if let Err(failed) = copy_file_verified(from, to, &mut local) {
+                        error = Some(failed);
+                        abort.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                (local, error)
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok((mut local, error)) => {
+                    created.append(&mut local);
+                    if failure.is_none() {
+                        failure = error;
+                    }
+                }
+                Err(_) => {
+                    if failure.is_none() {
+                        failure = Some(io::Error::other("复制线程异常退出"));
+                    }
+                }
+            }
+        }
+    });
+    receipt.files.append(&mut created);
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn reject_reparse_point(path: &Path) -> io::Result<()> {

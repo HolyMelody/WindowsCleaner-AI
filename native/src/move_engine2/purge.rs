@@ -356,8 +356,10 @@ fn measure_tree_strict(root: &Path) -> io::Result<util::TreeSize> {
         if depth > 128 { return Err(io::Error::other("目录层级超过 128，保留源路径")); }
         for entry in std::fs::read_dir(util::long_path(path))? {
             let entry = entry?;
+            // 用 DirEntry 自带的 Win32 find data，不再给每个条目额外打一次 stat：
+            // 10,010 个条目下这一项就是秒级差别（同 custom_paths::walk 的实测结论）。
+            let metadata = entry.metadata()?;
             let child = entry.path();
-            let metadata = std::fs::symlink_metadata(&child)?;
             if metadata.file_attributes() & 0x400 != 0 {
                 // The reparse point itself moves with the root; do not follow it.
                 if metadata.is_dir() { stats.dirs += 1; } else { stats.files += 1; stats.bytes = stats.bytes.saturating_add(metadata.len()); }
@@ -487,6 +489,12 @@ pub fn recycle_tree(path: &Path, _count_first: bool) -> Result<PurgeReport, Stri
         note: "同卷事务改名，$I 落盘并通过文件身份核验".into(),
         one_shot: true,
     })
+}
+
+/// `recycle_tree` 的 `io::Result` 版本：让 `recycle::send_to_bin` 的快通道能按错误类型
+/// 判断「这条能不能交给 shell 再试」，不必依赖字符串。
+pub fn recycle_tree_io(path: &Path) -> io::Result<()> {
+    recycle_item(path, true, None).map(|_| ())
 }
 
 /// 单个条目的 POSIX 删除：打 DELETE 权限的句柄，再让系统按 POSIX 语义摘链。

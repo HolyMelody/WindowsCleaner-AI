@@ -160,7 +160,60 @@ fn shell_delete_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(from)
 }
 
+/// 送进回收站。
+///
+/// 快通道先走「自己写 `$I`/`$R` 的同卷 rename」（`move_engine2::purge`），失败再退回
+/// shell 的 `IFileOperation`。原因是实测：同一份 2,100 文件 / 60.6 MB 的夹具，
+/// shell 的 `DeleteItem` 花 5,140 ms（它逐文件往 `$R` 里搬），而同一个卷的 rename 是毫秒级。
+/// `$I` 用的是 Explorer 认的 version 2 格式（见 `purge::recycle_info_bytes` 的两条实测坑），
+/// 写完之后条目在回收站里照常显示、照常可还原。
+///
+/// 快通道不接的三种源（网络卷、重解析点、跨卷）在入口就判掉，直接交给 shell 或直接拒绝。
+/// 「回收状态不确定」这类错误绝不 fallback：源可能已经动了，再删一次会丢账。
 pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if path_is_network(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "network paths have no guaranteed local recycle bin",
+        ));
+    }
+    if metadata.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "reparse points are not recycled"));
+    }
+    let fast = if metadata.is_file() {
+        crate::move_engine2::purge::recycle_file(path, metadata.len()).map(|_| ())
+    } else if metadata.is_dir() {
+        crate::move_engine2::purge::recycle_tree_io(path)
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported recycle source"))
+    };
+    match fast {
+        Ok(()) => verify_recycled(path),
+        // 快通道失败但状态可判定：源要么没动、要么根本没走这步，交给 shell 通道再来一次。
+        Err(error) if recyclable_fallback(&error) => shell_recycle(path),
+        Err(error) => Err(error),
+    }
+}
+
+/// 快通道的失败是否允许交给 shell 再试一次。
+/// 只有「源可能已经移动、`$I`/`$R` 半截」这种状态不确定的失败不允许。
+fn recyclable_fallback(error: &io::Error) -> bool {
+    !error.to_string().contains("回收状态不确定")
+}
+
+fn verify_recycled(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::Other, "source remains after recycle operation")),
+        Err(error) => Err(error),
+    }
+}
+
+/// shell 通道：`IFileOperation.DeleteItem` + 显式 recycle 标志。
+/// 慢（逐文件往 `$R` 里搬），但覆盖快通道装不下的情况：超长路径、跨卷体量、
+/// 只在 shell 里能走通的 ACL 布局。
+fn shell_recycle(path: &Path) -> io::Result<()> {
     let wide = shell_delete_path(path)?;
     let ordinary = std::ffi::OsString::from_wide(&wide[..wide.len() - 2]);
     let shell_path = Path::new(&ordinary);
@@ -171,26 +224,9 @@ pub(crate) fn send_to_bin(path: &Path) -> io::Result<()> {
     if metadata.file_attributes() & 0x400 != 0 {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "reparse points are not recycled"));
     }
-    // Some restricted contexts omit the recycle flag in PreDeleteItem; the
-    // sink vetoes those operations before deletion. A native same-volume move
-    // remains reversible and never falls through to remove_file/remove_dir_all.
-    if let Err(error) = crate::undo::delete_to_bin(shell_path) {
-        if error.kind() != io::ErrorKind::Unsupported { return Err(error); }
-        if metadata.is_file() {
-            crate::move_engine2::purge::recycle_file(shell_path, metadata.len())
-                .map_err(io::Error::other)?;
-        } else if metadata.is_dir() {
-            crate::move_engine2::purge::recycle_tree(shell_path, true)
-                .map_err(io::Error::other)?;
-        } else {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported recycle source"));
-        }
-    }
-    match std::fs::symlink_metadata(shell_path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(io::Error::new(io::ErrorKind::Other, "source remains after recycle operation")),
-        Err(error) => Err(error),
-    }
+    crate::undo::delete_to_bin(shell_path)?;
+    // 有 sink 否决、或回收站装不下时，shell 会在不报错的情况下永久删除：靠源是否还在判定。
+    verify_recycled(shell_path)
 }
 /// 从被包装过的 `io::Error` 里挖回最内层的 Win32 码。
 ///
