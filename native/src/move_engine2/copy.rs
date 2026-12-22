@@ -240,7 +240,11 @@ impl Default for CopyOptions {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         CopyOptions {
-            workers: cores.min(4).max(1),
+            // 搬迁是 IO 等待为主的行当：4 线程在 8 核机器上只跑出 24 MB/s，
+            // 同夹具开 16 线程是 56 MB/s（`--bench-copy --workers 16` 实测），
+            // `robocopy /MT:16` 是 86 MB/s。这里跟 robocopy 一样放到核数的两倍、上限 16，
+            // 让默认搬迁就直接落在"与市面同档"的位置，而不是要用户自己传 --workers。
+            workers: cores.saturating_mul(2).clamp(1, 16),
             profile: Profile::Data,
             verify: Verify::Sample,
             big_threshold: BIG_FILE,
@@ -1719,6 +1723,10 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
 }
 
 fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), String> {
+    // 逐层把「源目录 + 目标目录」各枚举一次，用 DirEntry 自带的长度做比对。
+    // 之前是每个文件对目标侧单独 `std::fs::metadata`，10,010 个文件要 10,010 次
+    // 完整 stat+路径展开，在开着实时防护的机器上实测 76 s（复制本身只要 10 s），
+    // 改成两侧目录一次读齐后是同一量级的枚举成本，和扫盘一个数量级。
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0u32)];
     while let Some((s, d, depth)) = stack.pop() {
         if depth > 128 {
@@ -1726,33 +1734,45 @@ fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), 
             continue;
         }
         report.dirs += 1;
-        let Ok(entries) = std::fs::read_dir(util::long_path(&s)) else {
+        let Ok(s_entries) = std::fs::read_dir(util::long_path(&s)) else {
             report.mismatches.push(format!("读源失败：{}", s.display()));
             continue;
         };
-        for entry in entries.flatten() {
+        let Ok(d_entries) = std::fs::read_dir(util::long_path(&d)) else {
+            report.mismatches.push(format!("读目标失败：{}", d.display()));
+            continue;
+        };
+        let mut dst_map: std::collections::HashMap<std::ffi::OsString, (u64, bool)> =
+            std::collections::HashMap::with_capacity(64);
+        for de in d_entries.flatten() {
+            if let Ok(dm) = de.metadata() {
+                dst_map.insert(de.file_name(), (dm.len(), dm.is_dir()));
+            }
+        }
+        for entry in s_entries.flatten() {
             let name = entry.file_name();
             let from = s.join(&name);
             let to = d.join(&name);
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                if !util::is_dir(&to) {
-                    report.mismatches.push(format!("目标缺目录 {}", to.display()));
-                    continue;
+                match dst_map.get(&name) {
+                    Some((_, true)) => stack.push((from, to, depth + 1)),
+                    Some(_) => report.mismatches.push(format!("目标不是目录 {}", to.display())),
+                    None => report.mismatches.push(format!("目标缺目录 {}", to.display())),
                 }
-                stack.push((from, to, depth + 1));
             } else if meta.is_file() {
                 report.files_src += 1;
                 report.bytes_src += meta.len();
-                match std::fs::metadata(util::long_path(&to)) {
-                    Ok(dm) => {
+                match dst_map.get(&name) {
+                    Some((sz, false)) => {
                         report.files_dst += 1;
-                        report.bytes_dst += dm.len();
-                        if dm.len() != meta.len() {
+                        report.bytes_dst += *sz;
+                        if *sz != meta.len() {
                             report.mismatches.push(format!("大小不同 {}", to.display()));
                         }
                     }
-                    Err(_) => report.mismatches.push(format!("目标缺文件 {}", to.display())),
+                    Some(_) => report.mismatches.push(format!("目标是目录 {}", to.display())),
+                    None => report.mismatches.push(format!("目标缺文件 {}", to.display())),
                 }
             }
         }
