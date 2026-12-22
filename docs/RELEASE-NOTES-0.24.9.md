@@ -9,12 +9,12 @@
 | 项 | 值 |
 | --- | --- |
 | 文件 | `omnisweep-native.exe` |
-| 大小 | `BUILD_PENDING` |
-| SHA-256 | `BUILD_PENDING` |
-| 构建提交 | `BUILD_PENDING` |
-| 构建耗时 | `BUILD_PENDING` |
-| 就绪校验 | `BUILD_PENDING` |
-| 协议校验 | `BUILD_PENDING` |
+| 大小 | 19,767,808 B |
+| SHA-256 | `fa7b9ba6b458d2c7eb8216c5352c60d177d13f02bac0bc7aacab0978390ba849` |
+| 构建提交 | `829eafd` |
+| 构建耗时 | 3,689 s（61 min 22 s，fat LTO，冷 target 目录） |
+| 就绪校验 | 17/17 passed，`warnings: []`，exit 0 |
+| 协议校验 | 7/7 passed（`exit4_needs_admin_verified`，与历史一致） |
 
 ## 这一版改了什么
 
