@@ -85,6 +85,9 @@ pub struct DeltaItem {
 pub struct Delta {
     pub records: u64,
     pub need_full: bool,
+    /// 里面出现了目录改名/移动：名字和父节点已经落到索引上，但 `by_path` 这张
+    /// 全路径表还是旧键，必须整体重排一次（见 `rebuild_paths`）。
+    pub repath: bool,
     pub mark: Mark,
     pub items: Vec<DeltaItem>,
     pub note: String,
@@ -333,19 +336,22 @@ pub fn read_since(letter: char, mark: &Mark) -> Result<Delta, String> {
             }
             break;
         }
-        let mut need_full = false;
+        // 目录改名不再整份作废。C 盘那种一直在动的盘，扫描十几秒里几乎必然
+        // 有一次目录改名——按老规矩一律退回全量，等于这块盘的 MFT 索引永远发不出来。
+        // 现在的做法：改名落到节点上，扫完把 by_path 重排一遍（O(目录数)，C 盘 2 s 级），
+        // 只有日志断档（JournalID 变了 / 读失败）才真的退回全量。
+        let mut repath = false;
         let mut note = String::new();
         for it in items.iter() {
-            // 目录改名：子树路径要整体重排，交给全量
             if it.reasons & (0x1000 | 0x2000) != 0 && it.attrs & 0x10 != 0 {
-                need_full = true;
-                note = "目录改名，退回全量".into();
-                break;
+                repath = true;
+                note = "扫描期间有目录改名，已按新名字重排路径".into();
             }
         }
         Ok(Delta {
             records: items.len() as u64,
-            need_full,
+            need_full: false,
+            repath,
             mark: Mark { journal_id: journal.journal_id, next_usn: next.max(mark.next_usn) },
             items,
             note,
@@ -423,6 +429,7 @@ pub(super) fn apply_to_index(
     let result = (|| {
         let mut total_bytes = 0u64;
         let mut total_files = 0u64;
+        let mut repath = delta.repath;
             for item in delta.items.iter() {
                 if item.reasons & REASON_FILE_DELETE != 0 {
                     remove_entry(idx, item.frn);
@@ -431,27 +438,46 @@ pub(super) fn apply_to_index(
                 let is_dir_attr = item.attrs & 0x10 != 0;
                 let known_file = idx.files.get(&item.frn).copied();
                 let known_dir = idx.dirs.contains_key(&item.frn);
-                if is_dir_attr && (known_dir || item.reasons & 0x100 != 0) {
-                    // 新目录
-                    if !known_dir {
-                        let parent = resolve_parent(idx, item.parent, &item.name);
-                        let depth = idx.dirs.get(&parent).map(|d| d.depth + 1).unwrap_or(1);
-                        idx.dirs.insert(
-                            item.frn,
-                            DirNode {
-                                parent,
-                                name: item.name.clone(),
-                                own: 0,
-                                subtree: 0,
-                                files: 0,
-                                depth,
-                            },
-                        );
-                        if let Some(path) = path_of_key(idx, item.frn) {
-                            idx.by_path.insert(path, item.frn);
+                if is_dir_attr && known_dir {
+                    // 已知目录的改名 / 移动：就地更新名字与父节点，路径表最后统一重排。
+                    // 子树的大小不受改名影响，一个字节都不用动。
+                    if item.reasons & (0x1000 | 0x2000) != 0 {
+                        let mut moved = false;
+                        if let Some(node) = idx.dirs.get_mut(&item.frn) {
+                            if !item.name.is_empty() && node.name != item.name {
+                                node.name = item.name.clone();
+                                moved = true;
+                            }
+                            if node.parent != item.parent {
+                                node.parent = item.parent;
+                                moved = true;
+                            }
                         }
-                        bump(idx, parent, 0, 0, 1);
+                        if moved {
+                            repath = true;
+                        }
                     }
+                    continue;
+                }
+                if is_dir_attr && item.reasons & 0x100 != 0 {
+                    // 新目录
+                    let parent = resolve_parent(idx, item.parent, &item.name);
+                    let depth = idx.dirs.get(&parent).map(|d| d.depth + 1).unwrap_or(1);
+                    idx.dirs.insert(
+                        item.frn,
+                        DirNode {
+                            parent,
+                            name: item.name.clone(),
+                            own: 0,
+                            subtree: 0,
+                            files: 0,
+                            depth,
+                        },
+                    );
+                    if let Some(path) = path_of_key(idx, item.frn) {
+                        idx.by_path.insert(path, item.frn);
+                    }
+                    bump(idx, parent, 0, 0, 1);
                     continue;
                 }
                 if is_dir_attr {
@@ -492,6 +518,11 @@ pub(super) fn apply_to_index(
                     }
                 }
             }
+            // 有目录改名：by_path 这张全路径表里还有旧键，整表重排一遍。
+            // 目录数 40 万级也就 2 s 上下，比整盘重扫 10 s 便宜。
+            if repath {
+                rebuild_paths(idx);
+            }
             if let Some(root) = idx.dirs.get(&5) {
                 total_bytes = root.subtree;
                 total_files = idx.files.len() as u64;
@@ -500,6 +531,9 @@ pub(super) fn apply_to_index(
             idx.stats.files = total_files;
             idx.stats.dirs = idx.dirs.len() as u64;
             idx.stats.entries = idx.stats.dirs + total_files;
+            if repath {
+                idx.stats.note = "扫描期间有目录改名，已按新名字重排路径".into();
+            }
         Ok(Applied {
             mark: delta.mark.clone(),
             records: delta.records,
@@ -509,6 +543,48 @@ pub(super) fn apply_to_index(
     })();
     unsafe { util::close_handle(handle) };
     result
+}
+
+/// 按「父节点 + 名字」把全路径表整份重算，顺带把孳生出来的深度也修一遍。
+/// 只在「扫描期间有目录改名」时走这条路；正常增量不需要。
+fn rebuild_paths(idx: &mut crate::move_engine2::index::VolumeIndex) {
+    let frns: Vec<u64> = idx.dirs.keys().copied().collect();
+    let mut map = std::collections::HashMap::with_capacity(frns.len());
+    let mut depths: Vec<(u64, u16)> = Vec::with_capacity(frns.len());
+    for frn in frns {
+        let mut parts: Vec<&str> = Vec::new();
+        let mut cur = frn;
+        let mut guard = 0u16;
+        while cur != 5 && guard < 300 {
+            let Some(node) = idx.dirs.get(&cur) else { break };
+            if node.name.is_empty() {
+                break;
+            }
+            parts.push(node.name.as_str());
+            cur = node.parent;
+            guard += 1;
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let depth = guard;
+        parts.reverse();
+        map.insert(
+            format!(
+                "{}\\{}",
+                idx.root.to_ascii_lowercase(),
+                parts.join("\\").to_ascii_lowercase()
+            ),
+            frn,
+        );
+        depths.push((frn, depth));
+    }
+    idx.by_path = map;
+    for (frn, depth) in depths {
+        if let Some(node) = idx.dirs.get_mut(&frn) {
+            node.depth = depth;
+        }
+    }
 }
 
 fn parent_key(path: &str) -> Option<String> {

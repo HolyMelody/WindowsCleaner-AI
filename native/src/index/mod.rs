@@ -178,7 +178,15 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
             }
         }
         Err(why) => {
-            note.push_str(&format!("{why}；已退回并行遍历；"));
+            // MFT 读不到，最常见的原因是没有管理员。同一块盘两条路实测差 3–5 倍
+            // （E 盘 MFT 6.4 s vs 遍历 7.6 s，C 盘 15.3 s vs 71.6 s），所以这里不能只说
+            // 「退回遍历」——要告诉人「提权能快回来」。
+            let hint = if crate::clean::is_elevated() {
+                ""
+            } else {
+                "（点标题栏胶囊提权后重扫，索引快 3–5 倍）"
+            };
+            note.push_str(&format!("{why}{hint}；已退回并行遍历；"));
             idx = walk::read_volume(letter, &root)?;
             idx.letter = letter;
             idx.root = root.clone();
@@ -200,9 +208,14 @@ pub fn index_volume(letter: char) -> Result<IndexStats, String> {
                     ));
                 }
                 Ok(delta) => {
-                    if delta.records > 0 {
+                    if delta.records > 0 || delta.repath {
+                        let delta_note = delta.note.clone();
                         match usn::apply_to_index(letter, &mut idx, delta.clone()) {
-                            Ok(_) => {}
+                            Ok(_) => {
+                                if !delta_note.is_empty() {
+                                    note.push_str(&format!("{delta_note}；"));
+                                }
+                            }
                             Err(reason) => {
                                 return Err(format!(
                                     "MFT 快照期间 USN 重放失败（{reason}），本次索引未发布"

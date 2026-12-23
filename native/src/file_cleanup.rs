@@ -78,6 +78,29 @@ pub(crate) fn probe_volume_delete(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// 整盘删不动时，一行位置要说清「哪个盘、为什么、下一步做什么」。
+///
+/// 实测（2026-12-23）：E 盘在普通权限下「删了还在」，同一个探针在管理员身份下
+/// 「删除正常」——所以这句提示的第一顺位是把人送到提权，而不是让人去查过滤器。
+/// 已经是管理员还删不动，才轮到「排查删除保护 / 过滤器」这条。
+pub(crate) fn volume_blocked_note(
+    volume: &str,
+    why: &str,
+    elevated: bool,
+    recycle_dir: bool,
+) -> String {
+    let mut note = if elevated {
+        format!("{volume} 盘删不动（{why}），整盘跳过：先排查删除保护/过滤器")
+    } else {
+        format!("{volume} 盘删不动（{why}），整盘跳过：点标题栏胶囊以管理员重启后再清")
+    };
+    // 回收站目录权限坏了会删不动但报 os error 5，这里直接给可复制的修复命令
+    if recycle_dir {
+        note.push_str(&format!("。{}", crate::clean::bin_repair_hint(volume)));
+    }
+    note
+}
+
 fn volume_key(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.get(..2).unwrap_or("?").to_uppercase()
@@ -802,11 +825,12 @@ impl CleanupPlan {
                 if let Err(why) = probe_volume_delete(&root) {
                     blocked.push(volume.clone());
                     // 界面只有一行位置，说清楚「哪个盘、为什么、要不要改」，细节留给日志
-                    let mut note = format!("{volume} 盘删不动（{why}），整盘跳过：先排查删除保护/过滤器");
-                    // 回收站目录权限坏了会删不动但报 os error 5，这里直接给可复制的修复命令
-                    if root.to_string_lossy().contains("$Recycle.Bin") {
-                        note.push_str(&format!("。{}", crate::clean::bin_repair_hint(&volume)));
-                    }
+                    let note = volume_blocked_note(
+                        &volume,
+                        &why,
+                        crate::clean::is_elevated(),
+                        root.to_string_lossy().contains("$Recycle.Bin"),
+                    );
                     result.add_error(note);
                     continue;
                 }
@@ -1560,6 +1584,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn blocked_volume_note_points_at_elevation_first() {
+        // 2026-12-23 实测：E 盘普通权限「删了还在」，同一个探针在管理员下「删除正常」。
+        // 所以没提权时的第一顺位是让人提权，别让人先去查过滤器。
+        let plain = volume_blocked_note("E:", "删除调用返回成功，但文件还在原地", false, false);
+        assert!(plain.contains("E: 盘删不动"), "{plain}");
+        assert!(plain.contains("以管理员重启"), "{plain}");
+        assert!(!plain.contains("过滤器"), "{plain}");
+
+        let admin = volume_blocked_note("E:", "删除调用返回成功，但文件还在原地", true, false);
+        assert!(admin.contains("过滤器"), "{admin}");
+        assert!(!admin.contains("以管理员重启"), "{admin}");
+
+        // 回收站目录仍要带一条可复制的修复命令
+        let bin = volume_blocked_note("D:", "删除探针失败：os error 5", false, true);
+        assert!(bin.contains("$Recycle.Bin") || bin.contains("icacls"), "{bin}");
     }
 
     #[test]

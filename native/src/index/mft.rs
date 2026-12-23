@@ -500,14 +500,27 @@ fn read_with_handle(letter: char, root: &str, handle: *mut std::ffi::c_void) -> 
 
     // 文件大小并进父目录；父目录不在表里（孤儿）就记一笔，不硬塞
     let mut orphans = 0u64;
+    let mut orphan_bytes = 0u64;
     for f in files.values() {
         match dirs.get_mut(&f.parent) {
             Some(d) => {
                 d.own += f.size;
                 d.files += 1;
             }
-            None => orphans += 1,
+            None => {
+                orphans += 1;
+                orphan_bytes += f.size;
+            }
         }
+    }
+    // 对账缺口要能归因：遍历算的是「目录项」，MFT 算的是「记录」。两者差在
+    // 孤儿记录（父目录已经不在了）和硬链接（一条记录挂多个名字），这两项的大小
+    // 必须能单独拿出来看，不能笼统说一句「差几个百分点」。
+    if std::env::var_os("OMNI_MFT_DEBUG").is_some() {
+        eprintln!(
+            "MFTDBG orphans={orphans} orphan_bytes={orphan_bytes} attached_bytes={}",
+            files.values().map(|f| f.size).sum::<u64>() - orphan_bytes
+        );
     }
     for (frn, d) in dirs.iter() {
         if *frn != 5 {
