@@ -1045,11 +1045,24 @@ fn clean_recycle_bins(
                 .bytes_freed
                 .saturating_add(size_before.saturating_sub(left).max(deleted.min(*size_before)));
             if left > 0 {
-                result.add_error(format!(
-                    "{} 回收站还剩 {:.1} MB 删不掉，多半是被占用",
-                    root,
-                    left as f64 / (1024.0 * 1024.0)
-                ));
+                // 剩下了就别猜「被占用」：探一下到底是占用还是目录权限坏了，
+                // 这两种在用户那儿看到的都是「删不掉」，处置方式完全不同。
+                let (writable, code) = probe_bin_writable(root);
+                if writable {
+                    result.add_error(format!(
+                        "{} 回收站还剩 {:.1} MB 删不掉，多半是被占用",
+                        root,
+                        left as f64 / (1024.0 * 1024.0)
+                    ));
+                } else {
+                    result.add_error(format!(
+                        "{} 回收站还剩 {:.1} MB：{}（os error {})",
+                        root,
+                        left as f64 / (1024.0 * 1024.0),
+                        bin_repair_hint(root),
+                        code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+                    ));
+                }
             }
         }
         return result;
@@ -1084,6 +1097,94 @@ fn clean_recycle_bins(
         }
     }
     result
+}
+
+/// 一个盘回收站的健康状态。
+pub(crate) struct BinHealth {
+    pub root: String,
+    pub items: u64,
+    pub bytes: u64,
+    pub writable: bool,
+    /// 探针删除失败时的 os error 码（5 = 拒绝访问），能拿到才有。
+    pub code: Option<u32>,
+}
+
+impl BinHealth {
+    /// 项数不为 0 但删不动：这就是「清空后项数降、字节不减」的那个现场。
+    pub fn broken(&self) -> bool {
+        self.items > 0 && !self.writable
+    }
+}
+
+/// 取当前用户在那个盘上的回收站目录。
+///
+/// `$Recycle.Bin\` 下通常有 `S-1-5-18`（SYSTEM）和本用户 SID 两个目录；
+/// SYSTEM 那个普通身份读不了，因此以「能否读出条目」来挑。
+fn user_bin_dir(root: &str) -> Option<PathBuf> {
+    let base = PathBuf::from(format!("{}$Recycle.Bin", root));
+    let entries = std::fs::read_dir(&base).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if std::fs::read_dir(&path).is_ok() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// 探针：在回收站目录里建一个几字节的文件再删掉。
+///
+/// 为什么值得一测：回收站的 DACL 对普通用户在 `$Recycle.Bin` 上只给「追加」，
+/// 每个 SID 子目录给了完全控制，所以正常机器上删得掉；一旦第三方清理工具
+/// 改过 ACL、或把目录打上低完整性标签，Medium 进程连「自己刚建的文件」都删不掉
+/// （实测 os error 5），而 `SHQueryRecycleBinW` 照样报有 N 件。
+pub(crate) fn probe_bin_writable(root: &str) -> (bool, Option<u32>) {
+    let Some(dir) = user_bin_dir(root) else {
+        return (false, None);
+    };
+    let probe = dir.join(format!("dustless-probe-{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&probe, b"probe") {
+        return (false, e.raw_os_error().map(|code| code as u32));
+    }
+    match std::fs::remove_file(&probe) {
+        Ok(()) => (true, None),
+        Err(e) => (false, e.raw_os_error().map(|code| code as u32)),
+    }
+}
+
+/// 逐盘体检：件数、字节、能不能删。
+pub(crate) fn diagnose_bins() -> Vec<BinHealth> {
+    let mut out = Vec::new();
+    for root in fixed_drives() {
+        let bytes = recycle_bin_size_of(&root);
+        let items = user_bin_dir(&root)
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("$I"))
+                    .count() as u64
+            })
+            .unwrap_or(0);
+        if items == 0 && bytes == 0 {
+            continue;
+        }
+        // 只有真有条目时才落探针文件，空回收站不折腾
+        let (writable, code) = if items > 0 {
+            probe_bin_writable(&root)
+        } else {
+            (true, None)
+        };
+        out.push(BinHealth { root, items, bytes, writable, code });
+    }
+    out
+}
+
+/// 回收站体检的修复建议，CLI 与界面共用一段文案。
+pub(crate) fn bin_repair_hint(root: &str) -> String {
+    format!(
+        "回收站目录权限异常（删除被拒），需管理员修复：takeown /f \"{root}$Recycle.Bin\" /r /d y 然后 icacls \"{root}$Recycle.Bin\" /reset /T /C /Q"
+    )
 }
 
 /// 提权实例要干的活：把所有固定盘的回收站删干净，返回释放的字节数。

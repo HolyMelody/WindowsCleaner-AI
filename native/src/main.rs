@@ -2587,6 +2587,47 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    // 回收站体检：只读，不删任何东西。只回答一个问题——这些条目删得掉吗。
+    // 放在单实例检查之前，主实例开着也能跑。
+    if args.iter().any(|arg| arg == "--rb-doctor") {
+        let health = clean::diagnose_bins();
+        if health.is_empty() {
+            out_line!("回收站体检：三个盘都是空的，没什么可修");
+            std::process::exit(0);
+        }
+        out_line!("回收站体检：{} 个盘有条目", health.len());
+        let mut broken = 0;
+        for item in &health {
+            let verdict = if item.writable {
+                "可删".to_string()
+            } else {
+                match item.code {
+                    Some(code) => format!("删不动（os error {code}）"),
+                    None => "删不动（连目录都读不到）".to_string(),
+                }
+            };
+            if item.broken() {
+                broken += 1;
+            }
+            out_line!(
+                "  {:<4} 件={:<7} 字节={:>7.2} GB   {}",
+                item.root,
+                item.items,
+                item.bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                verdict
+            );
+        }
+        if broken == 0 {
+            out_line!("结论：{} 个盘都能正常删除", health.len());
+            std::process::exit(0);
+        }
+        out_line!("结论：{broken} 个盘异常，清空回收站会「项数降、字节不减」");
+        for item in health.iter().filter(|i| i.broken()) {
+            out_line!("  {}", clean::bin_repair_hint(&item.root));
+        }
+        std::process::exit(2);
+    }
+
     // 提权实例的入口：--clean-recycle <日志> 只做「删干净所有盘的回收站」，
     // 把释放量写进日志给主进程读。放在单实例检查之前，否则主实例开着时它拿不到锁。
     if std::env::args().any(|a| a == "--clean-recycle") {
