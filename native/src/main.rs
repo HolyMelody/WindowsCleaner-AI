@@ -2597,16 +2597,22 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         out_line!("回收站体检：{} 个盘有条目", health.len());
         let mut broken = 0;
+        let mut shells = 0;
         for item in &health {
             let verdict = if item.writable {
                 "可删".to_string()
+            } else if item.bytes == 0 {
+                // 只剩 0 字节空壳：删不动但不占空间，不该当成故障吓人
+                "删不动（os error 5），仅剩空壳不占空间".to_string()
             } else {
                 match item.code {
                     Some(code) => format!("删不动（os error {code}）"),
                     None => "删不动（连目录都读不到）".to_string(),
                 }
             };
-            if item.broken() {
+            if !item.writable && item.bytes == 0 {
+                shells += 1;
+            } else if item.broken() {
                 broken += 1;
             }
             out_line!(
@@ -2618,7 +2624,13 @@ fn main() -> Result<(), slint::PlatformError> {
             );
         }
         if broken == 0 {
-            out_line!("结论：{} 个盘都能正常删除", health.len());
+            if shells == 0 {
+                out_line!("结论：{} 个盘都能正常删除", health.len());
+            } else {
+                out_line!(
+                    "结论：没有盘还占着空间；{shells} 个盘只剩空壳条目，删它们要管理员权限"
+                );
+            }
             std::process::exit(0);
         }
         out_line!("结论：{broken} 个盘异常，清空回收站会「项数降、字节不减」");
