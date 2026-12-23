@@ -234,7 +234,7 @@ fn refresh_disks_bg(weak: slint::Weak<Shell>) {
             if let Some(ui) = weak.upgrade() {
                 fill_home(&ui);
                 fill_disk_usage(&ui);
-                ui.set_home_hint("磁盘容量已更新 · 点击太极重新读取".into());
+                set_home_hint_auto(&ui, "磁盘容量已更新 · 点击太极重新读取");
             }
         });
     });
@@ -2686,7 +2686,7 @@ fn main() -> Result<(), slint::PlatformError> {
         design_preview::schedule_capture(&ui, &args);
         if args.iter().any(|arg| arg == "--preview-motion") {
             ui.set_home_busy(true);
-            ui.set_home_hint("动画预览 · 不执行清理".into());
+            set_home_hint_auto(&ui, "动画预览 · 不执行清理");
             let p = progress::Progress::new();
             let done = Arc::new(AtomicBool::new(false));
             start_sweep_motion(ui.as_weak(), p, done.clone());
@@ -2851,12 +2851,12 @@ fn main() -> Result<(), slint::PlatformError> {
     fill_disk_usage(&ui);
     ui.set_set_version(VERSION.into());
     ui.set_about_version(VERSION.into());
-    ui.set_home_hint(
-        format!(
+    set_home_hint_auto(
+        &ui,
+        &format!(
             "启动不扫盘 · 用时 {} ms · 点太极重观测",
             started.elapsed().as_millis().max(1)
-        )
-        .into(),
+        ),
     );
 
     {
@@ -2887,11 +2887,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let opts = sweep_options();
             if opts.is_empty() {
-                ui.set_home_hint("没有可清的项".into());
+                set_home_hint_auto(&ui, "没有可清的项");
                 return;
             }
             ui.set_home_busy(true);
-            ui.set_home_hint("正在拂拭…".into());
+            set_home_hint_auto(&ui, "正在拂拭…");
             ui.set_home_progress_on(true);
             ui.set_home_clean_state(1);
             ui.set_home_stopping(false);
@@ -2982,12 +2982,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         let empty: Vec<Flow> = Vec::new();
                         ui.set_home_flows(ModelRc::new(VecModel::from(empty)));
                         apply_gauge(&ui, ui.get_home_frac(), 0.0);
-                        ui.set_home_hint(if stopped {
+                        let result_text = if stopped {
                             "已停 · 清掉的部分不回滚".to_string()
                         } else {
                             summary(&r)
-                        }
-                        .into());
+                        };
+                        set_home_hint_auto(&ui, &result_text);
 
                         let weak_after = ui.as_weak();
                         let msg = if stopped {
@@ -3002,7 +3002,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 if let Some(u) = weak_after.upgrade() {
                                     if !u.get_home_busy() {
                                         u.set_home_clean_state(0);
-                                        u.set_home_hint(msg.clone().into());
+                                        set_home_hint_auto(&u, &msg);
                                     }
                                 }
                             });
@@ -3044,7 +3044,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 });
                 ui.set_home_stopping(true);
-                ui.set_home_hint("正在停…".into());
+                set_home_hint_auto(&ui, "正在停…");
             }
         });
     }
@@ -3082,7 +3082,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_home_observe(move || {
             let Some(ui) = weak.upgrade() else { return };
-            ui.set_home_hint("正在观测各盘…".into());
+            set_home_hint_auto(&ui, "正在观测各盘…");
             refresh_disks_bg(ui.as_weak());
         });
     }
@@ -3095,7 +3095,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let letter = letter.split(' ').next().unwrap_or("").to_string();
             let target = format!("{}\\", letter.trim_end_matches('\\'));
             shell_open(&target);
-            ui.set_home_hint(format!("已打开 {target}").into());
+            set_home_hint_auto(&ui, &format!("已打开 {target}"));
         });
     }
 
@@ -4594,6 +4594,14 @@ fn goto(ui: &Shell, page: i32) {
     ui.set_page(page);
 }
 
+/// 首页那行提示的宽度只装得下约 34 个汉字。超过就给它第二行——
+///
+/// 宁可多占 14 像素，也不要把「这个盘删不动」的结论裁成半句。
+pub(crate) fn set_home_hint_auto(ui: &Shell, text: &str) {
+    ui.set_home_hint(text.into());
+    ui.set_home_hint_two_line(text.chars().count() > 34);
+}
+
 fn brief_reason(text: &str) -> String {
     let mut brief = text.trim().to_string();
     // 错误串里常带完整路径，界面上只放得下一行，截到 42 个字
@@ -4610,7 +4618,7 @@ fn summary(r: &CleanResult) -> String {
     let blocked = r
         .errors
         .iter()
-        .any(|e| e.contains("整盘跳过") || e.contains("删除调用返回成功但文件仍在原地"));
+        .any(|e| e.contains("整盘跳过") || e.contains("卷级删除被拦截"));
     if blocked && r.bytes_freed == 0 {
         let first = brief_reason(&r.errors[0]);
         return format!("这次一件都没清掉 · {first}");

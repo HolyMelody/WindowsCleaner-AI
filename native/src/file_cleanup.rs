@@ -801,9 +801,8 @@ impl CleanupPlan {
                 probed.push(volume.clone());
                 if let Err(why) = probe_volume_delete(&root) {
                     blocked.push(volume.clone());
-                    let mut note = format!(
-                        "{volume} 整盘跳过：{why}——这个盘上删除无效（多半是删除保护/过滤器拦截），清了也是白熬时间"
-                    );
+                    // 界面只有一行位置，说清楚「哪个盘、为什么、要不要改」，细节留给日志
+                    let mut note = format!("{volume} 盘删不动（{why}），整盘跳过：先排查删除保护/过滤器");
                     // 回收站目录权限坏了会删不动但报 os error 5，这里直接给可复制的修复命令
                     if root.to_string_lossy().contains("$Recycle.Bin") {
                         note.push_str(&format!("。{}", crate::clean::bin_repair_hint(&volume)));
@@ -896,7 +895,7 @@ impl CleanupPlan {
         });
         if DELETE_BLOCKED.load(Ordering::Relaxed) {
             result.add_error(
-                "删除无效：删除调用返回成功但文件仍在原地（卷级删除被拦截），本次已提前中止，别再重试".into(),
+                "删除无效：调用返回成功但文件仍在原地（卷级删除被拦截），已提前中止".into(),
             );
         }
         // remove_dir does not scan contents. Parents are removed only after children

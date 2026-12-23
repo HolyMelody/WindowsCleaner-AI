@@ -189,6 +189,9 @@ export component Shell inherits Window {
     in-out property <bool> home-busy: false;
     in-out property <float> home-frac: 0.0;
     in-out property <string> home-hint: "";
+    // 结果文案可能是「这次一件都没清掉 · E 整盘跳过：…」，一行装不下。
+    // 需要两行时由 Rust 置真，给的是 30px 的高度，不是靠裁剪糊过去。
+    in-out property <bool> home-hint-two-line: false;
     in-out property <string> home-update: "";
     in-out property <bool> home-update-busy: false;
     in-out property <int> home-mode: 1;
@@ -751,6 +754,7 @@ export component Shell inherits Window {
                     capacity-valid: root.home-capacity-valid;
                     busy: root.home-busy;
                     hint: root.home-hint;
+                    hint-two-line: root.home-hint-two-line;
                     update-text: root.home-update;
                     update-busy: root.home-update-busy;
                     mode: root.home-mode;

@@ -28,6 +28,7 @@ export component HomePane inherits Rectangle {
     in property <bool> preview: false;
     in property <bool> reduce-motion: false;
     in property <string> hint: "";
+    in property <bool> hint-two-line: false;
     in property <string> update-text: "";
     in property <bool> update-busy: false;
     in property <string> cleanable: "—";
@@ -463,13 +464,14 @@ export component HomePane inherits Rectangle {
         }
 
         Text {
-            height: 16px;
+            height: root.hint-two-line ? 30px : 16px;
             horizontal-alignment: center;
             text: root.hint;
             color: T.ink-3;
             font-size: 10.5px;
             letter-spacing: 0.5px;
-            overflow: elide;
+            wrap: word-wrap;
+            overflow: clip;
             visible: root.clean-state == 0;
         }
 

@@ -38,7 +38,14 @@ pub(crate) fn home_fixture(ui: &Shell) {
     ui.set_home_free_share("42%".into());
     ui.set_home_capacity_valid(true);
     ui.set_home_cleanable("99 MB".into());
-    ui.set_home_hint("只读设计预览 · 容量为示例数据".into());
+    crate::set_home_hint_auto(ui, "只读设计预览 · 容量为示例数据");
+    // 长结论的版式回归：两行提示不该压到下面的版本行和莲池
+    if std::env::args().any(|arg| arg == "--preview-long-hint") {
+        crate::set_home_hint_auto(
+            ui,
+            "这次一件都没清掉 · E: 盘删不动（删除调用返回成功，但文件还在原地），整盘跳过：先排查删除保护/过滤器",
+        );
+    }
     ui.set_home_lotuses(ModelRc::new(VecModel::from(
         [("D:", 0.83), ("E:", 0.78)].into_iter().map(|(letter, ratio)| {
             let (live, dead) = gauge::lotus(ratio);
