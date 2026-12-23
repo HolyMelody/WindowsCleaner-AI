@@ -111,6 +111,9 @@ pub fn copy_cli(args: &[String]) {
     if let Some(n) = value_of(args, "--workers").and_then(|v| v.parse::<usize>().ok()) {
         opts.workers = n.clamp(1, 32);
     }
+    // 复制是不动源的操作，默认宽容：一条读不动的目录不该废掉整份结果。
+    // 要复现「严格模式」就加 --strict。
+    opts.tolerant = !has(args, "--strict");
 
     let tag = format!(
         "{}-{}-{}-{}",
@@ -160,6 +163,12 @@ pub fn copy_cli(args: &[String]) {
         stats.workers,
         stats.big_files
     );
+    if stats.skipped > 0 {
+        println!("  ！跳过 {} 条（读不动/没权限/链接，复制不完整）", stats.skipped);
+        for note in stats.skip_sample.iter().take(4) {
+            println!("    - {note}");
+        }
+    }
     match verify_res {
         Ok(r) => println!(
             "  校验 {} 文件 / {}，{} ms，{}（读回 {}，档 {}）",
@@ -612,7 +621,7 @@ pub fn empty_cli(args: &[String]) {
     let sys = has(args, "--sys");
     println!(
         "bench-empty {letter} 通道={}",
-        if sys { "系统 SHEmptyRecycleBinW" } else { "本实现 逐项删" }
+        if sys { "系统 SHEmptyRecycleBinW" } else { "本实现 并行删（$I 侧车取大小）" }
     );
     let started = Instant::now();
     if sys {

@@ -485,6 +485,45 @@ fn empty_recycle(fix: &Fix) -> Result<String, String> {
     Ok(format!("清空回收站 {removed} 项，{}；{skipped} 项跳过（权限或占用）", util::human(bytes)))
 }
 
+/// 从回收站的 `$I` 侧车文件里读「原始大小」（第 8..16 字节，u64 LE）。
+/// 回收站本来就记着大小，读 16 字节比把每条目遍历一遍便宜六个数量级。
+fn sidecar_size(p: &std::path::Path) -> Option<u64> {
+    let raw = std::fs::read(p).ok()?;
+    if raw.len() < 16 {
+        return None;
+    }
+    Some(u64::from_le_bytes(raw[8..16].try_into().ok()?))
+}
+
+/// 多个顶层条目一起删：一次起一批线程，共享一个游标。
+/// 旧代码每条目单线程 + 先 tree_size 再删，在 28 万条的回收站上等于自锁。
+fn delete_many(items: &[std::path::PathBuf], workers: usize) -> (u64, u64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let removed = AtomicU64::new(0);
+    let skipped = AtomicU64::new(0);
+    let next = AtomicU64::new(0);
+    let (removed, skipped, next) = (&removed, &skipped, &next);
+    std::thread::scope(|s| {
+        for _ in 0..workers.max(1) {
+            s.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+                let Some(p) = items.get(i) else { break };
+                let ok = if util::is_dir(p) {
+                    std::fs::remove_dir_all(util::long_path(p)).is_ok()
+                } else {
+                    std::fs::remove_file(util::long_path(p)).is_ok()
+                };
+                if ok {
+                    removed.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    (removed.load(Ordering::Relaxed), skipped.load(Ordering::Relaxed))
+}
+
 /// 清一卷的回收站桶。返回 (删掉几项, 跳过几项, 字节)。
 /// 抽出来是为了让 `--bench-empty` 能按卷计时、按卷对照系统 API，
 /// 而产品侧走的仍是同一条代码路径。
@@ -498,33 +537,43 @@ pub fn empty_recycle_in(letter: &str) -> Result<(u64, u64, u64), String> {
     if !bin.is_dir() {
         return Ok((0, 0, 0));
     }
-    let mut removed = 0u64;
+    // 一次读完顶层条目：$R 开头的才是数据本体，$I 开头的只是侧车元数据。
+    // 大小直接取自 $I，不再为每条目遍历子树（12 月 23 日实测：C 盘 285,824 条，
+    // 旧写法跑 17 分钟没删掉一条、也没释放一个字节）。
+    let mut payload: Vec<PathBuf> = Vec::new();
+    let mut sidecars: Vec<PathBuf> = Vec::new();
     let mut bytes = 0u64;
-    let mut skipped = 0u64;
     for entry in std::fs::read_dir(util::long_path(&bin)).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        let size = if meta.is_dir() {
-            let mut b = util::Budget::new(10_000);
-            util::tree_size(&path, &mut b).bytes
-        } else {
-            meta.len()
-        };
-        let result = if meta.is_dir() {
-            std::fs::remove_dir_all(util::long_path(&path))
-        } else {
-            std::fs::remove_file(util::long_path(&path))
-        };
-        match result {
-            Ok(()) => {
-                removed += 1;
-                bytes += size;
+        let name = entry.file_name();
+        let name = name.to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case("desktop.ini") {
+            continue;
+        }
+        let p = entry.path();
+        if name.starts_with("$I") {
+            if let Some(n) = sidecar_size(&p) {
+                bytes = bytes.saturating_add(n);
             }
-            Err(_) => skipped += 1,
+            sidecars.push(p);
+        } else {
+            payload.push(p);
         }
     }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(12))
+        .unwrap_or(4);
+    let (removed, mut skipped) = delete_many(&payload, workers);
+    let (side_removed, side_skipped) = delete_many(&sidecars, workers);
+    skipped += side_skipped;
     let _ = std::fs::remove_file(util::long_path(&bin.join("desktop.ini")));
-    Ok((removed, skipped, bytes))
+    // 数据删掉了，侧车没删掉也算「没清干净」，但那一项不计入 285,824 的账
+    let removed_total = removed + side_removed;
+    if removed_total == 0 && skipped > 0 {
+        return Err(format!(
+            "一项也没删掉：{skipped} 项被系统拒绝（回收站可能被占用，或当前账户没有删除权限）"
+        ));
+    }
+    Ok((removed_total, skipped, bytes))
 }
 
 fn current_sid() -> Result<String, String> {

@@ -6,3 +6,5 @@ ts,dir,mode,files,dirs,bytes,ms,failed,recoverable,one_shot,fps
 2026-12-12 09:03:02Z,E:\DustlessTarget\del\r,recycle,250,1,425000,10,0,true,true,25000
 2026-12-12 09:03:08Z,E:\DustlessTarget\del\p,posix,250,2,425000,1590,0,false,false,157
 2026-12-12 09:03:09Z,E:\DustlessTarget\del\l,legacy,250,1,425000,1506,0,false,false,166
+2026-12-23 06:37:04Z,D:\zz-del-d,posix,40,1,400,226,0,false,false,177
+2026-12-23 06:37:05Z,E:\zz-del-b,posix,240,0,2400,485,1,false,false,495

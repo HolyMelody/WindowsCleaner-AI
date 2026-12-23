@@ -234,6 +234,10 @@ pub struct CopyOptions {
     pub big_threshold: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub legacy: bool,
+    /// 宽容模式：遇到「读不到 / 没权限 / 链接 / 不认识的类型」记一条跳过，
+    /// 继续搬剩下的，而不是整份中止。只给「复制」这类不动源的操作开；
+    /// 搬迁（copy 完再删源）不能开——少搬一份就把源删了，属于丢数据。
+    pub tolerant: bool,
 }
 
 impl Default for CopyOptions {
@@ -250,6 +254,7 @@ impl Default for CopyOptions {
             big_threshold: BIG_FILE,
             cancel: None,
             legacy: std::env::var("DUSTLESS_COPY").map(|v| v.eq_ignore_ascii_case("legacy")).unwrap_or(false),
+            tolerant: false,
         }
     }
 }
@@ -267,6 +272,10 @@ impl CopyOptions {
 pub struct CopyStats {
     pub files: u64,
     pub bytes: u64,
+    /// 放不下/没权限而跳过的条目（目录、文件、链接都算一条）
+    pub skipped: u64,
+    /// 跳过原因样本，最多留 8 条，给界面和日志用
+    pub skip_sample: Vec<String>,
     pub dirs: u64,
     pub streams: u64,
     pub acl_copied: u64,
@@ -332,6 +341,8 @@ fn tick(stats: &CopyStats, path: &Path) {
 struct Counters {
     files: AtomicU64,
     bytes: AtomicU64,
+    skipped: AtomicU64,
+    skips: Mutex<Vec<String>>,
     dirs: AtomicU64,
     streams: AtomicU64,
     acl_ok: AtomicU64,
@@ -361,6 +372,8 @@ impl Counters {
         CopyStats {
             files: self.files.load(Ordering::Relaxed),
             bytes: self.bytes.load(Ordering::Relaxed),
+            skipped: self.skipped.load(Ordering::Relaxed),
+            skip_sample: self.skips.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             dirs: self.dirs.load(Ordering::Relaxed),
             streams: self.streams.load(Ordering::Relaxed),
             acl_copied: self.acl_ok.load(Ordering::Relaxed),
@@ -392,6 +405,16 @@ impl Counters {
 /// 段计时：把 elapsed 累加进某个原子量，单位微秒。
 fn add_us(slot: &AtomicU64, since: std::time::Instant) {
     slot.fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// 宽容模式记一条跳过：计数 + 最多留 8 条原因样本。
+/// 跳过不是成功：调用方必须把 `skipped` 报到界面上，别让「复制完成」盖住少搬的那部分。
+fn note_skip(counters: &Counters, what: &Path, why: impl std::fmt::Display) {
+    counters.skipped.fetch_add(1, Ordering::Relaxed);
+    let mut g = counters.skips.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() < 8 {
+        g.push(format!("{}：{why}", what.display()));
+    }
 }
 
 /// 时间戳是否在 worker 里「写完立刻设」。
@@ -948,9 +971,29 @@ fn produce(
     }
     dirs.push((src.to_path_buf(), dst.to_path_buf()));
 
-    let entries = std::fs::read_dir(util::long_path(src)).map_err(|e| format!("读源目录失败（{}）：{e}", src.display()))?;
+    // 目录读不开（ACL 拦住、被独占）不再整份中止：宽容模式下记一笔跳过继续。
+    // 现场：C:\Windows\System32\Com\dmp 一条拒绝访问就能把 10 GB 的复制全废掉。
+    let entries = match std::fs::read_dir(util::long_path(src)) {
+        Ok(e) => e,
+        Err(e) => {
+            if opts.tolerant {
+                note_skip(counters, src, e);
+                return Ok(());
+            }
+            return Err(format!("读源目录失败（{}）：{e}", src.display()));
+        }
+    };
     for entry in entries {
-        let entry = entry.map_err(|e| format!("枚举目录项失败：{e}"))?;
+        let entry = match entry {
+            Ok(v) => v,
+            Err(e) => {
+                if opts.tolerant {
+                    note_skip(counters, src, e);
+                    continue;
+                }
+                return Err(format!("枚举目录项失败：{e}"));
+            }
+        };
         if opts.cancelled() || q.stop.load(Ordering::Acquire) {
             return Err("已取消（cancel）".into());
         }
@@ -959,13 +1002,26 @@ fn produce(
         let to = dst.join(&name);
         if util::is_reparse(&from) {
             let target = util::link_target(&from).unwrap_or_else(|| PathBuf::from("?"));
+            if opts.tolerant {
+                note_skip(counters, &from, format!("重解析点/链接 → {}", target.display()));
+                continue;
+            }
             return Err(format!(
                 "源里有重解析点/链接，拒绝搬（{} → {}）。先把链接拆掉再搬，否则会搬错东西。",
                 from.display(),
                 target.display()
             ));
         }
-        let meta = entry.metadata().map_err(|e| format!("读属性失败（{}）：{e}", from.display()))?;
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                if opts.tolerant {
+                    note_skip(counters, &from, e);
+                    continue;
+                }
+                return Err(format!("读属性失败（{}）：{e}", from.display()));
+            }
+        };
         if meta.is_dir() {
             produce(&from, &to, opts, q, counters, dirs, depth + 1)?;
         } else if meta.is_file() {
@@ -975,6 +1031,10 @@ fn produce(
             let big = meta.len() > opts.big_threshold;
             q.push(Task { from, to, size: meta.len() }, big);
         } else {
+            if opts.tolerant {
+                note_skip(counters, &from, "不支持的条目类型");
+                continue;
+            }
             return Err(format!("不支持的条目类型：{}", from.display()));
         }
     }
@@ -1011,14 +1071,22 @@ fn worker_loop(
             continue;
         }
         let t_stat = std::time::Instant::now();
-        let Ok(meta) = std::fs::metadata(util::long_path(&task.from)) else {
-            errors
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("读属性失败：{}", task.from.display()));
-            q.stop.store(true, Ordering::Release);
-            q.close();
-            continue;
+        let meta = match std::fs::metadata(util::long_path(&task.from)) {
+            Ok(m) => m,
+            Err(e) => {
+                if opts.tolerant {
+                    // 单个文件读不到属性（被独占 / 权限）不该让整份复制停摆
+                    note_skip(counters, &task.from, e);
+                    continue;
+                }
+                errors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(format!("读属性失败：{}", task.from.display()));
+                q.stop.store(true, Ordering::Release);
+                q.close();
+                continue;
+            }
         };
         add_us(&counters.stat, t_stat);
         match copy_file_impl(
@@ -1066,6 +1134,10 @@ fn worker_loop(
             Err(e) => {
                 if e.starts_with("已取消") {
                     // 取消不是「错误」，由调用方统一处理
+                } else if opts.tolerant {
+                    // 宽容模式：这一件搬不动就记一笔，别把剩下几万件一起埋掉
+                    note_skip(counters, &task.from, &e);
+                    continue;
                 } else {
                     errors.lock().unwrap_or_else(|e| e.into_inner()).push(e);
                 }
