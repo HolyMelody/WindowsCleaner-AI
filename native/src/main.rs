@@ -4594,10 +4594,37 @@ fn goto(ui: &Shell, page: i32) {
     ui.set_page(page);
 }
 
+fn brief_reason(text: &str) -> String {
+    let mut brief = text.trim().to_string();
+    // 错误串里常带完整路径，界面上只放得下一行，截到 42 个字
+    if brief.chars().count() > 42 {
+        brief = brief.chars().take(42).collect::<String>();
+        brief.push('…');
+    }
+    brief
+}
+
 fn summary(r: &CleanResult) -> String {
+    // 一件都没清掉时，「已释放 0 MB · 240 项没删掉」这种话最劝退。
+    // 先把结论说成人话：这不是慢，是这个盘删不动。
+    let blocked = r
+        .errors
+        .iter()
+        .any(|e| e.contains("整盘跳过") || e.contains("删除调用返回成功但文件仍在原地"));
+    if blocked && r.bytes_freed == 0 {
+        let first = brief_reason(&r.errors[0]);
+        return format!("这次一件都没清掉 · {first}");
+    }
     let mut s = format!("已释放 {}", human(r.bytes_freed));
     if !r.errors.is_empty() {
-        s.push_str(&format!(" · {} 项被跳过", r.errors.len()));
+        // 只说「N 项被跳过」等于什么都没说：用户看不出是占用、权限还是这个盘根本删不动。
+        // 一条就直接报原因；多条报最前那条 + 总数。
+        let brief = brief_reason(&r.errors[0]);
+        if r.errors.len() == 1 {
+            s.push_str(&format!(" · {brief}"));
+        } else {
+            s.push_str(&format!(" · {} 项没删掉（首因：{brief}）", r.errors.len()));
+        }
     }
     if r.skipped_locked > 0 {
         let owners = clean::locked_owners();

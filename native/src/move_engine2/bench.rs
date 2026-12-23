@@ -446,6 +446,14 @@ pub fn delete_cli(args: &[String]) {
             if !r.note.is_empty() {
                 println!("  备注：{}", r.note);
             }
+            // 删除调用说成功，不代表文件真没了：本机 E 盘就是 200 件「删完」一件没少。
+            // 这里数一次现场，把这种谎报直接打出来，别让假数字进 CSV。
+            let left = count_left(&path, 1_000_000);
+            if r.files > 0 && left > 0 {
+                println!(
+                    "  ！实际还剩 {left} 件：删除调用返回成功但文件仍在（卷级删除被拦截），这组不能算删除性能"
+                );
+            }
             let line = format!(
                 "{},{},{},{},{},{},{},{},{},{},{:.0}\n",
                 now_text(),
@@ -627,4 +635,24 @@ pub fn empty_cli(args: &[String]) {
         "ts,volume,channel,wall_ms\n",
         &line,
     );
+}
+
+
+/// 数一遍现场还剩多少件（含子目录）。`budget` 是上限，防止在坏盘上数到天荒地老。
+fn count_left(root: &std::path::Path, budget: u64) -> u64 {
+    let mut stack = vec![root.to_path_buf()];
+    let mut files = 0u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            files += 1;
+            if files >= budget {
+                return files;
+            }
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    files
 }

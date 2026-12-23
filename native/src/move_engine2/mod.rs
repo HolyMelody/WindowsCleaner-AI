@@ -226,7 +226,16 @@ fn remove_tree(path: &Path) -> Result<(), String> {
         return link::remove_junction(path);
     }
     std::fs::remove_dir_all(util::long_path(path))
-        .map_err(|e| format!("删除失败（{}）：{e}", path.display()))
+        .map_err(|e| format!("删除失败（{}）：{e}", path.display()))?;
+    // remove_dir_all 返回 Ok 不等于目录没了：有的卷把删除吞掉、照样回成功。
+    // 这里必须再看一眼，否则搬迁会「复制成功、源还在」，用户以为数据搬走了。
+    if util::exists(path) {
+        return Err(format!(
+            "删除旧副本无效（{}）：删除调用返回成功但目录仍在原地，多半是删除保护/过滤器拦下了这个盘",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 // ── 取消 ────────────────────────────────────────────────────────────────────
@@ -1246,6 +1255,27 @@ pub fn move2_cli(args: &[String]) -> bool {
             crate::move_engine2::copy::probe_cli(std::path::Path::new(dir));
         } else {
             println!("用法：--bench-probe <目录>");
+        }
+        return true;
+    }
+    // 删除探针：不删任何用户文件，只建一个 16 字节小文件再删，
+    // 用来回答「这个盘到底删不删得动」。打扫之前想知道值不值得等，就跑它。
+    if has(args, "--probe-delete") {
+        let dirs = bench::positional_after(args, "--probe-delete", 8);
+        if dirs.is_empty() {
+            println!("用法：--probe-delete <目录> [目录…]");
+            return true;
+        }
+        for dir in dirs {
+            let path = std::path::PathBuf::from(&dir);
+            if !path.is_dir() {
+                println!("{dir} 跳过：不是目录");
+                continue;
+            }
+            match crate::file_cleanup::probe_volume_delete(&path) {
+                Ok(()) => println!("{dir} 删除正常"),
+                Err(why) => println!("{dir} 删除无效：{why}"),
+            }
         }
         return true;
     }

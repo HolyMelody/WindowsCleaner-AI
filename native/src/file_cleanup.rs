@@ -34,6 +34,55 @@ pub(crate) fn record_locked(path: &Path) {
     }
 }
 
+/// 删除被「吞掉」的计数与全局闸门。
+///
+/// 现象：`remove_file` 返回 Ok，文件原地不动，空间也不归还。不是权限（那是 os error 5）
+/// 也不是占用（那是 32），是卷级删除被过滤器/删除保护类软件拦下后直接回成功。
+/// 本机 E 盘就是这个状态：200 个文件「删完」，一个没少。
+static SWALLOWED: AtomicU64 = AtomicU64::new(0);
+static DELETE_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn delete_blocked() -> bool {
+    DELETE_BLOCKED.load(Ordering::Relaxed)
+}
+
+/// 一批里成功删掉的第一件再问一次「你还在吗」。
+/// 一次 stat 换一个判断，比事后发现几万件全是假成功划算得多。
+fn detect_swallowed(path: &Path) {
+    if fs::symlink_metadata(path).is_err() {
+        return;
+    }
+    let seen = SWALLOWED.fetch_add(1, Ordering::Relaxed) + 1;
+    if seen >= 3 {
+        DELETE_BLOCKED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 删除探针：建一个 16 字节文件、删掉、再看它还在不在。
+///
+/// 为什么值得多这几次系统调用：有一类卷把删除吞掉，跑清理只会把时间耗在几万个
+/// 「假成功」上，收尾再报一堆「跳过」——用户看到的就是「删了半天，全部跳过」。
+/// 探针写不进去（比如系统目录没有写权限）时不作判断，免得误封一个正常的盘。
+pub(crate) fn probe_volume_delete(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(format!(".dustless-probe-{}", std::process::id()));
+    if fs::write(&probe, b"0123456789abcdef").is_err() {
+        return Ok(());
+    }
+    let removed = fs::remove_file(&probe);
+    let survived = probe.exists();
+    let _ = fs::remove_file(&probe);
+    match removed {
+        Ok(()) if survived => Err("删除调用返回成功，但文件还在原地".to_string()),
+        Ok(()) => Ok(()),
+        Err(error) => Err(format!("删除探针失败：{error}")),
+    }
+}
+
+fn volume_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.get(..2).unwrap_or("?").to_uppercase()
+}
+
 pub(crate) fn locked_sample() -> Vec<String> {
     LOCKED_SAMPLE
         .lock()
@@ -738,9 +787,42 @@ impl CleanupPlan {
         if roots.is_empty() {
             return CleanResult::new();
         }
+        // 动手之前先问一句「这个盘真的删得掉吗」。宁可多三次系统调用，
+        // 也不要让用户在「假成功」上熬到结束才发现什么都没删。
+        SWALLOWED.store(0, Ordering::Relaxed);
+        DELETE_BLOCKED.store(false, Ordering::Relaxed);
+        let mut result = CleanResult::new();
+        let mut usable: Vec<PathBuf> = Vec::new();
+        let mut probed: Vec<String> = Vec::new();
+        let mut blocked: Vec<String> = Vec::new();
+        for root in roots {
+            let volume = volume_key(&root);
+            if !probed.contains(&volume) {
+                probed.push(volume.clone());
+                if let Err(why) = probe_volume_delete(&root) {
+                    blocked.push(volume.clone());
+                    let mut note = format!(
+                        "{volume} 整盘跳过：{why}——这个盘上删除无效（多半是删除保护/过滤器拦截），清了也是白熬时间"
+                    );
+                    // 回收站目录权限坏了会删不动但报 os error 5，这里直接给可复制的修复命令
+                    if root.to_string_lossy().contains("$Recycle.Bin") {
+                        note.push_str(&format!("。{}", crate::clean::bin_repair_hint(&volume)));
+                    }
+                    result.add_error(note);
+                    continue;
+                }
+            }
+            if blocked.contains(&volume) {
+                continue;
+            }
+            usable.push(root);
+        }
+        if usable.is_empty() {
+            return result;
+        }
         let queue = WorkQueue {
             state: Mutex::new(QueueState {
-                pending: roots.into_iter().map(Job::Directory).collect(),
+                pending: usable.into_iter().map(Job::Directory).collect(),
                 active: 0,
             }),
             ready: Condvar::new(),
@@ -756,7 +838,6 @@ impl CleanupPlan {
                     .unwrap_or(2)
             })
             .clamp(1, MAX_WORKERS);
-        let mut result = CleanResult::new();
         let mut directories = Vec::new();
         std::thread::scope(|scope| {
             let mut tasks = Vec::new();
@@ -766,6 +847,10 @@ impl CleanupPlan {
                     let mut partial = CleanResult::new();
                     let mut directories = Vec::new();
                     while let Some(job) = queue.next() {
+                        // 已经确认「删了等于没删」，就别再一件件白试了
+                        if DELETE_BLOCKED.load(Ordering::Relaxed) {
+                            break;
+                        }
                         // Always releases the active job, including during a worker panic.
                         let _active = ActiveJob(queue);
                         match job {
@@ -809,6 +894,11 @@ impl CleanupPlan {
                 }
             }
         });
+        if DELETE_BLOCKED.load(Ordering::Relaxed) {
+            result.add_error(
+                "删除无效：删除调用返回成功但文件仍在原地（卷级删除被拦截），本次已提前中止，别再重试".into(),
+            );
+        }
         // remove_dir does not scan contents. Parents are removed only after children
         // and all file jobs have finished, so locked files remain safely in place.
         directories.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
@@ -1088,6 +1178,8 @@ fn delete_batch(
     let mut landed: Vec<(PathBuf, u64)> = Vec::new();
     // 日志先攒在局部 Vec 里，整批结束才锁一次全局表。逐件写盘会把 3.1 ms/件 变成几十毫秒。
     let mut journal: Vec<crate::cleanlog::Item> = Vec::with_capacity(list.len());
+    // 每批只抽第一件做「真删掉了吗」的复核：一次 stat 换一次判断，够了。
+    let mut checked = false;
     for (path, size) in list {
         let t_check = Instant::now();
         let skip = crate::config::excluded(path);
@@ -1104,6 +1196,10 @@ fn delete_batch(
             add(&STAGES.remove_us, t_del);
             match outcome {
                 Ok(true) => {
+                    if !checked {
+                        checked = true;
+                        detect_swallowed(path);
+                    }
                     partial.add_freed(*size); // 清单由 delete_sized 自己记
                     journal.push(journal_item(path, *size, channel, true, String::new()));
                     deleted(path, *size);
@@ -1125,6 +1221,10 @@ fn delete_batch(
         add(&STAGES.remove_us, t_del);
         match outcome {
             Ok(()) => {
+                if !checked {
+                    checked = true;
+                    detect_swallowed(path);
+                }
                 partial.add_freed(*size);
                 landed.push((path.clone(), *size));
                 journal.push(journal_item(path, *size, channel, true, String::new()));
