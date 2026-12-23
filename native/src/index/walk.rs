@@ -13,57 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 
-use crate::health::util;
 use crate::move_engine2::index::{Agg, IndexStats, Mode, VolumeIndex};
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn FindFirstFileExW(
-        name: *const u16,
-        level: u32,
-        data: *mut Win32FindData,
-        search_op: u32,
-        filter: *mut std::ffi::c_void,
-        flags: u32,
-    ) -> *mut std::ffi::c_void;
-    fn FindNextFileW(handle: *mut std::ffi::c_void, data: *mut Win32FindData) -> i32;
-    fn FindClose(handle: *mut std::ffi::c_void) -> i32;
-    fn GetLastError() -> u32;
-}
-
-#[repr(C)]
-struct Win32FindData {
-    attrs: u32,
-    creation: [u32; 2],
-    access: [u32; 2],
-    write: [u32; 2],
-    size_high: u32,
-    size_low: u32,
-    reserved0: u32,
-    reserved1: u32,
-    name: [u16; 260],
-    alt_name: [u16; 14],
-}
-
-impl Default for Win32FindData {
-    fn default() -> Self {
-        Win32FindData {
-            attrs: 0,
-            creation: [0; 2],
-            access: [0; 2],
-            write: [0; 2],
-            size_high: 0,
-            size_low: 0,
-            reserved0: 0,
-            reserved1: 0,
-            name: [0; 260],
-            alt_name: [0; 14],
-        }
-    }
-}
-
-const FIND_FIRST_EX_LARGE_FETCH: u32 = 0x2;
-const FIND_EX_INFO_BASIC: u32 = 1;
 const ATTR_DIR: u32 = 0x10;
 const ATTR_REPARSE: u32 = 0x400;
 
@@ -103,76 +54,48 @@ impl Queue {
     }
 }
 
-fn read_dir_into(
-    dir: &Path,
-    sink: &mut Vec<(String, u64, u32)>,
-    queue: &Queue,
-    reparse: &AtomicU64,
-) -> Result<u32, u32> {
-    let pattern = util::long_path(&dir.join("*"));
-    let wide = util::wide(&pattern.to_string_lossy());
-    let mut data = Box::new(Win32FindData::default());
-    let mut handle = unsafe {
-        FindFirstFileExW(
-            wide.as_ptr(),
-            FIND_EX_INFO_BASIC,
-            &mut *data,
-            0,
-            std::ptr::null_mut(),
-            FIND_FIRST_EX_LARGE_FETCH,
-        )
+/// 一个目录的直接子项汇总。名字只用来拼子目录路径，文件不建字符串——
+/// 之前每件文件都 `char::from_u32` + `String`，70 万件就是 70 万次分配，
+/// 纯属白花时间。
+struct Listing {
+    files: u64,
+    dirs: u64,
+    bytes: u64,
+}
+
+fn is_dot(name: &[u16]) -> bool {
+    name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16]
+}
+
+fn read_dir_into(dir: &Path, queue: &Queue, reparse: &AtomicU64) -> Result<Listing, u32> {
+    let mut listing = Listing {
+        files: 0,
+        dirs: 0,
+        bytes: 0,
     };
-    if handle.is_null() || handle as isize == -1 {
-        // ERROR_NOT_SUPPORTED / ERROR_INVALID_PARAMETER：有些卷（含部分沙箱、
-        // 网络盘、U 盘的文件系统）不认 LARGE_FETCH。退一步不带这个标志，
-        // 慢一点，但要能列出东西。
-        let err = unsafe { GetLastError() };
-        if err == 50 || err == 87 {
-            handle = unsafe {
-                FindFirstFileExW(
-                    wide.as_ptr(),
-                    FIND_EX_INFO_BASIC,
-                    &mut *data,
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
+    // 走 scan 的批式枚举（NtQueryDirectoryFile，一次 64 KB 取回几百条）。
+    // 之前用 FindNextFileW，一条一次系统调用，70 万件就是 70 万次往返。
+    crate::scan::for_each_entry(dir, |name, attrs, size| {
+        if is_dot(name) {
+            return;
         }
-    }
-    if handle.is_null() || handle as isize == -1 {
-        // 打不开就是打不开：计进失败数，别当成空目录混进汇总
-        return Err(unsafe { GetLastError() });
-    }
-    let mut entries = 0u32;
-    loop {
-        let attrs = data.attrs;
-        let name: String = data
-            .name
-            .iter()
-            .take_while(|c| **c != 0)
-            .map(|c| char::from_u32(*c as u32).unwrap_or('?'))
-            .collect();
-        if name != "." && name != ".." {
-            entries += 1;
-            if attrs & ATTR_DIR != 0 {
-                if attrs & ATTR_REPARSE != 0 {
-                    reparse.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    queue.push(dir.join(&name));
-                    sink.push((name, 0, 0));
-                }
+        if attrs & ATTR_DIR != 0 {
+            listing.dirs += 1;
+            if attrs & ATTR_REPARSE != 0 {
+                reparse.fetch_add(1, Ordering::Relaxed);
             } else {
-                let size = ((data.size_high as u64) << 32) | data.size_low as u64;
-                sink.push((name, size, 1));
+                use std::os::windows::ffi::OsStringExt;
+                let mut child = dir.to_path_buf();
+                child.push(std::ffi::OsString::from_wide(name));
+                queue.push(child);
             }
+        } else {
+            listing.files += 1;
+            listing.bytes += size;
         }
-        if unsafe { FindNextFileW(handle, &mut *data) } == 0 {
-            break;
-        }
-    }
-    unsafe { FindClose(handle) };
-    Ok(entries)
+    })
+    .map_err(|error| error.raw_os_error().unwrap_or(0) as u32)?;
+    Ok(listing)
 }
 
 pub fn read_volume(letter: char, root: &str) -> Result<VolumeIndex, String> {
@@ -195,21 +118,22 @@ pub fn read_volume(letter: char, root: &str) -> Result<VolumeIndex, String> {
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
-                let mut sink: Vec<(String, u64, u32)> = Vec::new();
                 while let Some(dir) = q.pop() {
-                    sink.clear();
-                    if let Err(code) = read_dir_into(&dir, &mut sink, &q, &reparse) {
-                        errors.fetch_add(1, Ordering::Relaxed);
-                        let _ = first_err.compare_exchange(0, code as u64, Ordering::Relaxed, Ordering::Relaxed);
-                    }
                     let mut agg = Agg::default();
-                    for (name, size, is_file) in sink.iter() {
-                        let _ = name;
-                        if *is_file == 1 {
-                            agg.bytes += *size;
-                            agg.files += 1;
-                        } else {
-                            agg.dirs += 1;
+                    match read_dir_into(&dir, &q, &reparse) {
+                        Ok(listing) => {
+                            agg.files = listing.files as u32;
+                            agg.dirs = listing.dirs as u32;
+                            agg.bytes = listing.bytes;
+                        }
+                        Err(code) => {
+                            errors.fetch_add(1, Ordering::Relaxed);
+                            let _ = first_err.compare_exchange(
+                                0,
+                                code as u64,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            );
                         }
                     }
                     {
@@ -311,13 +235,9 @@ mod tests {
             active: AtomicU64::new(0),
             closed: AtomicBool::new(false),
         };
-        let mut sink = Vec::new();
-        let listed = read_dir_into(&dir, &mut sink, &q, &AtomicU64::new(0));
-        assert!(listed.is_ok(), "目录打不开：{listed:?}");
-        assert!(
-            sink.iter().any(|(name, _, is_file)| name == "probe.txt" && *is_file == 1),
-            "读到的条目是 {sink:?}"
-        );
+        let listing = read_dir_into(&dir, &q, &AtomicU64::new(0));
+        let listing = listing.expect("目录打不开");
+        assert!(listing.files >= 1, "文件数：{}", listing.files);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
