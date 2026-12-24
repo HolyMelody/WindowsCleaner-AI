@@ -1,4 +1,4 @@
-# disk-guard.ps1 —— 通宵守卫：按阈值清盘，防"盘满把其他 agent 卡死"
+﻿# disk-guard.ps1 —— 通宵守卫：按阈值清盘，防"盘满把其他 agent 卡死"
 # 规则（都是可回退的临时物，不含任何仓库/数据）：
 #   C < 12 GB：清 %TEMP% 里 1 小时前的残留、Doubao 缓存、C:\tmp 下的 cdp 临时目录、Edge/Chrome ServiceWorker
 #   D < 15 GB：清 D:\Download 下我们自己的 zz-* 测试夹具（只认这个前缀）

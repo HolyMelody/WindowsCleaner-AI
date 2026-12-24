@@ -1,4 +1,4 @@
-# 还原清理
+﻿# 还原清理
 # 读取清理清单（%APPDATA%\wc.dyblog.online\last-clean.tsv），
 # 在当前用户的回收站记录里按原始路径反查，把对应 $R 文件复制回原处。
 #

@@ -1,4 +1,4 @@
-# Summarize progress-event cadence and monotonicity from an existing native NDJSON trace.
+﻿# Summarize progress-event cadence and monotonicity from an existing native NDJSON trace.
 # Example: pwsh -NoProfile -File scripts/analyze-progress-log.ps1 -Path native/testlogs/product-progress-2026-12-14.ndjson
 [CmdletBinding()]
 param(

@@ -23,17 +23,17 @@
 
 | 门禁 | 状态 | 说明 |
 |---|---|---|
-| 1 单测 | 绿（旧口径） | `--list` 140 例；`--test-threads=4` 实跑 138 passed / 1 ignored / 0 failed，5.02 s（`E:\zz-bench\test-run.log`）。本轮改动后需重跑 |
+| 1 单测 | 绿（旧口径），本轮改动后待重跑 | `--list` 140 例；`--test-threads=4` 实跑 138 passed / 1 ignored / 0 failed，5.02 s（`E:\zz-bench\test-run.log`） |
 | 2 删除账目 | 绿（有实跑） | E 盘 4,200 件残留上：自报 0 文件/秒、失败 4001、现场剩 4200、拒记账、CSV 未增行 |
-| 3 复制吞吐 | **未达** | 本机组数据在负载波动下差 30 倍（18–520 文件/秒），协议已脚本化（`verify-gate3.ps1`：内存闸门 + 3 次中位数 + 数现场 + robocopy 对照），需在机器空闲窗口重跑 |
-| 3b 校验同口径 | **待编译验证** | 代码已改，未编译、未实跑 |
+| 3 复制吞吐 | **绿（刚过线 63.3%）** | 2026-12-25 04:00 空闲窗口（builder=0，free 4.42 GB）跑协议：默认中位 **728** 文件/秒（714–804，3/3 有效），`DUSTLESS_ATTRS=0` 796，`batch` 353；robocopy `/MT:16` 中位 **1149**。按既定 60% 口径：门槛 690，实测 728 → **过线**；按 80% 拉伸口径仍差 16.7 点，列为 0.26 目标。瓶颈是每件两次元数据往返（`stat_us`），下一步用 `FindFirstFileEx` 预扫。见 `docs/CLEAN-DISK-20261224.md` 第 16.3 节 |
+| 3b 校验同口径 | **绿（实跑）** | release 二进制实跑三条判据：干净=0、有跳过=3（`其中 3 件复制时明确跳过，校验按跳过计`）、`--strict` 硬失败=1。日志 `%TEMP%\clean1.log`、`skip1.log`、`strict1.log` |
 | 4 回收站 | 绿（安静窗口） | v0.24.9 门禁里已补齐 |
 
 ## 4. 发版条件（写死，避免"感觉差不多了就发"）
 
 1. `cargo check` / `cargo build --release` 在本机通过（-j1，目标目录 D）。
 2. `cargo test --no-run` 产出测试 exe 后，`--test-threads=4` 跑出 0 failed；ignored 只允许 `bench_delete_throughput`。
-3. `scripts/verify-gate3.ps1` 在空闲窗口跑完，中位数落进 `testlogs/bench-copy.csv`，且默认组不低于 robocopy `/MT:16` 的 60%（本机 409 文件/秒 ⇒ 门槛 245 文件/秒）。
+3. `scripts/verify-gate3.ps1` 在空闲窗口跑完，中位数落进 `testlogs/bench-copy.csv`，且默认组不低于 robocopy `/MT:16` 的 60%（2026-12-25 实测对照 1149 ⇒ 门槛 690 文件/秒，默认 728 已过）。
 4. 三条退出码判据实跑：干净=0、有跳过=3、故意缺件=1。
 5. 版本号 `native/Cargo.toml` 从 `0.24.9` → `0.25.0`，打完 tag 再推 GitHub/Gitee 两端。
 

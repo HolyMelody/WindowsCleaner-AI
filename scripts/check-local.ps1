@@ -1,4 +1,4 @@
-# 快速类型检查（不产出二进制，比全量 build 快）
+﻿# 快速类型检查（不产出二进制，比全量 build 快）
 # 用法: pwsh -File scripts\check-local.ps1 [-Extra "cargo test --lib -- --nocapture"]
 param([string]$Extra = '')
 

@@ -1,4 +1,4 @@
-# Dustless ships the native Rust + Slint desktop application.
+﻿# Dustless ships the native Rust + Slint desktop application.
 param([switch]$LegacyTauri)
 if (-not $LegacyTauri) {
   & (Join-Path $PSScriptRoot 'native-dev.ps1') -Action release

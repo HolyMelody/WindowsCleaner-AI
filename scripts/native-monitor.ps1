@@ -1,4 +1,4 @@
-# native-monitor.ps1 —— Windows 原生监控原语实测（1060 次采样，零外部依赖）
+﻿# native-monitor.ps1 —— Windows 原生监控原语实测（1060 次采样，零外部依赖）
 # 判据：能不能用 Windows 自带计数把「删不掉 / 卡在 IO / 抖内存」讲清楚，
 #       并且开销小到能 1 秒级常驻。
 # 用法：pwsh -NoProfile -File scripts\native-monitor.ps1 -ProcessId <pid> -Seconds 60 [-Drive C]

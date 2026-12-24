@@ -1,4 +1,4 @@
-# Candidate assumptions: baseline 02e32cc; A0's current metadata/preview contract.
+﻿# Candidate assumptions: baseline 02e32cc; A0's current metadata/preview contract.
 # Adjacent <exe stem>.build.json uses schema_version 1. Hash/size verify bytes only;
 # source_commit is a before-build declaration, not proof of executable provenance.
 # Existing preview fixtures cannot prove production failure/recovery behavior.

@@ -39,3 +39,7 @@ fonts-src/
 release/*.exe
 
 native/src/testlogs/
+
+# 本机 E 卷删文件会静默失败（详见 docs/OVERNIGHT-20261224.md 6.5.1），
+# 探针文件删不掉就留在原地，别让它污染提交
+_probe-del-*

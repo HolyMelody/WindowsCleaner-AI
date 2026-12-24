@@ -40,6 +40,23 @@
 - 人为造 3 件读不动的源文件（先 `icacls` 去掉读权限）→ 退出码 `3`，输出里出现"跳过 3 条"且校验不再把它们算成 3 处不一致。
 - 目标目录故意少一件、且源侧没被记跳过 → 退出码 `1`，错误串里是"目标缺文件"。
 
+**跳过语义的夹具已经造好**（00:55，放在 D 盘，因为 E 盘删不动）：
+
+```
+D:\Download\zz-skipfix   20 件 × 2 KB，其中 f03.bin / f11.bin / f17.bin 已 deny 读
+```
+
+明早两条命令（用 release 二进制）：
+
+```
+D:\zz-bench-target\release\omnisweep-native.exe --bench-copy D:\Download\zz-skipfix D:\Download\zz-skipdst --verify size
+echo %errorlevel%    期望 3；输出里应看到「跳过 3 条」与「其中 3 件复制时明确跳过，校验按跳过计」
+D:\zz-bench-target\release\omnisweep-native.exe --bench-copy D:\Download\zz-copyfix  D:\Download\zz-copydst --verify size
+echo %errorlevel%    期望 0（2,000 件全部搬到位，无跳过）
+```
+
+测完解锁再删，否则夹具删不掉：`icacls D:\Download\zz-skipfix\f03.bin /remove:d %USERNAME%`（三件各来一次）。
+
 ## 3. 明早要跑的两个门禁
 
 ### 门禁 3-A：复制性能协议（本机负载下必须按协议，不许单次报数）

@@ -1700,7 +1700,7 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
                     c3.files.fetch_add(1, Ordering::Relaxed);
                     c3.bytes.fetch_add(t.size, Ordering::Relaxed);
                     let Ok(dmeta) = std::fs::metadata(util::long_path(&t.to)) else {
-                        if sk3.as_ref().map(|s| s.contains(&t.from)).unwrap_or(false) {
+                        if matches!(sk3.as_ref(), Some(s) if s.contains(&t.from)) {
                             c3.skipped_ok.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
@@ -1798,7 +1798,7 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.is_dir() {
                     if !util::is_dir(&to) {
-                        if skips_arc.as_ref().map(|s| s.contains(&from)).unwrap_or(false) {
+                        if matches!(skips_arc.as_ref(), Some(s) if s.contains(&from)) {
                             counters.skipped_ok.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }

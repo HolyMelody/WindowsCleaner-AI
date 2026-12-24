@@ -1,4 +1,4 @@
-# Keep the executable and its exact source identity reviewable after a build.
+﻿# Keep the executable and its exact source identity reviewable after a build.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Artifact,

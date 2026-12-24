@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$RepoRoot,[switch]$PrepareOnly,[string]$OutDir)
+﻿param([Parameter(Mandatory=$true)][string]$RepoRoot,[switch]$PrepareOnly,[string]$OutDir)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if(-not $IsWindows){throw 'Run on Windows; the source contains Windows-only APIs.'}

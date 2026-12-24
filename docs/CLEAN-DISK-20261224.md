@@ -413,3 +413,72 @@ bench-delete D:\Download\zz-monsweep 档=posix 预估 2000 文件 / 7.8 MB
 
 （Doubao 缓存一轮的逐项数字见本节末尾追加。）
 
+
+
+## 16. 2026-12-25 03:00–04:50 夜间推进：E0507 修复、release 产出、门禁 3 首份可信表
+
+### 16.1 编译链：check 绿 → release 产出 (有据)
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| `cargo check` | exit=0，4m04s，158 warnings | `E:\zz-bench\check2.log` |
+| release 产物 | `D:\zz-bench-target\release\omnisweep-native.exe` | 19,815,936 B，2026-12-25 03:17:14 |
+| SHA-256 | `33836ECA8A5862B36564F1C253DBDD887D04A53BB753A18AC478A57B9C0ADB9A` | `Get-FileHash` |
+| 构建耗时 | `Finished release profile [optimized] target(s) in 26m 30s`，`rel2 exit=0` | `E:\zz-bench\rel2.log` |
+
+修掉的编译错误（`b52bf7e` 那次 `[待验证]` 的真实缺陷）：
+
+```
+copy.rs:1703  -  if sk3.as_ref().map(|s| s.contains(&t.from)).unwrap_or(false) {
+copy.rs:1703  +  if matches!(sk3.as_ref(), Some(s) if s.contains(&t.from)) {
+copy.rs:1801  -  if skips_arc.as_ref().map(|s| s.contains(&from)).unwrap_or(false) {
+copy.rs:1801  +  if matches!(skips_arc.as_ref(), Some(s) if s.contains(&from)) {
+原因：sk3 是 Arc<Option<HashSet<PathBuf>>>，`.as_ref()` 得到 &Option<..>，再 `.map()`
+      会按值移动 Option<HashSet>（E0507）。matches! 按引用匹配，不移动。
+```
+
+### 16.2 三条判据用 release 二进制实跑（全部通过）
+
+| 组 | 夹具 | 命令要点 | 退出码 | 关键输出 |
+|---|---|---|---|---|
+| 干净 | `zz-copyfix` 2,000 件 / 63.5 MB | `--verify size` | **0** | 复制 2000 文件，5606 ms，357 文件/秒；跳过 0 条 |
+| 有跳过 | `zz-skipfix` 20 件（f03/f11/f17 deny 读） | `--verify size` | **3** | 复制 17 文件；`！跳过 3 条`；`其中 3 件复制时明确跳过，校验按跳过计（不算不一致）` |
+| 硬失败 | 同上 | `--verify size --strict` | **1** | `复制失败：3 处复制失败；首条：拒绝访问 (os error 5)` |
+
+日志：`%TEMP%\clean1.log`、`%TEMP%\skip1.log`、`%TEMP%\strict1.log`。
+结论：`[待验证]` 标记的复制口径改动，三条判据全部实测成立，可去标记。
+
+### 16.3 门禁 3 首份可复现表（协议跑、环境空闲、builder=0、free 4.42 GB）
+
+`pwsh -File scripts\verify-gate3.ps1 -Exe D:\zz-bench-target\release\omnisweep-native.exe -Rounds 3`
+
+| 档 | 中位 文件/秒 | 区间 | 有效/总 | 备注 |
+|---|---|---|---|---|
+| A 默认 | **728** | 714–804 | 3/3 | engine copy 2.5–2.8 s（wall 22–25 s，差额是收尾删 2000 件） |
+| C `DUSTLESS_ATTRS=0` | **796** | 691–861 | 3/3 | 只降时间戳/属性权重，+9% |
+| B `DUSTLESS_TIMES=batch` | 353 | 353–381 | 3/3 | 时间戳批处理反而慢一半 |
+| robocopy `/MT:16` 对照 | **1149** | 1014–1208 | 3/3 | 目标事后数现场 2000 件，全部 OK |
+
+比值：默认 728 / 1149 = **63.3%**；attrs0 796 / 1149 = 69.3%。
+**门禁 3 判定：按既定 60% 口径「刚过线」**（门槛 690，实测 728）；按 80% 拉伸口径差 16.7 个百分点，列为 0.26 目标。
+瓶颈方向：`stat_us`（每件元数据往返）在 A/C 组都占大头，C 组仅削弱一处就 +9%，说明
+主因是「每件两次往返（stat + open）」，不是时间戳开关本身。下一步给源码线的具体改法：
+用 `FindFirstFileEx`（`FindExInfoBasic`）一次预扫源目录拿 size/时间，工作线程不再各自 stat。
+
+### 16.4 脚本自身两个缺陷（已修，写进纪律）
+
+1. `-f GB($x)` 在 PowerShell 里不是合法实参形态，必须写成 `-f (GB ($x))`，否则整份脚本
+   ParserError、一条不跑（`verify-gate3.ps1:139` 就是死在这）。
+2. 重复 BOM（`EF BB BF` 出现两次）会让首行 `#` 注释失效，`param()` 被当成表达式，
+   报 `The assignment expression is not valid`。改脚本后必须查 BOM 只有一个。
+3. bench 引擎收尾会 `remove_dir_all` 掉目标，事后数现场必然 -1 → 现场锚点改成回读
+   `testlogs/bench-copy.csv`（纯 ASCII 数字，不受控制台编码影响）。
+
+新纪律：凡用编辑工具改过 `scripts\*.ps1`，提交前跑
+`[System.Management.Automation.Language.Parser]::ParseFile` 语法自检 + BOM 唯一性检查。
+
+### 16.5 为什么 wall 与 copy 差这么多（口径澄清）
+
+wall 22–25 s，engine copy 2.5–2.8 s，差的是引擎收尾删 2,000 件的耗时（D 盘删得动，但
+2,000 件仍要 ~18 s）。所以「文件/秒」只能与 robocopy 的复制阶段比，不能与含删除的墙钟比。
+老账里那些 18–520 的混比数字由此作废，原因记录见 `testlogs/bench-copy-void.txt`。
