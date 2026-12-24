@@ -114,6 +114,11 @@ pub fn copy_cli(args: &[String]) {
     // 复制是不动源的操作，默认宽容：一条读不动的目录不该废掉整份结果。
     // 要复现「严格模式」就加 --strict。
     opts.tolerant = !has(args, "--strict");
+    // 跳过清单收集口：复制阶段记下每条跳过的源路径，校验阶段据此把
+    // 「明确跳过」与「真的没搬」分开，避免「跳过 478 件」被算成 478 处不一致。
+    let sink: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    opts.skip_sink = Some(std::sync::Arc::clone(&sink));
 
     let tag = format!(
         "{}-{}-{}-{}",
@@ -141,7 +146,7 @@ pub fn copy_cli(args: &[String]) {
     let copy_ms = t0.elapsed().as_millis() as u64;
     if let Err(e) = &copy_res {
         println!("  复制失败：{e}");
-        return;
+        std::process::exit(1);
     }
     let vopts = copy::CopyOptions { legacy: false, ..opts.clone() };
     let t1 = Instant::now();
@@ -169,17 +174,35 @@ pub fn copy_cli(args: &[String]) {
             println!("    - {note}");
         }
     }
+    let mut code = 0i32;
     match verify_res {
-        Ok(r) => println!(
-            "  校验 {} 文件 / {}，{} ms，{}（读回 {}，档 {}）",
-            r.files_src,
-            util::human(r.bytes_src),
-            verify_ms,
-            if verify_ms > 0 { util::human(r.bytes_src / (verify_ms as u64).max(1) * 1000) } else { "—".into() },
-            util::human(r.checked_bytes),
-            r.mode
-        ),
-        Err(e) => println!("  校验失败：{e}"),
+        Ok(r) => {
+            println!(
+                "  校验 {} 文件 / {}，{} ms，{}（读回 {}，档 {}）",
+                r.files_src,
+                util::human(r.bytes_src),
+                verify_ms,
+                if verify_ms > 0 { util::human(r.bytes_src / (verify_ms as u64).max(1) * 1000) } else { "—".into() },
+                util::human(r.checked_bytes),
+                r.mode
+            );
+            if r.skipped_ok > 0 {
+                println!("    {}", r.note);
+            }
+            if r.skipped_ok > 0 || stats.skipped > 0 {
+                code = 3;
+            }
+        }
+        Err(e) => {
+            println!("  校验失败：{e}");
+            // 宽容模式下「复制完成、但有跳过、校验把跳过算成缺件」属于「不完整但可解释」，
+            // 按 3 报；严格模式或没有任何跳过记录时才是硬失败 1。
+            code = if opts.tolerant && (stats.skipped > 0 || sink.lock().map(|v| !v.is_empty()).unwrap_or(false)) {
+                3
+            } else {
+                1
+            };
+        }
     }
     print_breakdown(&stats, copy_ms);
     println!("{}", time_sniff(&src_path, &dest, 8));
@@ -219,6 +242,14 @@ pub fn copy_cli(args: &[String]) {
     );
 
     let _ = std::fs::remove_dir_all(util::long_path(&dest));
+
+    // 退出码分层（决策 2 / 2026-12-24）：0 = 干净通过；3 = 完成但有跳过（不完整、可解释）；
+    // 1 = 硬失败。以前一律 0，脚本拿不到「这次到底完整不完整」。
+    println!(
+        "  退出码 {code}（0=干净 / 3=有跳过 / 1=失败），跳过 {} 条",
+        stats.skipped
+    );
+    std::process::exit(code);
 }
 
 /// 把分段计时折算成「占墙钟多少」：worker 段是累加值，除以线程数才是墙钟口径。
@@ -418,7 +449,7 @@ pub fn delete_cli(args: &[String]) {
     let pos = positional_after(args, "--bench-delete", 1);
     let Some(dir) = pos.first() else {
         println!("用法：--bench-delete <目录> --mode recycle|posix|legacy|parallel");
-        return;
+        std::process::exit(2);
     };
     let mode = value_of(args, "--mode")
         .and_then(|v| purge::Mode::parse(&v))
@@ -426,7 +457,7 @@ pub fn delete_cli(args: &[String]) {
     let path = PathBuf::from(dir);
     if !util::exists(&path) {
         println!("不存在：{dir}");
-        return;
+        std::process::exit(2);
     }
     let bytes_hint = util::size_of(&path, 60_000);
     println!(
@@ -439,8 +470,12 @@ pub fn delete_cli(args: &[String]) {
     let t0 = Instant::now();
     let res = purge::delete_tree(&path, mode, None);
     let ms = t0.elapsed().as_millis() as u64;
+    // 退出码要用到的两个现场量：收尾还剩多少件、删失败多少条。
+    let mut left_after = 0u64;
+    let mut failed_after = 0usize;
     match res {
         Ok(r) => {
+            failed_after = r.failed.len();
             let fps = r.files as f64 / (ms.max(1) as f64 / 1000.0);
             println!(
                 "  完成 {} 文件 / {}，失败 {}，{} ms，{:.0} 文件/秒，可恢复={}，去向={}",
@@ -458,12 +493,15 @@ pub fn delete_cli(args: &[String]) {
             // 删除调用说成功，不代表文件真没了：本机 E 盘就是 200 件「删完」一件没少。
             // 这里数一次现场，把这种谎报直接打出来，别让假数字进 CSV。
             let left = count_left(&path, 1_000_000);
+            left_after = left;
             if left > 0 {
                 println!(
                     "  ！实际还剩 {left} 件：删除调用返回成功但文件仍在（卷级删除被拦截），这组不能算删除性能"
                 );
                 println!("  不记账：这组数字拒绝写入 testlogs/bench-delete.csv，先修删除路径再重跑");
-                return;
+                // 退出码 3 = 完成但不完整（有件没删掉）。脚本拿这个码就能判"这组数字不可用"，
+                // 不必再去 grep 输出文字。
+                std::process::exit(3);
             }
             let line = format!(
                 "{},{},{},{},{},{},{},{},{},{},{:.0}\n",
@@ -485,8 +523,16 @@ pub fn delete_cli(args: &[String]) {
                 &line,
             );
         }
-        Err(e) => println!("  失败：{e}"),
+        Err(e) => {
+            println!("  失败：{e}");
+            std::process::exit(1);
+        }
     }
+    // 退出码：0 = 真删干净（现场已空、无失败件）；3 = 完成但不完整。
+    if left_after > 0 || failed_after > 0 {
+        std::process::exit(3);
+    }
+    std::process::exit(0);
 }
 
 /// 规则清理的分段基准：先纯枚举一遍（只数，不匹配不删），再按真实规则清理一遍，
@@ -744,3 +790,4 @@ fn count_left(root: &std::path::Path, budget: u64) -> u64 {
     }
     files
 }
+

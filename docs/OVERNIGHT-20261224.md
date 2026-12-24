@@ -98,7 +98,33 @@ pwsh -NoProfile -File scripts\verify-gate3.ps1 -Exe D:\zz-bench-target\release\o
 5. 提交：代码（`[代码]` 前缀）+ 文档（`[文档]` 前缀），推 `origin`(GitHub) 与 `gitee` 两条远端（push 需 `-c http.proxy=http://127.0.0.1:7890`）。
 6. 把 `docs/CLEAN-DISK-20261224.md` 第 15 节与本文件交叉引用一次，避免两处数字打架。
 
-## 6. 反驳位（写这份文档时我最可能错的地方）
+## 6.5 中途新增的两个硬发现（00:40 前后）
+
+### 6.5.1 E 卷删不动已经打到仓库工作区，不只是测试夹具
+
+三盘同口径探针（同一次循环里写入 1 字节再 `[IO.File]::Delete`，各自 300 ms 后复查）：
+
+| 路径 | 写入 | 删除后仍在 |
+|---|---|---|
+| `E:\My_New\Dustless\_probe-del-e.txt` | True | **True** |
+| `D:\Download\_probe-del-d.txt` | True | False |
+| `C:\tmp\_probe-del-c.txt` | True | False |
+
+后果：`docs\_sec15-tmp.md` 用 `Remove-Item` 与 `cmd del /f /q` 各删一次，两次都"成功返回"，文件都还在。
+也就是说 **仓库放在 E: 上，任何"删文件"的动作都不可信**：临时文件删不掉、构建脚本清不掉自己的探针、下一轮 release 构建会在同一个 `os error 145` 上失败。
+
+处理（不做未经确认的大动作）：
+- 不移动仓库、不改用户选的目录，只把风险写成约束；
+- 备份：`git bundle create D:\backups\Dustless-20261225.bundle --all`，43.3 MB，`git bundle verify` 通过（`The bundle records a complete history`，HEAD `461d55c`）。E 盘真出问题时，D 盘这份 bundle 可以直接 `git clone` 出带全历史的仓库；
+- 建议（留给用户拍板）：把工作仓库迁到 D 或 C，或者在管理员权限下修好 E 卷的删除路径再回 E 上干活。
+
+### 6.5.2 本机编译必须串行且目标目录不能放 E
+
+- `-j8` → `rustc-LLVM ERROR: out of memory`（可用内存只剩约 1 GB：音乐播放器 2.5 GB、豆包 3.4 GB、微信 0.8 GB 常驻）；
+- 目标目录放 E → `proc-macro2` 构建脚本 `Failed to clean up ...out\probe: 目录不是空的。 (os error 145)`，整条构建 `exit=101`；debug 首次构建 rustc 崩 `STATUS_STACK_BUFFER_OVERRUN (0xc0000409)`，崩溃前一行正是 incremental 目录 GC 的同一个 145；
+- 于是今晚流水线固定成：`cargo check -j1`（E 缓存）→ `cargo build --release -j1`（D 目标）→ `cargo test --no-run -j1`。
+
+## 6.6 反驳位（写这份文档时我最可能错的地方）
 
 1. **"退出码 3 的语义"**：我把"有跳过"和"校验不一致但能解释为跳过"都归到 3。若你要求"校验不一致永远不许算 3"，那 `Err` 分支里的宽容判定应当删掉，直接 `1`。
 2. **`skip_sink` 的边界**：我只在 `--bench-copy` 里接了收集口；GUI 那条复制路径（`move_engine2::copy_options`）没接，所以界面上"跳过 478 件"仍可能被算成 478 处不一致。今晚没改，是有意留给源码线，别当成已修好。

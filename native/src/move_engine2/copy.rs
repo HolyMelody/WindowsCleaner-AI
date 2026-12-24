@@ -238,6 +238,10 @@ pub struct CopyOptions {
     /// 继续搬剩下的，而不是整份中止。只给「复制」这类不动源的操作开；
     /// 搬迁（copy 完再删源）不能开——少搬一份就把源删了，属于丢数据。
     pub tolerant: bool,
+    /// 跳过清单收集口：复制时把每条跳过的源路径记进来，校验时用它把
+    /// 「明确跳过」与「真的没搬到」分开算。不给就只计数、不记路径
+    /// （搬迁、known-folder 这类安全路径不需要，也不该被宽容语义影响）。
+    pub skip_sink: Option<Arc<Mutex<Vec<PathBuf>>>>,
 }
 
 impl Default for CopyOptions {
@@ -255,6 +259,7 @@ impl Default for CopyOptions {
             cancel: None,
             legacy: std::env::var("DUSTLESS_COPY").map(|v| v.eq_ignore_ascii_case("legacy")).unwrap_or(false),
             tolerant: false,
+            skip_sink: None,
         }
     }
 }
@@ -343,6 +348,8 @@ struct Counters {
     bytes: AtomicU64,
     skipped: AtomicU64,
     skips: Mutex<Vec<String>>,
+    /// 跳过路径清单（同上，最多 cap 条）。校验阶段读它区分「跳过」与「漏搬」。
+    skip_paths: Option<Arc<Mutex<Vec<PathBuf>>>>,
     dirs: AtomicU64,
     streams: AtomicU64,
     acl_ok: AtomicU64,
@@ -414,6 +421,14 @@ fn note_skip(counters: &Counters, what: &Path, why: impl std::fmt::Display) {
     let mut g = counters.skips.lock().unwrap_or_else(|e| e.into_inner());
     if g.len() < 8 {
         g.push(format!("{}：{why}", what.display()));
+    }
+    drop(g);
+    if let Some(sink) = counters.skip_paths.as_ref() {
+        let mut p = sink.lock().unwrap_or_else(|e| e.into_inner());
+        // 上限二十万条：够覆盖一台机器最坏情况下的跳过量，又不至于把内存吃掉。
+        if p.len() < 200_000 {
+            p.push(what.to_path_buf());
+        }
     }
 }
 
@@ -1158,7 +1173,7 @@ pub fn copy_tree_opts(src: &Path, dst: &Path, stats: &mut CopyStats, opts: &Copy
     if opts.legacy {
         return copy_tree_legacy(src, dst, stats);
     }
-    let counters = Arc::new(Counters::default());
+    let counters = Arc::new(Counters { skip_paths: opts.skip_sink.clone(), ..Counters::default() });
     let cancel = CancelGuard { flag: opts.cancel.clone() };
     let t_begin = std::time::Instant::now();
     let q = Arc::new(TaskQueue {
@@ -1538,6 +1553,8 @@ pub struct VerifyReport {
     pub dirs: u64,
     pub streams: u64,
     pub mismatches: Vec<String>,
+    /// 复制阶段明确跳过、校验时按「跳过」而不是「不一致」计的件数
+    pub skipped_ok: u64,
     pub checked_bytes: u64,
     pub mode: String,
     pub note: String,
@@ -1632,13 +1649,24 @@ struct VCounters {
     dirs: AtomicU64,
     streams: AtomicU64,
     checked: AtomicU64,
+    skipped_ok: AtomicU64,
+}
+
+/// 把复制阶段记下的跳过路径装成集合，供校验区分「明确跳过」与「漏搬」。
+/// 没有收集口（搬迁 / known-folder）时返回 None，那些路径的判定行为保持原样。
+fn skip_set(opts: &CopyOptions) -> Option<std::collections::HashSet<PathBuf>> {
+    opts.skip_sink
+        .as_ref()
+        .map(|sink| sink.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect())
 }
 
 pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<VerifyReport, String> {
     let mut report = VerifyReport::default();
     report.mode = opts.verify.text().to_string();
+    let skips = skip_set(opts);
+    let skips = skips.as_ref();
     if opts.verify == Verify::Size {
-        verify_size(src, dst, &mut report)?;
+        verify_size(src, dst, &mut report, skips)?;
         return finish(report);
     }
 
@@ -1653,12 +1681,14 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
     });
     let workers = opts.workers.max(1);
     let mut walk_err: Option<String> = None;
+    let skips_arc = Arc::new(skips.cloned());
 
     std::thread::scope(|s| {
         for _ in 0..workers {
             let q3 = Arc::clone(&q);
             let c3 = Arc::clone(&counters);
             let m3 = Arc::clone(&mismatches);
+            let sk3 = Arc::clone(&skips_arc);
             let o = opts.clone();
             s.spawn(move || {
                 while let Some(t) = q3.take(false) {
@@ -1670,6 +1700,10 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
                     c3.files.fetch_add(1, Ordering::Relaxed);
                     c3.bytes.fetch_add(t.size, Ordering::Relaxed);
                     let Ok(dmeta) = std::fs::metadata(util::long_path(&t.to)) else {
+                        if sk3.as_ref().map(|s| s.contains(&t.from)).unwrap_or(false) {
+                            c3.skipped_ok.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                         m3.lock().unwrap_or_else(|e| e.into_inner()).push(format!("目标缺文件 {}", t.to.display()));
                         continue;
                     };
@@ -1764,6 +1798,10 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.is_dir() {
                     if !util::is_dir(&to) {
+                        if skips_arc.as_ref().map(|s| s.contains(&from)).unwrap_or(false) {
+                            counters.skipped_ok.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                         mismatches
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -1787,6 +1825,7 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
     report.dirs = counters.dirs.load(Ordering::Relaxed);
     report.streams = counters.streams.load(Ordering::Relaxed);
     report.checked_bytes = counters.checked.load(Ordering::Relaxed);
+    report.skipped_ok = counters.skipped_ok.load(Ordering::Relaxed);
     report.mismatches = errs;
     if let Some(e) = walk_err {
         report.mismatches.push(e);
@@ -1794,7 +1833,12 @@ pub fn verify_tree_opts(src: &Path, dst: &Path, opts: &CopyOptions) -> Result<Ve
     finish(report)
 }
 
-fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), String> {
+fn verify_size(
+    src: &Path,
+    dst: &Path,
+    report: &mut VerifyReport,
+    skips: Option<&std::collections::HashSet<PathBuf>>,
+) -> Result<(), String> {
     // 逐层把「源目录 + 目标目录」各枚举一次，用 DirEntry 自带的长度做比对。
     // 之前是每个文件对目标侧单独 `std::fs::metadata`，10,010 个文件要 10,010 次
     // 完整 stat+路径展开，在开着实时防护的机器上实测 76 s（复制本身只要 10 s），
@@ -1830,7 +1874,13 @@ fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), 
                 match dst_map.get(&name) {
                     Some((_, true)) => stack.push((from, to, depth + 1)),
                     Some(_) => report.mismatches.push(format!("目标不是目录 {}", to.display())),
-                    None => report.mismatches.push(format!("目标缺目录 {}", to.display())),
+                    None => {
+                        if skips.map(|s| s.contains(&from)).unwrap_or(false) {
+                            report.skipped_ok += 1;
+                        } else {
+                            report.mismatches.push(format!("目标缺目录 {}", to.display()));
+                        }
+                    }
                 }
             } else if meta.is_file() {
                 report.files_src += 1;
@@ -1844,7 +1894,13 @@ fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), 
                         }
                     }
                     Some(_) => report.mismatches.push(format!("目标是目录 {}", to.display())),
-                    None => report.mismatches.push(format!("目标缺文件 {}", to.display())),
+                    None => {
+                        if skips.map(|s| s.contains(&from)).unwrap_or(false) {
+                            report.skipped_ok += 1;
+                        } else {
+                            report.mismatches.push(format!("目标缺文件 {}", to.display()));
+                        }
+                    }
                 }
             }
         }
@@ -1852,12 +1908,21 @@ fn verify_size(src: &Path, dst: &Path, report: &mut VerifyReport) -> Result<(), 
     Ok(())
 }
 
-fn finish(report: VerifyReport) -> Result<VerifyReport, String> {
+fn finish(mut report: VerifyReport) -> Result<VerifyReport, String> {
+    let skipped_note = if report.skipped_ok > 0 {
+        report.note = format!(
+            "其中 {} 件复制时明确跳过，校验按跳过计（不算不一致）",
+            report.skipped_ok
+        );
+        format!("；另有 {} 件按跳过计", report.skipped_ok)
+    } else {
+        String::new()
+    };
     if report.mismatches.is_empty() {
         Ok(report)
     } else {
         Err(format!(
-            "校验不通过：{} 处不一致；首条 {}",
+            "校验不通过：{} 处不一致；首条 {}{skipped_note}",
             report.mismatches.len(),
             report.mismatches[0]
         ))
