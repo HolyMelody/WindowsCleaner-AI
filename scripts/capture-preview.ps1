@@ -27,8 +27,11 @@ using System;
 using System.Runtime.InteropServices;
 public class WinShot {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
 }
@@ -64,9 +67,20 @@ $h = $rect.Bottom - $rect.Top
 if ($w -le 0 -or $h -le 0) { throw "bad window rect: ${w}x${h}" }
 Write-Host ("window {0}x{1} at ({2},{3})" -f $w, $h, $rect.Left, $rect.Top)
 
-$bmp = New-Object System.Drawing.Bitmap $w, $h
+# 用客户区（去掉标题栏与边框）截图：按整窗矩形截会把内容整体下移，底边被裁掉几十像素，
+# 会被误读成"按钮被裁"这种假缺陷（本脚本第一版就这么误判过一次）。
+$client = New-Object WinShot+RECT
+[WinShot]::GetClientRect($p.MainWindowHandle, [ref]$client) | Out-Null
+$pt = New-Object WinShot+POINT
+$pt.X = 0; $pt.Y = 0
+[WinShot]::ClientToScreen($p.MainWindowHandle, [ref]$pt) | Out-Null
+$cw = $client.Right - $client.Left
+$ch = $client.Bottom - $client.Top
+Write-Host ("client {0}x{1} at ({2},{3})" -f $cw, $ch, $pt.X, $pt.Y)
+
+$bmp = New-Object System.Drawing.Bitmap $cw, $ch
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+$g.CopyFromScreen($pt.X, $pt.Y, 0, 0, $bmp.Size)
 $dir = Split-Path -Parent $Out
 if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
