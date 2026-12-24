@@ -220,3 +220,79 @@ CSV：`testlogs/bench-copy.csv` 末行 `2026-12-24 07:51:26Z,... 473992 ...`
 **结论四：目标父目录不存在时直接失败。** `E:\zz-bench\rc2` 没有时先报
 `复制失败：建目标目录失败：E:\zz-bench\rc2\bench-engine-install-size-8`，
 不会自建父目录。界面从"选文件夹"进来一般不会遇到，CLI 会。归 P2。
+
+---
+
+## 11. 第三轮 C 盘清理（R3，16:33–16:47）
+
+起点 C 22.14 GB → 终点 **25.15 GB**（今天起点 11.95 GB，累计 +13.2 GB）。
+
+| 项目 | 件数 | 毛释放 | 耗时 |
+|---|---|---|---|
+| `%TEMP%` 超 1 小时残留 | 4,717 | 2,293.6 MB | 304,993 ms（40 件被占） |
+| Doubao `update` 旧更新包 | 3 | 858.9 MB | 396 ms |
+| `C:\tmp`（保留在改的 251） | 21 | 398.3 MB | 117,125 ms |
+| Doubao `Cache` | 3 | 245.3 MB | 25,896 ms |
+| Edge ServiceWorker | 3 | 205.3 MB | 105,695 ms |
+| Doubao `gecko_cache` | 2 | 163.9 MB | 16,479 ms |
+| Doubao `Code Cache` | 3 | 80.9 MB | 61,222 ms |
+| Chrome ServiceWorker | 3 | 72.5 MB | 36,090 ms |
+| Edge/Chrome GPUCache | 10 | 11.2 MB | 656 ms |
+
+毛删 4.33 GB、净增 3.01 GB：差额是这一小时里 Doubao 与会话自己写回来的（笔数可对，字节按盘面为准）。
+
+规律：**几十 MB 的小文件目录仍要 60–105 秒**（Edge ServiceWorker 205 MB/105 秒、Doubao
+Code Cache 81 MB/61 秒），与之前两个 Code Cache 100 秒以上同源——杀软逐文件回调 + 海量小文件，
+与文件总大小无关，与文件个数成正比。
+
+未动：`%LOCALAPPDATA%\Doubao` 主体 7.7 GB（我们自己的客户端数据，含会话与 `.doubao` 工作区）、
+`Windows\Installer` 3.97 GB（卸载/修复用）、`Package Cache` 1.87 GB、`C:\tmp\251`（当天在改）。
+
+---
+
+## 12. E 卷删除静默失效（第四次复现，且已确认在 OS 层）
+
+三盘各建同构夹具（200 目录 × 20 文件 × 1 KB，建夹具耗时 C 10,940 / D 8,298 / E 6,964 ms），
+跑 `--bench-delete <dir> --mode posix|legacy`：
+
+| 盘 | 档 | 墙钟 | 工具自报 | 数现场 |
+|---|---|---|---|---|
+| C | posix | 17,536 ms | 4,000 文件 / 228 文件每秒 | 剩 0，目录已消失 |
+| D | posix | 29,335 ms | 4,000 文件 / 136 文件每秒 | 剩 0，目录已消失 |
+| E | posix | 1,575 ms | 报"完成 4,000 文件 / 2,540 文件每秒"，失败 1（删目录 os error 145） | **剩 4,200 件**，目录仍在 |
+
+工具自带的"数现场"告警正确触发：`！实际还剩 4200 件：删除调用返回成功但文件仍在`。
+
+**这不是 ACL、也不是我们代码的问题**：E 卷上新建的普通探针文件，
+`.NET [IO.File]::Delete` 与 PowerShell `Remove-Item` 都**零异常返回、文件原地不动**（等 5 秒复查仍在）；
+E 卷与 C/D 同为 NTFS、同为本地磁盘。同卷提权后删除正常（第一轮 E 盘清出 9.5 GB 即是证据）。
+结论：**E 卷对当前非管理员会话的删除是"返回成功、物理丢弃"**，任何删除吞吐数字都必须数现场。
+
+本次修的代码（见第 13 节）：兜底路径逐件校验落地、`--bench-delete` 发现"报成功但还在"时拒写 CSV。
+
+`testlogs/bench-delete.csv` 中原有一条 E 盘记录（`2026-12-24 08:50:02Z,...,2540`）已被剔除：
+它把"一件没删"记成了 2,540 文件每秒。
+
+---
+
+## 13. 门禁进展（2026-12-24 晚）
+
+**单测第一次跑绿（有据可查）**：`omnisweep-native` 共 **140 个用例**，
+实跑 **138 passed / 1 ignored / 0 failed / 5.02 s**。ignored 的是 `file_cleanup::bench::bench_delete_throughput`
+（需 `BENCH=1` 才跑，设计如此）。
+
+构建命令（这是唯一在本机能编通的口径，默认 msvc 缺 `link.exe`）：
+
+     $env:CARGO_TARGET_DIR='E:\zz-bench\dustless-target'
+     $env:PATH='E:\app\MinGW\bin;C:\Users\xyh\.cargo\bin;'+$env:PATH
+     cd E:\My_New\Dustless\native
+     rustup run 1.100.1-x86_64-pc-windows-gnu cargo test --no-run     # 26m 12s（首次）
+     E:\zz-bench\dustless-target\debug\build\omnisweep-native\<hash>\out\omnisweep_native-<hash>.exe --test-threads=4
+
+**代码修两处（都在删除层，均有 E 盘实测为驱动）**：
+
+1. `move_engine2/purge.rs` `parallel_delete`：`remove_file` 返回 Ok 后再数一眼现场，
+   文件仍在就计失败、理由写"删除调用返回成功但文件仍在（卷级删除被静默丢弃）"；
+   收尾时若根目录仍在，把剩余件数一起报出来，不再只报一句"目录仍在"。
+2. `move_engine2/bench.rs` `delete_cli`：数现场发现还剩东西时**直接不记账**，
+   打印"这组数字拒绝写入 testlogs/bench-delete.csv"，避免假数进库。

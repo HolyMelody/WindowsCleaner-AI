@@ -111,6 +111,10 @@ pub enum Mode {
     Recycle,
     /// 直接删，不可恢复（POSIX 语义）
     Posix,
+    /// 多线程逐文件删。只在 posix 拿不到句柄时兜底，以及做基准对照：
+    /// 2026-12-24 实测 1 KB 小文件 8 线程 1,141 文件/秒、单线程 remove_dir_all 1,281，
+    /// 多线程在这个场景反而慢，别拿它当默认。
+    Parallel,
     /// 老路：remove_dir_all，只用来做基准对照
     Legacy,
 }
@@ -120,6 +124,7 @@ impl Mode {
         match self {
             Mode::Recycle => "recycle",
             Mode::Posix => "posix",
+            Mode::Parallel => "parallel",
             Mode::Legacy => "legacy",
         }
     }
@@ -127,6 +132,7 @@ impl Mode {
         match text.to_ascii_lowercase().as_str() {
             "recycle" => Some(Mode::Recycle),
             "posix" => Some(Mode::Posix),
+            "parallel" => Some(Mode::Parallel),
             "legacy" => Some(Mode::Legacy),
             _ => None,
         }
@@ -664,10 +670,21 @@ pub fn parallel_delete(path: &Path, cancel: Option<Arc<AtomicBool>>) -> Result<P
                             q.push(p);
                         } else {
                             let size = meta.len();
-                            match std::fs::remove_file(util::long_path(&p)) {
+                            let lp = util::long_path(&p);
+                            match std::fs::remove_file(&lp) {
                                 Ok(()) => {
-                                    files.fetch_add(1, Ordering::Relaxed);
-                                    bytes.fetch_add(size, Ordering::Relaxed);
+                                    // 删除调用返回成功，不等于文件真没了：本机 E 盘整盘静默失效，
+                                    // remove_file/File.Delete/Remove-Item 全都返回成功而文件原地不动。
+                                    // 所以这里自己数一眼现场，数不着才算删掉，否则记成失败。
+                                    if std::fs::metadata(&lp).is_ok() {
+                                        failed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                                            p.display().to_string(),
+                                            "删除调用返回成功但文件仍在（卷级删除被静默丢弃）".into(),
+                                        ));
+                                    } else {
+                                        files.fetch_add(1, Ordering::Relaxed);
+                                        bytes.fetch_add(size, Ordering::Relaxed);
+                                    }
                                 }
                                 Err(e) => failed
                                     .lock()
@@ -714,10 +731,26 @@ pub fn parallel_delete(path: &Path, cancel: Option<Arc<AtomicBool>>) -> Result<P
     }
 
     let mut fails = failed.into_inner().unwrap_or_else(|e| e.into_inner());
-    // 删不掉的文件留在原地，目录自然也删不掉：如实报，不装作删干净
-    let exists = util::exists(path);
-    if exists && fails.is_empty() {
-        fails.push((path.display().to_string(), "目录仍在（可能有文件被占用）".into()));
+    // 删不掉的文件留在原地，目录自然也删不掉：如实报，不装作删干净。
+    // 整棵树派上用场：卷级删除被静默丢弃时，这里数出来的就是「报成功但还在」的真实数量。
+    if util::exists(path) {
+        let mut remaining = 0u64;
+        fn tally(dir: &Path, n: &mut u64) {
+            if let Ok(entries) = std::fs::read_dir(util::long_path(dir)) {
+                for entry in entries.flatten() {
+                    *n += 1;
+                    let p = entry.path();
+                    if util::is_dir(&p) {
+                        tally(&p, n);
+                    }
+                }
+            }
+        }
+        tally(path, &mut remaining);
+        fails.push((
+            path.display().to_string(),
+            format!("目录仍在，剩余 {remaining} 件没有真正删除"),
+        ));
     }
     Ok(PurgeReport {
         mode: "parallel".into(),
@@ -748,6 +781,7 @@ pub fn delete_tree(path: &Path, mode: Mode, cancel: Option<Arc<AtomicBool>>) -> 
                 parallel_delete(path, cancel)?
             }
         },
+        Mode::Parallel => parallel_delete(path, cancel)?,
         Mode::Legacy => {
             let started = std::time::Instant::now();
             let size = util::size_of(path, 60_000);
@@ -779,6 +813,8 @@ mod tests {
     #[test]
     fn mode_parse() {
         assert_eq!(Mode::parse("POSIX"), Some(Mode::Posix));
+        // 用法提示里写着 parallel，解析器却不认，传进去静默落到 posix —— 2026-12-24 修
+        assert_eq!(Mode::parse("parallel"), Some(Mode::Parallel));
         assert_eq!(Mode::parse("x"), None);
     }
 

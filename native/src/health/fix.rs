@@ -486,7 +486,8 @@ fn empty_recycle(fix: &Fix) -> Result<String, String> {
 }
 
 /// 从回收站的 `$I` 侧车文件里读「原始大小」（第 8..16 字节，u64 LE）。
-/// 回收站本来就记着大小，读 16 字节比把每条目遍历一遍便宜六个数量级。
+/// 现在统一引擎走 `clean.rs` 的目录枚举（目录项自带大小），这里留着给别的诊断用。
+#[allow(dead_code)]
 fn sidecar_size(p: &std::path::Path) -> Option<u64> {
     let raw = std::fs::read(p).ok()?;
     if raw.len() < 16 {
@@ -496,7 +497,9 @@ fn sidecar_size(p: &std::path::Path) -> Option<u64> {
 }
 
 /// 多个顶层条目一起删：一次起一批线程，共享一个游标。
-/// 旧代码每条目单线程 + 先 tree_size 再删，在 28 万条的回收站上等于自锁。
+/// 12 月 23 日那版并行删就用它；12 月 24 日实测多线程在小文件删除上反而慢
+/// （1,141 对 1,281 文件/秒），回收站清空改回串行，这里只留作历史与诊断。
+#[allow(dead_code)]
 fn delete_many(items: &[std::path::PathBuf], workers: usize) -> (u64, u64) {
     use std::sync::atomic::{AtomicU64, Ordering};
     let removed = AtomicU64::new(0);
@@ -525,57 +528,28 @@ fn delete_many(items: &[std::path::PathBuf], workers: usize) -> (u64, u64) {
 }
 
 /// 清一卷的回收站桶。返回 (删掉几项, 跳过几项, 字节)。
-/// 抽出来是为了让 `--bench-empty` 能按卷计时、按卷对照系统 API，
-/// 而产品侧走的仍是同一条代码路径。
+///
+/// 这里不再自己实现删除：`--bench-empty` 以前量的是这份代码，而界面清理走的是
+/// `clean::purge_recycle_dir_observed`，两条实现并存，基准数字和产品对不上
+/// （2026-12-24 查出的三处不一致之一）。现在统一交给 `clean::purge_recycle_volume`，
+/// 账目（条目/文件/目录/跳过/前四条原因/耗时）在那一份里出。
 pub fn empty_recycle_in(letter: &str) -> Result<(u64, u64, u64), String> {
-    let sid = current_sid()?;
     let root = PathBuf::from(format!("{letter}\\"));
     if !util::is_fixed_volume(&root) {
         return Err("不是固定卷".into());
     }
-    let bin = PathBuf::from(format!("{letter}\\$Recycle.Bin\\{sid}"));
-    if !bin.is_dir() {
-        return Ok((0, 0, 0));
-    }
-    // 一次读完顶层条目：$R 开头的才是数据本体，$I 开头的只是侧车元数据。
-    // 大小直接取自 $I，不再为每条目遍历子树（12 月 23 日实测：C 盘 285,824 条，
-    // 旧写法跑 17 分钟没删掉一条、也没释放一个字节）。
-    let mut payload: Vec<PathBuf> = Vec::new();
-    let mut sidecars: Vec<PathBuf> = Vec::new();
-    let mut bytes = 0u64;
-    for entry in std::fs::read_dir(util::long_path(&bin)).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy().to_string();
-        if name.eq_ignore_ascii_case("desktop.ini") {
-            continue;
-        }
-        let p = entry.path();
-        if name.starts_with("$I") {
-            if let Some(n) = sidecar_size(&p) {
-                bytes = bytes.saturating_add(n);
-            }
-            sidecars.push(p);
-        } else {
-            payload.push(p);
-        }
-    }
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get().min(12))
-        .unwrap_or(4);
-    let (removed, mut skipped) = delete_many(&payload, workers);
-    let (side_removed, side_skipped) = delete_many(&sidecars, workers);
-    skipped += side_skipped;
-    let _ = std::fs::remove_file(util::long_path(&bin.join("desktop.ini")));
-    // 数据删掉了，侧车没删掉也算「没清干净」，但那一项不计入 285,824 的账
-    let removed_total = removed + side_removed;
-    if removed_total == 0 && skipped > 0 {
+    let out = crate::clean::purge_recycle_volume(&format!("{letter}:\\"), None);
+    if out.removed == 0 && out.skipped > 0 {
         return Err(format!(
-            "一项也没删掉：{skipped} 项被系统拒绝（回收站可能被占用，或当前账户没有删除权限）"
+            "一项也没删掉：{} 条被系统拒绝（首因：{}）",
+            out.skipped,
+            out.reasons.first().cloned().unwrap_or_else(|| "原因没取到".into())
         ));
     }
-    Ok((removed_total, skipped, bytes))
+    Ok((out.removed, out.skipped, out.bytes))
 }
 
+#[allow(dead_code)]
 fn current_sid() -> Result<String, String> {
     // whoami /user 的最后一段就是 SID；不走 WMI，也不猜。
     let Some((code, text)) = util::run("whoami", &["/user", "/fo", "csv", "/nh"]) else {

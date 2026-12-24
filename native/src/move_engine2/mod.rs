@@ -1371,7 +1371,9 @@ pub fn move2_cli(args: &[String]) -> bool {
         },
         Some("purge") => match (rest.first(), value_of(args, "--mode").and_then(|v| purge::Mode::parse(&v))) {
             (Some(path), Some(mode)) => {
-                if mode == purge::Mode::Posix && !has(args, "--i-know-it-is-permanent") {
+                // posix 与 parallel 都是「真删、不可恢复」，同一道闸门都必须过。
+                let permanent = matches!(mode, purge::Mode::Posix | purge::Mode::Parallel);
+                if permanent && !has(args, "--i-know-it-is-permanent") {
                     println!("POSIX 删除不可恢复。要真删请再加 --i-know-it-is-permanent，或用 --mode recycle。");
                 } else {
                     match purge::delete_tree(Path::new(path), mode, None) {
@@ -1388,8 +1390,8 @@ pub fn move2_cli(args: &[String]) -> bool {
                     }
                 }
             }
-            (Some(_), None) => println!("用法：--move2 purge <目录> --mode recycle|posix|legacy"),
-            (None, _) => println!("用法：--move2 purge <目录> --mode recycle|posix|legacy"),
+            (Some(_), None) => println!("用法：--move2 purge <目录> --mode recycle|posix|parallel|legacy"),
+            (None, _) => println!("用法：--move2 purge <目录> --mode recycle|posix|parallel|legacy"),
         },
         Some(other) => println!("未知子命令：{other}。可用：scan check move resume rollback journal target-set targets known known-back browser-cache purge"),
         None => println!("用法：--move2 <scan|check|move|resume|rollback|journal|target-set|targets|known|known-back|browser-cache>"),

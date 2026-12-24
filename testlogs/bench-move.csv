@@ -1,0 +1,10 @@
+ts,from,to,route,files,bytes,ms,micros,ok
+2026-12-22 08:12:01Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-move,copy,10010,989593600,36564,36564395,true
+2026-12-22 08:13:23Z,D:\bench-move,C:\Users\xyh\AppData\Local\Temp\benchb\tree,copy,10010,989593600,78562,78562358,true
+2026-12-22 08:28:31Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-move,copy,10010,989593600,36840,36840991,true
+2026-12-22 08:35:40Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-move,copy,10010,989593600,416,416293,false
+2026-12-22 08:35:43Z,D:\bench-move,C:\Users\xyh\AppData\Local\Temp\benchb\tree,copy,10010,989593600,116,116082,false
+2026-12-22 08:55:37Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\b3,copy,10010,989593600,540,540555,false
+2026-12-22 09:13:13Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\f3,copy,10010,989593600,22837,22837397,true
+2026-12-22 09:14:13Z,D:\f3,C:\Users\xyh\AppData\Local\Temp\benchb\tree,copy,10010,989593600,54847,54847862,true
+2026-12-22 14:20:05Z,D:\t2\tree,C:\Users\xyh\AppData\Local\Temp\benchb\tree,copy,10010,989593600,118343,118343665,true

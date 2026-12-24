@@ -1039,7 +1039,19 @@ fn clean_recycle_bins(
     if is_elevated() {
         for (root, size_before) in &pending {
             hint(&format!("正在清空 {root} 回收站"));
-            let deleted = purge_recycle_dir_observed(root, progress.map(|p| p.as_ref()));
+            let out = purge_recycle_dir_observed(root, progress.map(|p| p.as_ref()));
+            // 先给一句人话：删了多少、跳过多少、第一个原因是什么。用户的原话是
+            // 「删半天、全部跳过、不知道为什么」，所以这句话必须在这里出现。
+            hint(&recycle_report_line(root, &out));
+            result.items_cleaned = result.items_cleaned.saturating_add(out.removed);
+            if out.skipped > 0 {
+                result.add_error(format!(
+                    "{root} 有 {} 条没删掉（首因：{}）",
+                    out.skipped,
+                    out.reasons.first().cloned().unwrap_or_else(|| "原因没取到".into())
+                ));
+            }
+            let deleted = out.bytes;
             let left = recycle_bin_size_of(root);
             result.bytes_freed = result
                 .bytes_freed
@@ -1187,6 +1199,38 @@ pub(crate) fn bin_repair_hint(root: &str) -> String {
     )
 }
 
+/// 一句人话的回收站小结，界面提示与 CLI 共用。
+pub(crate) fn recycle_report_line(root: &str, out: &PurgeOutcome) -> String {
+    use crate::health::util::human;
+    if out.removed == 0 && out.skipped == 0 {
+        // 「一件都没删」有两种完全不同的原因：桶确实空，或者根本没列出来。
+        // 后者以前被写成了前者，看起来像成功 —— 这里必须分开说。
+        return match out.notes.first() {
+            Some(note) => format!("{root} 一件都没删：{note}"),
+            None => format!("{root} 回收站本来就是空的"),
+        };
+    }
+    let per_sec = out.removed as f64 / (out.ms.max(1) as f64 / 1000.0);
+    let mut line = format!(
+        "{root} 已删 {} 条（{} 文件 / {} 目录）· {:.0} 条/秒",
+        out.removed, out.files, out.dirs, per_sec
+    );
+    if out.bytes > 0 {
+        line.push_str(&format!(" · {}", human(out.bytes)));
+    }
+    if out.skipped > 0 {
+        line.push_str(&format!(
+            " · 跳过 {} 条（首因：{}）",
+            out.skipped,
+            out.reasons.first().cloned().unwrap_or_else(|| "原因没取到".into())
+        ));
+    }
+    if let Some(note) = out.notes.first() {
+        line.push_str(&format!(" · 说明：{note}"));
+    }
+    line
+}
+
 /// 提权实例要干的活：把所有固定盘的回收站删干净，返回释放的字节数。
 /// 由 `--clean-recycle <日志路径>` 调用。
 /// 记账走同一套目录遍历的前后差值：回收站里有一堆 `$R` 已经没了、`$I` 还挂着的
@@ -1303,6 +1347,69 @@ pub fn is_elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
+/// 一次回收站清空的完整账。CLI、界面、基准三处共用这一份，不再各算各的：
+/// 以前 `--bench-empty` 量和界面在用的根本不是同一条实现，基准数字对不上产品。
+#[derive(Debug, Default, Clone)]
+pub struct PurgeOutcome {
+    /// 条目数：删掉的 `$R` 数据本体 + `$I` 侧车 + 目录，与旧账一致（一项算一条）
+    pub removed: u64,
+    /// 真正删掉的文件数。条目/秒会把每条 `$I` 也算成一项，文件/秒才是磁盘上的活
+    pub files: u64,
+    pub dirs: u64,
+    pub skipped: u64,
+    pub bytes: u64,
+    /// 前 `PURGE_REASON_KEEP` 条跳过原因（路径：原因），再多的只计数不存
+    pub reasons: Vec<String>,
+    /// 过程说明：枚举失败、SID 桶列不出来、桶根不是普通目录 —— 一律记账。
+    /// 2026-12-24 踩过的坑：枚举静默失败被当成「回收站本来就是空的」，
+    /// CLI 打出 0 条 0 ms 还退出 0，看起来像成功。以后任何「看着空」都要先看这里。
+    pub notes: Vec<String>,
+    pub ms: u64,
+}
+
+/// 跳过原因只留前四条：界面上放不下更多，CLI 也没人看第五条之后的同一句话。
+pub const PURGE_REASON_KEEP: usize = 4;
+
+/// 把一次删除失败翻成人话。`os error 5` 是权限，`os error 32` 是被占用，
+/// 这两个占了回收站里失败项的绝大多数，其余原样带出。
+fn skip_reason(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(5) => "拒绝访问（os error 5）".to_string(),
+        Some(32) => "被占用（os error 32）".to_string(),
+        Some(code) => format!("os error {code}"),
+        None => err.to_string(),
+    }
+}
+
+fn note_skip(out: &mut PurgeOutcome, path: &std::path::Path, err: &std::io::Error) {
+    out.skipped += 1;
+    if out.reasons.len() < PURGE_REASON_KEEP {
+        out.reasons.push(format!("{}：{}", path.display(), skip_reason(err)));
+    }
+}
+
+/// 记账一句过程说明（最多留前四条）。用于「枚举/开目录失败」这类不该被当成
+/// 「没有东西可删」的情况。
+fn note_stop(out: &mut PurgeOutcome, note: String) {
+    if out.notes.len() < PURGE_REASON_KEEP {
+        out.notes.push(note);
+    }
+}
+
+/// 回收站里的数据本体是 `$R<id>.<ext>`，`$I<id>.<ext>` 只是侧车元数据。
+/// 逻辑字节只算 `$R`，否则会把侧车的几十字节也算成「释放」。
+fn is_recycle_payload(name: &[u16]) -> bool {
+    name.len() >= 2 && name[0] == b'$' as u16 && name[1] == b'R' as u16
+}
+
+/// 把调用方给的「卷」规整成 `X:\`。只认第一个 ASCII 字母当盘符：
+/// 传 `C`、`C:`、`C:\` 都得到 `C:\`，传 `::` 这种拿不出盘符的返回 `None`。
+fn volume_root_of(root: &str) -> Option<String> {
+    root.chars()
+        .find(|c| c.is_ascii_alphabetic())
+        .map(|c| format!("{}:\\", c.to_ascii_uppercase()))
+}
+
 /// 直接删 `X:\$Recycle.Bin\<SID>\` 下的全部条目，返回真正释放的字节数。
 /// 只在管理员身份下走这条路：普通权限删 `$R` 会被 ACL 挡住。
 ///
@@ -1311,56 +1418,125 @@ pub fn is_elevated() -> bool {
 /// 8 线程约 182 件/秒；这些是单机历史数据，不能代表其他磁盘或系统。
 /// `rd /s /q` 只返回整体退出码，无法指出具体失败项，因此这里保留逐项删除。
 pub(crate) fn purge_recycle_dir(root: &str) -> u64 {
-    purge_recycle_dir_observed(root, None)
+    purge_recycle_dir_observed(root, None).bytes
 }
 
-fn purge_recycle_dir_observed(root: &str, progress: Option<&crate::progress::Progress>) -> u64 {
-    let base = format!("{}$Recycle.Bin", root);
-    let Ok(meta) = std::fs::symlink_metadata(&base) else { return 0 };
-    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 { return 0; }
-    let Ok(sids) = std::fs::read_dir(&base) else {
-        return 0;
-    };
+/// 清一卷的回收站，带完整账：条目/文件/目录/跳过/字节/前四条原因/耗时。
+/// 界面、CLI 的 `--bench-empty`、提权实例都走这一条，不许再各写一份。
+pub(crate) fn purge_recycle_volume(
+    root: &str,
+    progress: Option<&crate::progress::Progress>,
+) -> PurgeOutcome {
+    purge_recycle_dir_observed(root, progress)
+}
 
-    let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-
-    for sid in sids.flatten() {
-        let Ok(meta) = std::fs::symlink_metadata(sid.path()) else { continue };
-        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 { continue; }
-        let Ok(entries) = std::fs::read_dir(sid.path()) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
-            // Never descend into or remove a reparse target from the recycle tree.
-            if meta.file_attributes() & 0x400 != 0 { continue; }
-            if kind.is_dir() {
-                dirs.push(entry.path());
-            } else {
-                // Cache the enumeration size once instead of stat'ing the full list again.
-                // $I contains metadata; only $R payload contributes logical processed bytes.
-                let bytes = if entry.file_name().to_string_lossy().starts_with("$R") {
-                    meta.len()
-                } else { 0 };
-                files.push((entry.path(), bytes));
-            }
+fn purge_recycle_dir_observed(root: &str, progress: Option<&crate::progress::Progress>) -> PurgeOutcome {
+    let started = std::time::Instant::now();
+    let mut out = PurgeOutcome::default();
+    // 只接受「一卷的根」。调用方传 `C`、`C:`、`C:\`、`D:\` 都规整成 `X:\`；
+    // 以前 bench 传了 `C\`（冒号被 trim 掉），拼出 `C\$Recycle.Bin` 这种非法路径，
+    // symlink_metadata 直接 os error 3，函数静默返回 0，CLI 打「回收站本来就是空的」。
+    // 这里自愈并留痕，让同类拼写错误下一次直接现形。
+    let root_norm = match volume_root_of(root) {
+        Some(r) => r,
+        None => {
+            note_stop(&mut out, format!("卷根不像盘符：{root:?}"));
+            out.ms = started.elapsed().as_millis() as u64;
+            return out;
         }
+    };
+    let base = PathBuf::from(format!("{root_norm}$Recycle.Bin"));
+
+    // 枚举一律走 scan::for_each_entry（NtQueryDirectoryFile 批量读），不用
+    // std::fs::read_dir。2026-12-24 的实测教训：换成 read_dir 之后本进程里这一层
+    // 静默返回空，`--bench-empty C:` / `D:` 都打「回收站本来就是空的 / 0 条目 / 0 ms」
+    // 并以退出码 0 结束，而 PowerShell 数到 C 桶 294,406 条、D 桶 20,950 条，
+    // 一段独立探针用同样的 read_dir 也能数到 268,105 个文件 —— 即失败是静默的，
+    // 不是桶真的空。read_dir 那版到处 `let Ok(..) else { continue }`，把枚举失败
+    // 和「目录确实是空的」写成了同一个结果。现在换回 rb-doctor 已在用的批量枚举，
+    // 并且任何一层列不出来都记进 out.notes，绝不再假装空。
+    let base_meta = match std::fs::symlink_metadata(&base) {
+        Ok(m) => m,
+        Err(e) => {
+            note_stop(&mut out, format!("{} 读不到属性：{e}", base.display()));
+            out.ms = started.elapsed().as_millis() as u64;
+            return out;
+        }
+    };
+    if !base_meta.is_dir() || base_meta.file_attributes() & crate::scan::ATTR_REPARSE_POINT != 0 {
+        note_stop(
+            &mut out,
+            format!("{} 不是普通目录（或是指向别处的链接），没进去", base.display()),
+        );
+        out.ms = started.elapsed().as_millis() as u64;
+        return out;
+    }
+
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut sid_count = 0u64;
+
+    let top = crate::scan::for_each_entry(&base, |name, attrs, _size| {
+        if is_scan_dot_entry(name) {
+            return;
+        }
+        if attrs & crate::scan::ATTR_DIRECTORY == 0
+            || attrs & crate::scan::ATTR_REPARSE_POINT != 0
+        {
+            return;
+        }
+        sid_count += 1;
+        let sid = base.join(std::ffi::OsString::from_wide(name));
+        let listed = crate::scan::for_each_entry(&sid, |name, attrs, size| {
+            if is_scan_dot_entry(name) {
+                return;
+            }
+            // 指向别处的链接一律不碰：删链接本身会把目标带走。
+            if attrs & crate::scan::ATTR_REPARSE_POINT != 0 {
+                return;
+            }
+            let path = sid.join(std::ffi::OsString::from_wide(name));
+            if attrs & crate::scan::ATTR_DIRECTORY != 0 {
+                dirs.push(path);
+            } else {
+                let bytes = if is_recycle_payload(name) { size } else { 0 };
+                files.push((path, bytes));
+            }
+        });
+        if let Err(e) = listed {
+            // 别的用户的 SID 桶在非管理员下就是这个结果（os error 5），记账但继续。
+            note_stop(&mut out, format!("{} 列不出来：{e}", sid.display()));
+        }
+    });
+    if let Err(e) = top {
+        note_stop(&mut out, format!("{} 列不出来：{e}", base.display()));
+    }
+    if sid_count == 0 {
+        note_stop(&mut out, format!("{} 下一个可读的 SID 桶都没有", base.display()));
+        out.ms = started.elapsed().as_millis() as u64;
+        return out;
     }
 
     // 回收站里绝大数是平铺的 `$R`/`$I`，一个目录下上万个很常见。
     // 顺序删除避免争抢同一目录的元数据锁，并保留每个条目的成功/失败状态。
-    let (freed, _) = remove_sized_files(&files, progress);
+    // 本机实测（2026-12-24，提权，C 盘 6,000×1KB）：串行逐文件 1,281 文件/秒，
+    // 多线程 1,141 文件/秒 —— 小文件删除是元数据与逐项回调主导，抢锁反而慢，
+    // 所以这里坚持串行，不为「看起来更快」去开线程。
+    remove_sized_files(&files, progress, &mut out);
 
     // 目录（原来整个文件夹被删进回收站的那种）只能自底向上逐个清，数量少，串行够用。
     for dir in dirs {
-        let _ = std::fs::remove_dir_all(&dir);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {
+                out.removed += 1;
+                out.dirs += 1;
+            }
+            Err(e) => note_skip(&mut out, &dir, &e),
+        }
         if let Some(p) = progress { p.tick(&dir, 0); }
     }
-    freed
+    out.ms = started.elapsed().as_millis() as u64;
+    out
 }
 
 /// 删一批文件，返回（成功删除的逻辑字节数, 失败件数）。
@@ -1377,20 +1553,36 @@ pub(crate) fn parallel_remove_files(files: &[std::path::PathBuf]) -> (u64, usize
             .filter(|m| m.file_attributes() & 0x400 == 0)
             .map(|m| m.len()).unwrap_or(0)))
         .collect();
-    remove_sized_files(&sized, None)
+    let mut out = PurgeOutcome::default();
+    remove_sized_files(&sized, None, &mut out);
+    (out.bytes, out.skipped as usize)
 }
 
-fn remove_sized_files(files: &[(PathBuf, u64)], progress: Option<&crate::progress::Progress>) -> (u64, usize) {
-    let mut bytes = 0u64;
-    let mut failed = 0usize;
+/// 删一批文件，把结果记进 `out`，返回成功删除的逻辑字节数。
+///
+/// 故意串行，见调用点旁的实测注记：多线程在小文件删除上只会抢目录锁。
+/// 串行的另一个好处是「哪一件被锁、哪一件没权限」能逐条记下来，`rd /s /q` 只回一个退出码。
+fn remove_sized_files(
+    files: &[(PathBuf, u64)],
+    progress: Option<&crate::progress::Progress>,
+    out: &mut PurgeOutcome,
+) -> u64 {
     for (path, size) in files {
         let removed = match std::fs::remove_file(path) {
-            Ok(()) => { bytes = bytes.saturating_add(*size); *size }
-            Err(_) => { failed += 1; 0 }
+            Ok(()) => {
+                out.bytes = out.bytes.saturating_add(*size);
+                out.removed += 1;
+                out.files += 1;
+                *size
+            }
+            Err(e) => {
+                note_skip(out, path, &e);
+                0
+            }
         };
         if let Some(p) = progress { p.tick(path, removed); }
     }
-    (bytes, failed)
+    out.bytes
 }
 
 /// 目录里所有文件加起来多大。回收站清理使用成功字节与前后差值记账，
@@ -1433,10 +1625,63 @@ mod recycle_progress_tests {
         let missing = fixture.0.join("missing");
         std::fs::write(&success, [1u8; 128]).unwrap();
         let p = crate::progress::Progress::new();
-        let (bytes, failed) = remove_sized_files(&[(success.clone(), 128), (missing, 999)], Some(&p));
-        assert_eq!((bytes, failed), (128, 1));
+        let mut track = PurgeOutcome::default();
+        remove_sized_files(&[(success.clone(), 128), (missing, 999)], Some(&p), &mut track);
+        assert_eq!((track.bytes, track.skipped), (128, 1));
+        assert_eq!(track.removed, 1);
+        assert_eq!(track.reasons.len(), 1, "跳过的原因必须留下，界面/CLI 要能说人话");
         let snap = p.snapshot();
         assert_eq!((snap.done_bytes, snap.done_items), (128, 2));
         assert!(!success.exists());
+    }
+
+    /// 2026-12-24 事故的回归门：跑空是因为枚举失败，不是桶真的空。
+    /// 当时 CLI 打「回收站本来就是空的 / 0 条目 / 0 ms」并以退出码 0 结束，
+    /// 用户看到的是「成功」，实际一件没删。现在两者必须分开说。
+    #[test]
+    fn empty_bucket_and_failed_enumeration_read_differently() {
+        let mut empty = PurgeOutcome::default();
+        empty.ms = 3;
+        assert!(recycle_report_line("C:\\", &empty).contains("本来就是空的"));
+
+        let mut failed = PurgeOutcome::default();
+        failed.ms = 3;
+        note_stop(&mut failed, "C:\\$Recycle.Bin 读不到属性：系统找不到指定的路径。(os error 3)".into());
+        let line = recycle_report_line("C:\\", &failed);
+        assert!(
+            !line.contains("本来就是空的"),
+            "枚举失败绝不能被说成桶是空的：{line}"
+        );
+        assert!(line.contains("一件都没删"), "要说清没删：{line}");
+        assert!(line.contains("os error 3"), "要带上首因：{line}");
+    }
+
+    /// 卷根自愈：`C` / `C:` / `C:\` 都要归到 `C:\`，拿不到盘符就明确拒绝。
+    #[test]
+    fn volume_root_normalizes_letter_only() {
+        assert_eq!(volume_root_of("C").as_deref(), Some("C:\\"));
+        assert_eq!(volume_root_of("c:").as_deref(), Some("C:\\"));
+        assert_eq!(volume_root_of("D:\\").as_deref(), Some("D:\\"));
+        assert_eq!(volume_root_of("E:").as_deref(), Some("E:\\"));
+        assert_eq!(volume_root_of("::"), None);
+    }
+
+    /// 逻辑字节只认 `$R` 数据本体，`$I` 侧车不算。
+    #[test]
+    fn payload_gate_counts_only_dollar_r() {
+        let r: Vec<u16> = "$R1A2B3.pdf".encode_utf16().collect();
+        let i: Vec<u16> = "$I1A2B3.pdf".encode_utf16().collect();
+        assert!(is_recycle_payload(&r));
+        assert!(!is_recycle_payload(&i));
+    }
+
+    /// 拿不到盘符时必须是「记账 + 一件没删」，不能报成功。
+    #[test]
+    fn bad_volume_root_reports_instead_of_succeeding() {
+        let out = purge_recycle_volume("::", None);
+        assert_eq!(out.removed, 0);
+        assert_eq!(out.skipped, 0);
+        assert!(!out.notes.is_empty(), "拒绝的原因必须留下：{:?}", out.notes);
+        assert!(recycle_report_line("::", &out).contains("一件都没删"));
     }
 }

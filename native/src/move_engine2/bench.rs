@@ -458,10 +458,12 @@ pub fn delete_cli(args: &[String]) {
             // 删除调用说成功，不代表文件真没了：本机 E 盘就是 200 件「删完」一件没少。
             // 这里数一次现场，把这种谎报直接打出来，别让假数字进 CSV。
             let left = count_left(&path, 1_000_000);
-            if r.files > 0 && left > 0 {
+            if left > 0 {
                 println!(
                     "  ！实际还剩 {left} 件：删除调用返回成功但文件仍在（卷级删除被拦截），这组不能算删除性能"
                 );
+                println!("  不记账：这组数字拒绝写入 testlogs/bench-delete.csv，先修删除路径再重跑");
+                return;
             }
             let line = format!(
                 "{},{},{},{},{},{},{},{},{},{},{:.0}\n",
@@ -624,24 +626,101 @@ pub fn empty_cli(args: &[String]) {
         if sys { "系统 SHEmptyRecycleBinW" } else { "本实现 并行删（$I 侧车取大小）" }
     );
     let started = Instant::now();
+    let mut files = 0u64;
+    let mut dirs = 0u64;
+    let mut skipped = 0u64;
+    let mut bytes = 0u64;
     if sys {
         let hr = unsafe { empty_via_shell(&format!("{letter}\\")) };
         println!("  返回 {hr:#010x}（0 = S_OK，负数 = HRESULT 失败）");
     } else {
-        match crate::health::fix::empty_recycle_in(&letter) {
-            Ok((removed, skipped, bytes)) => println!(
-                "  删 {removed} 项（跳过 {skipped}），共 {}",
-                util::human(bytes)
-            ),
-            Err(e) => println!("  失败：{e}"),
+        // 走产品那条路（clean::purge_recycle_volume），不再调 health 那一份复刻实现：
+        // 基准量的必须是用户真正在跑的那条代码，否则数字赢了自己也没意义。
+        //
+        // 这里曾经写成 `letter.trim_end_matches(':')` 再拼一个反斜杠，
+        // 得到的根是 `C\`（冒号被 trim 掉了），拼出 `C\$Recycle.Bin` 这个非法路径，
+        // 于是清空 C/D 两盘都打「回收站本来就是空的 / 0 条目 / 0 ms」并以退出码 0 结束。
+        // 2026-12-24 提权实测（日志 rb-empty-c-fix.txt）靠新加的「过程说明」抓到
+        // 「读不到属性：os error 3」，才定位到这里。`letter` 本身就是 `C:`，
+        // 直接拼反斜杠即可。
+        let root = format!("{letter}\\");
+        // 28 万条要跑几分钟，期间一句话都不给就等于用户说的「在那删半天」。
+        // 每 5 秒打一行：已删多少、多少项/秒。
+        let p = crate::progress::Progress::new();
+        p.set_stage(&format!("清空 {root} 回收站"));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (watch, halt) = (p.clone(), stop.clone());
+        let beat = std::thread::spawn(move || {
+            use std::io::Write;
+            while !halt.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                if halt.load(std::sync::atomic::Ordering::Relaxed) { break; }
+                let snap = watch.snapshot();
+                println!(
+                    "  … 已删 {} 项 / {}，{:.0} 项/秒",
+                    snap.done_items,
+                    util::human(snap.done_bytes),
+                    snap.items_per_sec.unwrap_or(0.0)
+                );
+                let _ = std::io::stdout().flush();
+            }
+        });
+        let out = crate::clean::purge_recycle_volume(&root, Some(p.as_ref()));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = beat.join();
+        files = out.files;
+        dirs = out.dirs;
+        skipped = out.skipped;
+        bytes = out.bytes;
+        println!("  {}", crate::clean::recycle_report_line(&root, &out));
+        println!(
+            "  账目：条目 {}（文件 {} + 目录 {}）· 跳过 {} · {} · 墙钟 {} ms",
+            out.removed,
+            out.files,
+            out.dirs,
+            out.skipped,
+            util::human(out.bytes),
+            out.ms
+        );
+        let per_sec = out.removed as f64 / (out.ms.max(1) as f64 / 1000.0);
+        let file_per_sec = out.files as f64 / (out.ms.max(1) as f64 / 1000.0);
+        println!(
+            "  速率：{:.0} 条目/秒 · {:.0} 文件/秒（条目含 $I 侧车，文件才是磁盘上的活）",
+            per_sec, file_per_sec
+        );
+        if out.skipped > 0 {
+            // 「跳过 N 条」必须给前几条原因，否则又是「删半天、全部跳过、不知道为什么」。
+            println!("  跳过原因（最多前 4 条）：");
+            for reason in &out.reasons {
+                println!("    - {reason}");
+            }
+        }
+        if !out.notes.is_empty() {
+            // 枚举失败、SID 桶列不出来这类过程说明必须打出来：
+            // 否则「0 条目 0 ms」会被读成「桶是空的」，实际是根本没列出来。
+            println!("  过程说明：");
+            for note in &out.notes {
+                println!("    - {note}");
+            }
         }
     }
     let ms = started.elapsed().as_millis() as u64;
     println!("  墙钟 {ms} ms");
-    let line = format!("{},{},{},{}\n", now_text(), letter, if sys { "sys" } else { "ours" }, ms);
+    let line = format!(
+        "{},{},{},{},{},{},{},{},{}\n",
+        now_text(),
+        letter,
+        if sys { "sys" } else { "ours" },
+        ms,
+        files,
+        dirs,
+        skipped,
+        bytes,
+        if ms > 0 { (files as f64 * 1000.0 / ms as f64).round() as u64 } else { 0 }
+    );
     csv_append(
         Path::new("testlogs/bench-empty.csv"),
-        "ts,volume,channel,wall_ms\n",
+        "ts,volume,channel,wall_ms,payload_files,dirs,skipped,bytes,payload_files_per_sec\n",
         &line,
     );
 }

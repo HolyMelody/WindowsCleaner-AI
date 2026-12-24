@@ -1,0 +1,5 @@
+ts,dir,mode,files,dirs,bytes,ms,failed,recoverable,one_shot,fps
+2026-12-22 09:17:53Z,D:\f4\rb,posix,10010,51,989593600,106621,0,false,false,94
+2026-12-22 15:58:46Z,D:\$Recycle.Bin\S-1-5-21-2958794054-2723366691-2579871899-1001,posix,0,0,0,204737,248066,false,false,0
+2026-12-24 08:49:22Z,C:\Users\xyh\AppData\Local\Temp\zz-delprobe-c,posix,4000,201,4096000,17536,0,false,false,228
+2026-12-24 08:49:57Z,D:\Download\zz-delprobe-d,posix,4000,201,4096000,29335,0,false,false,136
