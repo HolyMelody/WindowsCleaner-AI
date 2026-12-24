@@ -1,4 +1,11 @@
-# Dustless 0.25.1 发版说明（2026-12-25 05:xx）
+# Dustless 0.25.1 发版说明（2026-12-25 05:15）
+
+产物：`D:\zz-bench-target\release\omnisweep-native.exe` · **19,816,960 B** · sha256
+`28c31e4bfc593eaf39829660bc66d321a796cdcdcdbd39cce9253a4316f65a5a` · 构建 18 min 28 s
+（release，`-j1`，`CARGO_INCREMENTAL=0`，MinGW 1.100.1，目标目录 D）。
+账本 `omnisweep-native.build.json`：`source_commit 8f0360a9…b697`、`source_dirty false`、
+`source_identity_scope before_build`。产物自检 `READY_FOR_MANUAL_GUI_REVIEW`，17/17 通过，
+exit 0，0 warning；二进制内 marker 与 `--ai list` 均报 `0.25.1`。
 
 一句话：**修掉一个会让「默认走回收站」在整条路径上全部拒收的判定 bug**。此前这台机器上
 真跑清理，13 件缩略图缓存 13 件全失败、释放 0 B，退出码 3——报错藏在日志里，界面只显示
@@ -32,6 +39,7 @@ if raw.starts_with(r"\\") { return true; }
 | 修复后（0.25.1 dev） | 新建 4 件 1 MB | exit **0**，`errors: 0`，`items_cleaned: 4`，留下 0 件 |
 | 修复后（0.25.1 dev，复跑） | 3 件 1 MB | exit 0，`processable_bytes: 3145728`，`items_cleaned: 3` |
 | 修复后（0.25.1 dev，复跑） | 2 件 1 MB | exit 0，`processable_bytes: 2097152`，`items_cleaned: 2` |
+| 修复后（**0.25.1 release**，发版产物本体） | 5 件 1 MB | exit 0，`errors: 0`，`items_cleaned: 5`，`processable_bytes: 5242880`，`channel: recycle`，存活 0 件 |
 
 日志证据：`%APPDATA%\wc.dyblog.online\logs\cleanup_20261225_043254.json`（修复前 13 条
 failed）与 `cleanup_20261225_045010.json`（修复后 4 条 `ok:true`、`channel:recycle`）。
