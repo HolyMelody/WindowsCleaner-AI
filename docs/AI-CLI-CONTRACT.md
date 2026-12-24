@@ -1,0 +1,124 @@
+# Dustless 给 AI 调用方的 CLI 契约（`--ai`）
+
+这份文件只写**机器可读那一条线**：`omnisweep-native.exe --ai <verb> [...]`。人用界面、预览、
+bench 都不在这里。所有数字都来自本机实跑，命令附在每节末尾，能照着重跑。
+
+## 1. 调用形状
+
+```
+omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] [--budget-ms N]
+```
+
+- 开关**必须跟在动词后面**。`--ai --dry-run`、`--ai scan --json` 都是参数错，直接 exit 2，
+  并打一行 `{"event":"error","error":"unknown verb: --dry-run"}` 或
+  `{"error":"unexpected argument for scan: --json"}`。
+- `--json` 不是独立开关：`scan` 与 `clean` 的输出天然就是 NDJSON。
+- `--dry-run` 只对 `clean` 合法；`--items` 只对 `clean` 合法；`--budget-ms` 对 `scan` 与
+  `clean` 合法。
+
+## 2. 三个动词
+
+| 动词 | 作用 | 是否动文件 |
+|---|---|---|
+| `list` | 列出所有可清理项（id / label / danger / permanent） | 否 |
+| `scan` | 只量体积，带预算；超预算就截断并标注 | 否 |
+| `clean` | 真删（默认走回收站）；`--dry-run` 时只报 would_free | 是（dry-run 除外） |
+
+`list` 的项 id 有两种形态：内置 id（`user_temp`、`windows_temp`、`browser_cache`、`thumbnails`
+…）与 Winapp2 规则 id（`winapp2:63b834b571af518e` 这种 16 位十六进制）。
+
+实测（0.25.0，本机）：
+
+```
+--ai list   → 一条 JSON，items 数组 130+ 项，verbs ["list","scan","clean"]，version "0.25.0"
+```
+
+## 3. 退出码
+
+| 码 | 含义 | 调用方该怎么办 |
+|---|---|---|
+| 0 | 全清（没有失败、没有跳过） | 记成功 |
+| 2 | 参数错（动词错、开关位置错、开关不认识） | 修命令行，不要重试同一行 |
+| 3 | 部分成功：有跳过（占用 / 拒绝访问 / 回收站满）或有错误 | 看 `done` 里的 `errors`/`skipped_*` 分栏，别当成「什么都没做」 |
+| 4 | 整批都是系统级项 + 当前没提权 + 一件没清 | **提权后原批重跑**，不要换项重试 |
+
+`4` 的判定写死在 `ai_clean_exit_code`：`admin_batch && !is_elevated() && items_cleaned == 0
+&& bytes_freed == 0`。它出现时程序**在动任何目录之前**就退出了，系统目录没被碰过。
+
+## 4. NDJSON 事件
+
+每行一个对象，字段按事件类型：
+
+### `progress`（只有加 `--progress` 才有，约 250 ms 一行）
+
+```
+{"event":"progress","stage":"删除","frac":0.0,"done_items":15,"done_bytes":0,
+ "items_per_sec":59.68,"estimating":true,"total_bytes":7369432,
+ "total_is_lower_bound":true,"t_ms":256}
+```
+
+`total_is_lower_bound: true` 表示分母是预算内的估算，不是精确总量；进度条不该把它当 100%。
+
+### `done`（每次 `clean` 结束必有，一行）
+
+| 字段 | 含义 | 注意 |
+|---|---|---|
+| `freed_bytes` | 盘面实测释放 | **走回收站时必然接近 0**：文件搬进 `$R` 了，空间没释放。这是物理事实，不是失败 |
+| `processable_bytes` | 成功处理的体积（搬进回收站也算） | 与 `freed_bytes` 互补，**不能相加** |
+| `items_cleaned` | 成功处理的件数 | 判断「有没有干活」看这个，不要只看 `freed_bytes` |
+| `channel` | `recycle` / `direct` | 决定了 `freed_bytes` 是否可能非 0 |
+| `errors` | 通用失败件数 | 原因在 `%APPDATA%\wc.dyblog.online\logs\cleanup_*.json` 的 `reason` |
+| `skipped_locked` / `skipped_denied` / `skipped_full` | 占用 / 拒绝访问 / 回收站满 | 有值时 `locked_owners` 会带上持有者 |
+| `elapsed_ms` | 本次耗时 | |
+| `exit_code` | 与进程退出码一致 | 方便只读 stdout 的调用方 |
+
+实测两行（同一台机器，同一规则）：
+
+```
+# 回收站通道，3 件 1 MB，全成功
+{"channel":"recycle","elapsed_ms":81,"errors":0,"event":"done","exit_code":0,
+ "freed_bytes":0,"items_cleaned":3,"locked_owners":[],"processable_bytes":3145728,
+ "skipped_denied":0,"skipped_full":0,"skipped_locked":0,"total_is_lower_bound":false}
+
+# 参数错（开关位置不对）
+{"error":"unknown verb: --dry-run"}
+```
+
+### `error`（参数错或提权不足）
+
+提权不足时是 `{"event":"error","code":4,"reason":"elevation_required",...}`，进程随即 exit 4。
+
+## 5. `scan` 的预算语义
+
+```
+--ai scan [--budget-ms N]
+```
+
+输出带 `budget_ms`、`budget_exhausted`、`confidence`、`basis`。预算内量不完时，`confidence`
+降档、`basis` 说明是被预算截断而不是量完了。实测：400 ms 预算下 `user_temp` 报
+174,708,660 B / 约 2,665 件，`budget_exhausted: true`。
+
+调用方纪律：`budget_exhausted` 为真时，体积只能当**下限**用，不要拿去做「清完能腾出多少」的
+承诺。
+
+## 6. 这次实测改掉的两处（0.25.1）
+
+1. **重写 `path_is_network` 判定**：原来把 `\\?\C:\...`（verbatim 本地路径）当网络路径，
+   导致默认回收站通道在整条路径上拒收——真跑 13 件全失败、`freed_bytes 0`、exit 3。
+   修完同夹具 4/4 成功、exit 0。详见 `docs/CLEAN-DISK-20261224.md` 第 18 节。
+2. **`done` 补 `processable_bytes` / `items_cleaned` / `channel` 三栏**：见第 4 节表格。
+
+## 7. 没做的（别当已有）
+
+- `scan` 不接受 `--json`，`clean` 的 `--dry-run` 之外没有「只报不进回收站」的模式。
+- 没有 `--items all`；要清全部得自己从 `list` 取 id 拼。
+- 没有 offset/分页：`list` 一次全量。
+
+重跑本文所有样例：
+
+```powershell
+$exe = 'D:\zz-bench-target\release\omnisweep-native.exe'
+cmd /c "`"$exe`" --ai list > $env:TEMP\ai-list.log 2>&1"
+cmd /c "`"$exe`" --ai scan --budget-ms 400 > $env:TEMP\ai-scan.log 2>&1"
+cmd /c "`"$exe`" --ai clean --items thumbnails --dry-run > $env:TEMP\ai-dry.log 2>&1"
+```

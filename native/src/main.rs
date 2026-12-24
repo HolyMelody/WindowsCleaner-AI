@@ -2382,9 +2382,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     clean::run(&options)
                 };
                 let exit_code = ai_clean_exit_code(&result, admin_batch);
+                // 走回收站时盘面差是 0：文件只是搬进 $R，没释放。只报 freed_bytes 会让调用方
+                // 以为「一件没清」。所以三栏分开：bytes_processed 是成功处理的体积，
+                // freed_bytes 是盘面实测释放，recycled 说明这批到底走没走回收站。
+                let recycled = crate::config::recycle_enabled();
                 emit_json_line(serde_json::json!({
                     "event": "done",
                     "freed_bytes": result.bytes_freed,
+                    "processable_bytes": result.bytes_processed,
+                    "items_cleaned": result.items_cleaned,
+                    "channel": if recycled { "recycle" } else { "direct" },
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                     "errors": result.errors.len(),
                     "skipped_locked": result.skipped_locked,

@@ -11,10 +11,17 @@ const DRIVE_REMOTE: u32 = 4;
 
 fn path_is_network(path: &Path) -> bool {
     let raw = path.as_os_str().to_string_lossy();
-    if raw.starts_with(r"\\") {
+    // `\\?\C:\...` 只是 verbatim 前缀，仍然是本地盘；只有 `\\?\UNC\srv\share` 与
+    // `\\srv\share` 才是网络。上一版只看前两个反斜杠，把每个经 canonicalize 的路径
+    // 都判成网络并整体拒收——实测缩略图缓存 13 件全被拒、freed 0，就是这个 bug。
+    let text = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if text.starts_with(r"\\") {
         return true;
     }
-    let Some(prefix) = path.components().next() else { return true; };
+    if text.len() >= 4 && text.as_bytes()[..4].eq_ignore_ascii_case(b"UNC\\") {
+        return true;
+    }
+    let Some(prefix) = Path::new(text).components().next() else { return true; };
     let root = format!("{}\\", prefix.as_os_str().to_string_lossy());
     let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
@@ -364,7 +371,7 @@ pub(crate) fn bin_has_room(path: &Path, size: u64) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_with_policy, shell_delete_path};
+    use super::{delete_with_policy, path_is_network, shell_delete_path};
     use std::cell::Cell;
     use std::io;
     use std::path::Path;
@@ -464,5 +471,16 @@ mod tests {
         ));
         assert!(!is_locked(&denied));
         assert!(!is_locked(&io::Error::other("普通失败")));
+    }
+
+    /// 回归：verbatim 前缀 `\\?\C:\...` 是本地路径，不是 UNC。
+    /// 这条错了会让「默认走回收站」在每条 canonicalize 过的路径上整体拒收（freed 0）。
+    #[test]
+    fn verbatim_local_paths_are_not_network() {
+        assert!(!path_is_network(Path::new(r"\\?\C:\users\x\appdata\thumbcache_16.db")));
+        assert!(!path_is_network(Path::new(r"D:\zz-bench\x.log")));
+        assert!(path_is_network(Path::new(r"\\?\UNC\srv\share\a.log")));
+        assert!(path_is_network(Path::new(r"\\srv\share\a.log")));
+        assert!(path_is_network(Path::new(r"\\?\UNC\srv\share\deep\a.log")));
     }
 }

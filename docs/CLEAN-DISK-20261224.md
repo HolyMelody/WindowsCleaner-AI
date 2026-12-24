@@ -527,3 +527,90 @@ mode 0（甲·双鱼，环状太极）后三形态全部生效。
 
 前两稿把这一段标成 05:00–06:40 / 05:30，实际发生在 **04:00–04:30**（`disk-guard.csv` 04:27
 一轮、`Get-Date` 04:28 可对）。两张截图的实际时间在 04:20–04:27 之间。此处更正，不留错时间戳。
+## 18. 真写路径首次实测（05:00–05:10）：一次全失败，修完才成
+
+这一节是本夜唯一动了「删除真实文件」的地方，也是本夜最值钱的一次发现。
+
+### 18.1 现场
+
+用 0.25.0 release 二进制（`D:\zz-bench-target\release\omnisweep-native.exe`，sha256 `4b1cf6f1…`）
+跑 `--ai clean --items thumbnails`（缩略图缓存，规则命中 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db`）：
+
+```
+{"elapsed_ms":24,"errors":13,"event":"done","exit_code":3,"freed_bytes":0,
+ "locked_owners":[],"skipped_denied":0,"skipped_full":0,"skipped_locked":0}
+```
+
+13 件、7.37 MB，24 ms 内全失败，一件没动，退出码 3。这就是「成熟产品」缺的那一环：
+只读路径早跑通了，写路径从来没真跑过。
+
+### 18.2 错误原文从哪来
+
+CLI 只报计数，不报原因。原因在记账日志里：
+`%APPDATA%\wc.dyblog.online\logs\cleanup_20261225_043254.json`，13 条 `ok:false`，`reason`
+全是同一句：
+
+```
+network paths have no guaranteed local recycle bin
+```
+
+本地路径被判成网络路径。
+
+### 18.3 先排除「文件删不掉」这个解释
+
+同批文件用三种方式手工删，全部成功：
+
+- `[IO.File]::Delete(...)`：逐个成功（含 1 MB 的 `thumbcache_256.db`）；
+- `Microsoft.VisualBasic.FileIO.FileSystem::DeleteFile(..., SendToRecycleBin)`：11/11 成功；
+- 资源管理器持有这些 db 并不妨碍回收（explorer pid 9376 在跑）。
+
+所以不是 ACL、不是占用、不是配额，是程序自己的判定。
+
+### 18.4 根因
+
+`native/src/recycle.rs::path_is_network` 原来的写法：
+
+```rust
+let raw = path.as_os_str().to_string_lossy();
+if raw.starts_with(r"\\") { return true; }
+```
+
+枚举出来的路径经 `canonicalize` 后是 verbatim 形式 `\\?\C:\users\...`，也以两个反斜杠
+开头，于是每条本地路径都被判成网络，`send_to_bin` 直接 `Unsupported`，不让 fallback 到
+永久删除（这是有意的安全设计），结果整批拒收。
+
+### 18.5 修法
+
+剥掉 verbatim 前缀再判，只认真正的 UNC：
+
+```rust
+let text = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+if text.starts_with(r"\\") { return true; }
+if text.len() >= 4 && text.as_bytes()[..4].eq_ignore_ascii_case(b"UNC\\") { return true; }
+let Some(prefix) = Path::new(text).components().next() else { return true; };
+```
+
+回归用例：`recycle::tests::verbatim_local_paths_are_not_network`（5 条断言：`\\?\C:\…` 与
+`D:\…` 为本地，`\\?\UNC\srv\…`、`\\srv\…`、深层 UNC 为网络）。
+
+### 18.6 修完真跑（dev 版，同一规则）
+
+| 轮 | 夹具 | 结果 |
+|---|---|---|
+| 1 | 4 件 1 MB（`thumbcache_zztest1..4.db`） | exit 0，`errors 0`，`items_cleaned 4`，存活 0 件 |
+| 2 | 3 件 1 MB | exit 0，`processable_bytes 3145728`，`items_cleaned 3` |
+| 3 | 2 件 1 MB | exit 0，`processable_bytes 2097152`，`items_cleaned 2` |
+
+日志 `cleanup_20261225_045010.json`：4 条 `ok:true`、`channel:recycle`。
+
+### 18.7 顺带修好的第二个问题：`freed_bytes` 骗人
+
+走回收站时盘面差是 0（文件搬进 `$R`，空间没释放，这是物理事实），但 `--ai clean` 只报
+`freed_bytes`，调用方看到 0 会以为「一件没清」。现在 `done` 事件补三栏：
+`processable_bytes`（成功处理体积）、`items_cleaned`（件数）、`channel`（`recycle`/`direct`）。
+
+### 18.8 本节的边界（别拿它当全覆盖）
+
+- 只覆盖回收站通道；`fast_cache` 开启后的 direct 永久删除本轮没跑。
+- 夹具只有 1 MB 小文件；大文件、长路径、跨盘三种情况没覆盖。
+- 「搬进回收站 → 清空回收站 → 真释放」最后一段仍无实测（清空要管理员）。
