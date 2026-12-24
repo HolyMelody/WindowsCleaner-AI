@@ -707,8 +707,9 @@ let Some(prefix) = Path::new(text).components().next() else { return true; };
 | B-times-batch（保 mtime） | 8862 / 5643 / 7250 | 7250 | 276 | 226–354 |
 | C-attrs0（不复制属性） | 2438 / 2555 / 2930 | 2555 | 783 | 683–820 |
 
-对门槛：既定门槛 = robocopy `/MT:16` 中位（1149）× 60% = **690 件/秒**。A-default 中位 749，
-过线 **+8.6%**（749 / 690 = 108.6%）；相对 robocopy 是 **65.2%**，80% 拉伸目标仍未达。
+对门槛：既定门槛 = robocopy `/MT:16` 中位 × 60%。同一次干净复跑的 robocopy 中位是 **1131 件/秒**
+（1077–1235，3/3 有效），门槛即 **678.6 件/秒**；A-default 中位 749，过线 **+10.4%**；
+相对 robocopy 是 **66.2%**（749 / 1131），80% 拉伸目标仍未达。
 
 ### 21.1 这一段的方法论教训
 
@@ -718,5 +719,5 @@ let Some(prefix) = Path::new(text).components().next() else { return true; };
 
 ### 21.2 没动的部分
 
-B-times-batch 中位 276 件/秒（A 的 37%）是设计使然（逐件写回时间戳），本轮不做优化评估；
+B-times-batch 中位 276 件/秒（A 的 37%、robocopy 的 24%）是设计使然（逐件写回时间戳），本轮不做优化评估；
 80% 拉伸目标（919 件/秒）仍未达，方向仍是 `FindFirstFileEx(FindExInfoBasic)` 预扫，代码未改。
