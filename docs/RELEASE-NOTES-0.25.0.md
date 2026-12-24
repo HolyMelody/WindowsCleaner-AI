@@ -23,7 +23,7 @@
 
 | 门禁 | 状态 | 说明 |
 |---|---|---|
-| 1 单测 | 绿（旧口径），本轮改动后待重跑 | `--list` 140 例；`--test-threads=4` 实跑 138 passed / 1 ignored / 0 failed，5.02 s（`E:\zz-bench\test-run.log`） |
+| 1 单测 | 绿（本轮改动后重跑） | 测试 exe `omnisweep_native-723d3f833ca55f36.exe`；`--test-threads=4` 实跑 **138 passed / 0 failed / 1 ignored**，3.93 s，exit=0（`E:\zz-bench\test-run2.log`）；ignored 仍是 `bench_delete_throughput` |
 | 2 删除账目 | 绿（有实跑） | E 盘 4,200 件残留上：自报 0 文件/秒、失败 4001、现场剩 4200、拒记账、CSV 未增行 |
 | 3 复制吞吐 | **绿（刚过线 63.3%）** | 2026-12-25 04:00 空闲窗口（builder=0，free 4.42 GB）跑协议：默认中位 **728** 文件/秒（714–804，3/3 有效），`DUSTLESS_ATTRS=0` 796，`batch` 353；robocopy `/MT:16` 中位 **1149**。按既定 60% 口径：门槛 690，实测 728 → **过线**；按 80% 拉伸口径仍差 16.7 点，列为 0.26 目标。瓶颈是每件两次元数据往返（`stat_us`），下一步用 `FindFirstFileEx` 预扫。见 `docs/CLEAN-DISK-20261224.md` 第 16.3 节 |
 | 3b 校验同口径 | **绿（实跑）** | release 二进制实跑三条判据：干净=0、有跳过=3（`其中 3 件复制时明确跳过，校验按跳过计`）、`--strict` 硬失败=1。日志 `%TEMP%\clean1.log`、`skip1.log`、`strict1.log` |
