@@ -86,3 +86,18 @@ Exception calling "EnumerateFiles" ... "Access to the path 'E:\$Recycle.Bin\S-1-
 1. 所有数字都来自这台 Win10 22H2、单 SSD、8 核 16 GB，夹具只有 1 MB / 2 MB 两种。
 2. 「已还原 9 项」里包含凌晨那批 1 MB 老夹具，不全是本批 2 MB——批次是混的。
 3. 还原成功只核对了「文件存在 + 尺寸一致」，没有逐字节比对内容（夹具本身全零，比对意义有限）。
+
+## 产物身份（release，本机 06:15:05 起构建，18m04s）
+
+| 项 | 值 |
+|---|---|
+| 文件 | `D:\zz-bench-target\release\omnisweep-native.exe` |
+| 字节 | 19,816,448 |
+| sha256 | `0209440d7e36311551938bc1f03e98878863cbb9c3393dd8f83c1696a8e11629` |
+| 构建完成 | 2026-12-25 06:33:06 |
+| 账本 | 同目录 `omnisweep-native.build.json`（`source_commit 54d5791025f3f5b8b580e214af2aab2bffb36027`、`source_dirty false`） |
+| readiness | `READY_FOR_MANUAL_GUI_REVIEW`、exit 0、17 项全 passed、0 warning |
+| release 真跑 | `--ai list` exit 0；3 × 2 MB 缩略图 → exit 0 / `items_cleaned` 3 / `processable_bytes` 6291456 / `recycled_items` 3 / `channel` recycle / 存活 0；清单落盘无 `\\?\`；`restore-clean.ps1` 预演 3 项、真还原 3 项、尺寸 2097152 逐一正确 |
+
+`production_recovery` 这份 readiness 报告里仍写 `NOT_OBSERVED` —— 它说的是「真实生产故障的
+journal 恢复」，本版验证的是「清理→还原」闭环，两者不是同一件事，不改这个字段。
