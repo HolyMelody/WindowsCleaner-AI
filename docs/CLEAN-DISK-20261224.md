@@ -482,3 +482,41 @@ copy.rs:1801  +  if matches!(skips_arc.as_ref(), Some(s) if s.contains(&from)) {
 wall 22–25 s，engine copy 2.5–2.8 s，差的是引擎收尾删 2,000 件的耗时（D 盘删得动，但
 2,000 件仍要 ~18 s）。所以「文件/秒」只能与 robocopy 的复制阶段比，不能与含删除的墙钟比。
 老账里那些 18–520 的混比数字由此作废，原因记录见 `testlogs/bench-copy-void.txt`。
+
+## 17. 2026-12-25 05:00–06:40：v0.25.0 产物落地 + 只读生产路径实测
+
+### 17.1 产物（可回查）
+
+| 项 | 值 |
+|---|---|
+| exe | `D:\zz-bench-target\release\omnisweep-native.exe`，19,815,936 B，2026-12-25 04:19:17 |
+| sha256 | `4b1cf6f141eb123d1bf7d65e484b117407347d2f5dcb2dd35119659584e2b708` |
+| 账本 | 同目录 `omnisweep-native.build.json`（schema 1，profile release，commit `c44096cc8f…ce47`，dirty true） |
+| 自检 | `test-native-ui-readiness.ps1` → `READY_FOR_MANUAL_GUI_REVIEW`，17/17 通过，exit 0 |
+| 版本证据 | 预览界面上 `v0.25.0`（`docs/artifacts/home-preview-v0.25.0.png`） |
+| 界面审查 | `docs/UI-REVIEW-0.25.0.md`（四张 PNG，三条待修 F-001/F-002/F-003） |
+
+### 17.2 只读生产路径实测（真机、真数据、不删任何东西）
+
+| 命令 | exit | 结果 |
+|---|---|---|
+| `--winapp2-report --measure --json` | 0 | `{"measured":true,"total_rules":799,"total_bytes":2634386791,…}`：浏览器组 2,572,075,288 B（59 条命中 / 311 条规则 / 35 条可用），Windows 组 57,435 B（9 条命中），应用组 1,338,038 B，工具组 12,819 B（日志 `E:\zz-bench\winapp2-measure.log`） |
+| `--ai scan` | 0 | 机器可读 JSON，带 `budget_ms/budget_exhausted/confidence/basis`：`user_temp 174,708,660 B / est 2,665 件`，预算 400 ms 到点截断（日志 `E:\zz-bench\ai-scan.log`） |
+| `--ai --dry-run` | 2 | 动词须在前：`{"error":"unknown verb: --dry-run"}`；`--ai scan --json` 同样报 `unexpected argument`。CLI 契约是 `--ai <list|scan|clean>`，JSON 默认开着（这条对写脚本的人是坑，已记） |
+
+结论：**读路径（扫描/量体积/预算截断）在真机上跑得通，数字是真实测量**；写路径（真清理/回滚）
+本夜未跑，标 `NOT_OBSERVED`，留白天有人在场做。
+
+### 17.3 界面缺陷根因（F-001 已定位到代码位置）
+
+`native/ui/disk.slint` 第 410–451 行是「吸底操作条」：62px 纸色底 + 右侧 132×40 的深色
+「损之又损」按钮。它在 `if root.scanned : VerticalLayout` 里作为**最后一个子项**排布，
+列表 `Rectangle` 虽写了 `vertical-stretch: 1; min-height: 0px`，但在 1200×800 逻辑尺寸下整列
+内容仍然超高，条被推出可视区——截图右下那枚被裁的深色圆角块就是它。
+下一步判据（写死）：1200×800 与 1800×1200 两档都必须完整显示该按钮，或整块隐藏，不允许半截。
+
+### 17.4 本夜新增脚本
+
+- `scripts\capture-preview.ps1`：只读预览 → 截窗口 → 关掉。踩过并修掉的坑：150% DPI 下不声明
+  `SetProcessDPIAware` 会让 GetWindowRect 返回逻辑坐标、截图整体偏移并裁掉右边（第一版截到
+  同屏别的浏览器窗口）。
