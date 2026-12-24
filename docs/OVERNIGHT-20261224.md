@@ -55,11 +55,18 @@
 | A 复测 | 23:30 | 231 / 167 | 期间另有构建与音乐播放器 |
 | robocopy `/MT:16` | 23:28 | 409（4,885 ms） | 目标现场 0 件 → **该次被外部终止，作废** |
 
-结论：**这组数不进结论**。协议固定为：
-1. 先记录可用内存（`Win32_OperatingSystem.FreePhysicalMemory`）与 `cargo/rustc` 进程数，非 0 不测；
-2. 每组连跑 3 次，取中位数，同时报 `copy_ms` 与 `verify_ms`；
-3. robocopy 对照必须**数现场**（目标文件数 = 源文件数）才有效；
-4. 全部数字落 `testlogs/bench-copy.csv`，失败/作废的组在文档里标作废原因（不许悄悄丢掉）。
+结论：**这组数不进结论**。协议已写进脚本 `scripts/verify-gate3.ps1`，明早一条命令跑完：
+
+```
+pwsh -NoProfile -File scripts\verify-gate3.ps1 -Exe D:\zz-bench-target\release\omnisweep-native.exe -Rounds 3
+```
+
+脚本内固定了这些闸门（不再靠人记）：
+1. 环境闸门：可用内存 < 3 GB 或有 `cargo/rustc` 在跑 → 直接拒跑（退出码 2），不产出假数；
+2. 每组连跑 3 次取中位数，报区间；组间冷却 20 s 让实时防护追上；
+3. 每条都数现场：目标文件数 < 源文件数 → 该次标 WAR、整组不进中位数；
+4. robocopy `/MT:16` 同一夹具同口径跑，同样数现场；
+5. 作废原因写 `testlogs/bench-copy-void.txt`，有效组写 `testlogs/bench-copy.csv`。
 
 ### 门禁 3-B：E 盘行为的产品化
 
