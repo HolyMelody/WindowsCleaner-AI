@@ -296,3 +296,28 @@ E 卷与 C/D 同为 NTFS、同为本地磁盘。同卷提权后删除正常（�
    收尾时若根目录仍在，把剩余件数一起报出来，不再只报一句"目录仍在"。
 2. `move_engine2/bench.rs` `delete_cli`：数现场发现还剩东西时**直接不记账**，
    打印"这组数字拒绝写入 testlogs/bench-delete.csv"，避免假数进库。
+---
+
+## 14. E 卷删除失效的新受害者：cargo 自己（2026-12-24 21:02）
+
+把 `CARGO_TARGET_DIR` 放在 `E:\zz-bench\dustless-target` 时，**cargo 构建自己失败了**：
+
+    error: failed to run custom build command for `proc-macro2 v1.0.107`
+      Failed to clean up E:\zz-bench\dustless-target\release-fast\build\proc-macro2\dd6f6370d5b0b120\out\probe:
+      目录不是空的。 (os error 145)
+
+这不是依赖或代码的问题，就是第 12 节那条：E 卷上删除返回成功、文件仍在，`probe` 目录清不干净，
+`proc-macro2` 的 build script 就判定失败、整条构建中断。
+
+同一次尝试里还有一条：debug（dev profile）构建的 rustc 以 `0xc0000409 STATUS_STACK_BUFFER_OVERRUN`
+崩掉——当时可用物理内存只剩 0.5–1.2 GB、提交量 29 GB（前一次 LTO 构建把机器压到了换页），
+属于环境内存不足，不是代码错误，记 `NOT_OBSERVED 复现`。
+
+结论（三层，层层能复现）：
+
+1. 产品层：删除必须数现场（已在 `purge.rs` 落实）。
+2. 环境层：**任何工具在 E 卷做删除都会以为是干净的**——探针、PowerShell、.NET、乃至 cargo。
+3. 构建纪律：**`CARGO_TARGET_DIR` 不能放在 E 盘**，改放 `D:\zz-cargo\target`（本轮）。
+
+同样的道理适用于我们自己的产品：界面在 E 盘报"已清理 0 B / 删除成功"，用户看到的是没清。
+所以 E 盘的行为不是测试噪声，是必须写进 UI 的判据：**删除后数现场，数到就报失败并给原因。**
