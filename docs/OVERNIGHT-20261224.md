@@ -147,3 +147,35 @@ pwsh -NoProfile -File scripts\verify-gate3.ps1 -Exe D:\zz-bench-target\release\o
 2. **`skip_sink` 的边界**：我只在 `--bench-copy` 里接了收集口；GUI 那条复制路径（`move_engine2::copy_options`）没接，所以界面上"跳过 478 件"仍可能被算成 478 处不一致。今晚没改，是有意留给源码线，别当成已修好。
 3. **性能数字**：今晚 A 组 520 文件/秒是在 `release-fast`（13:15 的旧二进制）上量的，那个二进制不含删除层修复。复制路径代码与 HEAD 一致，所以性能结论可用、但"含修复的版本性能是否相同"仍未测。
 4. **E 卷**：我把"删除静默失效"的证据链扩到了构建链，但**没有**证明"所有 E 盘写入都不可靠"——只证明了删除与目录清理这一路。别外推。
+
+
+## 7. 断点 04:20 —— v0.25.0 已打标签并推两端（这一段不用重做）
+
+已完成（这一夜）
+- 修 `copy.rs` 两处 E0507，`cargo check`/`cargo build --release` 全绿；release 二进制
+  19,815,936 B，SHA-256 `33836ECA…DB9A`（03:17:14），含删除修复 + 复制跳过清单。
+- 三条判据实跑：0 / 3 / 1（`%TEMP%\clean1.log`、`skip1.log`、`strict1.log`）。
+- 门禁 3 协议跑通并落表：默认 728、attrs0 796、batch 353、robocopy 1149（见 CLEAN-DISK 第 16.3 节）。
+- 单测重跑：138 passed / 0 failed / 1 ignored，3.93 s（`E:\zz-bench\test-run2.log`）。
+- 版本 `0.24.9 → 0.25.0`，提交 `c44096c`，tag `v0.25.0`，origin 与 gitee 均已推送。
+- 提交链：`6a2605d` → `461d55c` → `b52bf7e` → `40ec768`（修复+实测+脚本 BOM）→ `c44096c`（版本与门禁定稿）。
+
+正在跑
+- `0.25.0` release 重建（`D:\zz-bench-target`，日志 `E:\zz-bench\rel-0.25.0.log`）。产出后要把
+  大小/SHA-256 补进 RELEASE-NOTES 与本文档，再提交一次。
+- `scripts/disk-guard.ps1` 仍在守盘（每 10 分钟一轮，阈值 C12/D15/E12 GB，近三轮动作 none）。
+
+下一步（按优先级，给接手的人）
+1. **门禁 3 拉伸到 80%**：A 组 728 已过既定 60% 线，但离 robocopy 的 1149 差 36%。瓶颈在
+   `stat_us`（每件两次元数据往返）。改法：`FindFirstFileEx(FindExInfoBasic)` 预扫源目录，
+   工作线程只 open 一次卡 metadata；改完用同一脚本复测，写成 0.26 的对照表。
+2. **GUI 复制路径接跳过清单**：现在只有 `--bench-copy` 接了 `skip_sink`，界面那条
+   （`move_engine2::copy_options`）默认不宽容所以不产生跳过；一旦界面开宽容，必须同步接，
+   否则"跳过 N 件"仍会被算成 N 处不一致。
+3. **发布动作（未做，标 NOT RUN）**：GitHub/Gitee Release 附件上传需要 token，本夜未执行。
+   要发就把 `D:\zz-bench-target\release\omnisweep-native.exe` 传上去，并把 tag `v0.25.0`
+   关联到 release。
+4. **E 盘删除静默失效**是新证据（探针三盘对照），影响仓库所在卷。是否迁库到 D 或提权修 E，
+   仍留给人拍板；迁移前先 `git bundle` 兜底（`D:\backups\Dustless-20261225.bundle` 已有）。
+5. 需 UAC：pagefile 15.15 GB 挪 E、DISM WinSxS、`E:\zz-bench\rc2` 8.62 GB 残留、
+   `zz-delprobe-e` 4,200 件——这些普通权限删不动，别当失败重试。
