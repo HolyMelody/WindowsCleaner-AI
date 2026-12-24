@@ -8,3 +8,10 @@ ts,src,dst,engine,profile,verify,workers,files,bytes,dirs,streams,copy_ms,verify
 2026-12-22 14:10:50Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\t1\bench-engine-data-full-16,engine,data,full,16,10010,989593600,51,0,25815,60055,85870,388,38.3,6395937,398913,294159,18989857,5956,1257254,359,588060
 2026-12-22 14:20:48Z,D:\bigsrc,D:\bigdst\bench-engine-data-size-16,engine,data,size,16,1,1288490188,1,0,3450,1,3451,0,373.5,1642,0,3,203718,11590,24,0,807
 2026-12-24 07:51:26Z,C:\Windows\System32,E:\zz-bench\rc2\bench-engine-install-size-8,engine,install,size,8,19593,10250860718,1840,0,473992,2142,476134,41,21.6,72263845,9167803,727770,81729550,201718377,127288462,18866,3067806
+2026-12-24 15:23:29Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,3846,263,4109,520,17.3,1352771,131555,284930,1882899,989,182460,1549,1106455
+2026-12-24 15:25:55Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,13515,64,13579,148,4.9,2193137,124007,113987,4882210,703,115553,57,84028
+2026-12-24 15:28:15Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,109746,389,110135,18,0.6,2946678,182787,223420,2835425,679,234653,38,798491
+2026-12-24 15:29:01Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,9535,243,9778,210,7.0,2371880,148864,206104,7967631,1656,149141,36,495500
+2026-12-24 15:32:20Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,5485,367,5852,365,12.1,927978,56784,288849,3644731,1106,534934,116,623669
+2026-12-24 15:34:43Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,11989,237,12226,167,5.6,1184142,66829,323130,10048673,1058,122991,55,714355
+2026-12-24 15:38:54Z,D:\Download\zz-copyfix,D:\Download\zz-copydst\bench-engine-data-size-16,engine,data,size,16,2000,66560000,101,0,8664,64,8728,231,7.7,852007,64753,99036,3810336,1430,4011024,124,102124

@@ -321,3 +321,95 @@ E 卷与 C/D 同为 NTFS、同为本地磁盘。同卷提权后删除正常（�
 
 同样的道理适用于我们自己的产品：界面在 E 盘报"已清理 0 B / 删除成功"，用户看到的是没清。
 所以 E 盘的行为不是测试噪声，是必须写进 UI 的判据：**删除后数现场，数到就报失败并给原因。**
+---
+
+## 14. 下一步：复制性能对照试验（设计，待跑）
+
+目标是把复制从 **41 文件/秒 / 21.6 MB/秒**（System32 19,593 件实测）追到 robocopy 的 50–70%。
+代码里已经有开关，先用同一份二进制做四组对照，不先改代码：
+
+| 组 | 环境变量 | 想验证什么 |
+|---|---|---|
+| A 基线 | 无 | 当前默认行为 |
+| B 属性批量化 | `DUSTLESS_TIMES=batch` | 时间戳攒批能不能吃掉"写元数据"那 43% |
+| C 收尾模式 | `DUSTLESS_TIMES=defer` | 先拷完再统一设时间，是否比逐件设快 |
+| D 不读属性 | `DUSTLESS_ATTRS=0` | "读属性"那 27% 是不是纯空转 |
+
+夹具用 2,000 文件 / 100 目录 / 混合大小（1 KB 与 64 KB 各半），四个组合都跑完再上 System32 复验一次。
+判据：文件/秒与 MB/秒两项都报，且必须"数现场"（目标文件数 = 源文件数），不接受自报数字。
+
+并行的另一处口径问题（决定 2 未落地那半）：`verify_tree_opts` 还没接 skip 清单，
+所以"故意跳过 478 件"仍会被算成 478 处不一致、退出码仍报失败。这条要在 copy 侧一起改。### 15. 删除修复实跑验证 + 监控原语 + E 卷问题已扩散到构建链（23:0x）
+
+#### 15.1 删除层修复：拿到"真失败"的证据（不再是只有单测）
+
+用 `E:\zz-bench\dustless-target\debug\omnisweep-native.exe`（148,207,877 B，2026-12-24 22:17:56，`Finished dev profile in 13m 44s`，编译时 `CARGO_INCREMENTAL=0`）跑 4,200 件残留夹具：
+
+```
+bench-delete E:\zz-bench\zz-delprobe-e 档=posix 预估 4000 文件 / 3.9 MB
+  完成 0 文件 / 0 B，失败 4001，13258 ms，0 文件/秒，可恢复=false，去向=—
+  备注：8 线程逐文件删，兜底路径；删目录失败（E:\zz-bench\zz-delprobe-e\d000）：目录不是空的。 (os error 145)
+  ！实际还剩 4200 件：删除调用返回成功但文件仍在（卷级删除被拦截），这组不能算删除性能
+  不记账：这组数字拒绝写入 testlogs/bench-delete.csv，先修删除路径再重跑
+```
+
+验收三条全部落地：
+1. 不再自报"2540 文件/秒"这种假吞吐 —— 自报 0 文件/秒、失败 4001，与现场一致；
+2. 现场校验生效 —— 工具自己数出"实际还剩 4200 件"，并写明原因"卷级删除被拦截"；
+3. 记账闸门生效 —— `testlogs/bench-delete.csv` 行数 5 → 5，一行没加。
+
+这一格对应决策 2 的后半（"不记账"），从"代码里有"变成"实跑有"。
+
+#### 15.2 D 盘同构夹具复测：2000 件 / 100 目录
+
+```
+bench-delete D:\Download\zz-monsweep 档=posix 预估 2000 文件 / 7.8 MB
+  完成 2000 文件 / 7.8 MB，失败 0，50825 ms，39 文件/秒，可恢复=false，去向=—
+```
+
+现场 `剩余件数=0`，夹具目录消失，CSV 正常增行（`2026-12-24 14:30:03Z,...2000,101,8192000,50825,...,39`）。
+
+注意口径：**这是 debug（未优化）构建的数字**，39 文件/秒不能和之前 release-fast 的 136 / 228 文件/秒相比。性能结论必须只取优化构建。同一夹具建成本身耗时 27,157 ms（2,000 × 4 KB）。
+
+#### 15.3 监控原语：`scripts\native-monitor.ps1`（不引依赖）
+
+用 `GetProcessIoCounters` + `GetProcessMemoryInfo` + `PerformanceCounter("Process","IO Data Bytes/sec")` + `Get-PSDrive`，1 Hz 采样，输出每秒行：
+
+| 列 | 含义 | 来源 |
+|---|---|---|
+| `ioRead`/`ioWrite` | 字节/秒（增量） | `GetProcessIoCounters` 转移计数 |
+| `ioReadOps`/`ioWriteOps` | 次/秒（增量） | 同上操作计数 |
+| `perfIo` | 字节/秒（另一路） | PerformanceCounter，用来交叉校验上面两列 |
+| `wsMB`/`privMB`/`pageFaults` | 工作集 / 私有提交 / 缺页累计 | `GetProcessMemoryInfo` |
+| `cpuPctCore` | 占单核百分比（增量） | `TotalProcessorTime` 差分 |
+| `diskFreeGB` | 目标盘空余 | `Get-PSDrive` |
+
+自测（观测 release 构建的 cargo 进程 6 秒）：`ioOpsSum=87`、`ioReadMB=0.12`、`ioWriteMB=0.01`、`wsDeltaMB=-114.3`、`perfIoMismatchRows=0` —— 脚本可跑通，两路 IO 口径一致。
+
+踩到一个坑并已写进脚本注释：进程 `Path` 属性可能无权读取，用它做筛选会静默筛空。第一次抓 pid 时就是这样绑到了另一条 AI 的 release-fast 进程（pid 25772，15:43 启动），**那 20 秒样本已整份作废**，不进任何结论。
+
+#### 15.4 E 卷删除静默失效，已经打断构建链（新增证据）
+
+- `cargo build --release`（`CARGO_TARGET_DIR=E:\zz-bench\dustless-target`）直接失败 `exit=101`：
+  ```
+  error: failed to run custom build command for `proc-macro2 v1.0.107`
+  Failed to clean up E:\zz-bench\dustless-target\release\build\proc-macro2/e26462b9539f67fc\out\probe: 目录不是空的。 (os error 145)
+  ```
+- debug 首版构建 rustc 崩 `STATUS_STACK_BUFFER_OVERRUN (0xc0000409)`，崩溃前一行正是
+  `failed to garbage collect incremental compilation session directory ... os error 145`。
+- `Remove-Item E:\zz-bench\dustless-target\debug\incremental -Recurse` 之后目录仍在。
+
+**结论（写进产品文档与运维约束）**：E 卷当前不能承载任何"需要删临时目录"的编译/打包工作，`CARGO_TARGET_DIR` 必须落在 D（D 盘删除正常，本轮已用 2,000 件夹具验证）。E 上只放夹具与日志这类"写一次不再删"的东西。
+
+#### 15.5 本轮并行清理（一边跑构建一边清）
+
+| 动作 | 毛删 | 件 | 耗时 | 删不动 |
+|---|---|---|---|---|
+| `%TEMP%` 30 分钟前残留 | 457.1 MB | 568 | 38,314 ms | 43 件 |
+| Doubao `update` / `hot_fix` / `Cache` / `Code Cache` / `GPUCache` / `gecko_cache` | 见下 | — | — | — |
+
+盘面时间线（C 盘空余）：16:47 `25.15` GB → 22:00 `22.42` GB → 23:0x `22.62` GB。
+说明：净额被客户端写回吃掉 —— 清理是真删，但 Doubao/会话同时以同量级写回，**必须按"毛删 vs 净增"两栏记账**，否则会被误读成"清理无效"。
+
+（Doubao 缓存一轮的逐项数字见本节末尾追加。）
+
