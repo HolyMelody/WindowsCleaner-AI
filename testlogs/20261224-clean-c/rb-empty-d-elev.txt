@@ -1,0 +1,5 @@
+=== bench start === 
+bench-empty D: 通道=本实现 并行删（$I 侧车取大小）
+  删 37529 项（跳过 0），共 550.6 MB
+  墙钟 280914 ms
+EXE_EXIT=0 

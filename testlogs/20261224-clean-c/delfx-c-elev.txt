@@ -1,0 +1,16 @@
+
+[11:10:07] 提权状态: True
+[11:10:07] 外部进程: rustc/cargo = 3 个
+[11:10:10] 空余内存 MB: 1811
+[11:10:22] 建夹具 6000 文件，12016 ms（499 文件/秒）
+[11:10:31] 对照 cmd rd /s /q: 8928 ms，672 文件/秒，剩 0 件
+[11:10:49] posix 档退出码 0
+[11:10:49]   bench-delete C:\Users\xyh\AppData\Local\Temp\dustless-delfx 档=posix 预估 6000 文件 / 5.9 MB
+[11:10:49]     完成 6000 文件 / 5.9 MB，失败 0，5258 ms，1141 文件/秒，可恢复=false，去向=—
+[11:10:49]     备注：FileDispositionInfoEx + POSIX_SEMANTICS，深度倒序逐条摘链，簇由 NTFS 后台回收
+[11:11:07] legacy 档退出码 0
+[11:11:07]   bench-delete C:\Users\xyh\AppData\Local\Temp\dustless-delfx 档=legacy 预估 6000 文件 / 5.9 MB
+[11:11:07]     完成 6000 文件 / 5.9 MB，失败 0，4683 ms，1281 文件/秒，可恢复=false，去向=—
+[11:11:07]     备注：remove_dir_all 单线程，只用于基准对照
+[11:11:07] 收尾后剩 0 件（0 才算清干净）
+[11:11:07] === done ===

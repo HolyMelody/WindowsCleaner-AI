@@ -1,0 +1,6 @@
+回收站体检：2 个盘有条目
+  C:\  件=145736  字节=   1.80 GB   删不动（os error 5）
+  D:\  件=9469    字节=   0.44 GB   删不动（os error 5）
+结论：2 个盘异常，清空回收站会「项数降、字节不减」
+  回收站目录权限异常（删除被拒），需管理员修复：takeown /f "C:\$Recycle.Bin" /r /d y 然后 icacls "C:\$Recycle.Bin" /reset /T /C /Q
+  回收站目录权限异常（删除被拒），需管理员修复：takeown /f "D:\$Recycle.Bin" /r /d y 然后 icacls "D:\$Recycle.Bin" /reset /T /C /Q
