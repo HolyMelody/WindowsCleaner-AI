@@ -1,0 +1,10 @@
+ts,src,dst,engine,profile,verify,workers,files,bytes,dirs,streams,copy_ms,verify_ms,total_ms,fps,mbps,produce_us,wait_us,open_us,io_us,meta_us,stat_us,tick_us,finish_us
+2026-12-22 08:14:18Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-copy\bench-engine-data-size-16,engine,data,size,16,10010,989593600,51,0,17667,4253,21920,567,56.0,10138639,645412,294882,14675533,8772,1260281,69,300408
+2026-12-22 08:33:03Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-copy\bench-engine-data-size-16,engine,data,size,16,10010,989593600,51,0,11137,143315,154452,899,88.9,7401974,508008,393975,8682831,7471,866306,52,84311
+2026-12-22 08:34:40Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\bench-copy\bench-engine-data-sample-16,engine,data,sample,16,10010,989593600,51,0,18293,13466,31759,547,54.1,6964387,425161,293526,15543242,7696,635986,51,53512
+2026-12-22 08:53:50Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\b2\bench-engine-data-size-16,engine,data,size,16,10010,989593600,51,0,10203,76027,86230,981,97.0,10002314,1605340,301009,7504218,7471,622207,20,93058
+2026-12-22 09:10:00Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\f1\bench-engine-data-size-16,engine,data,size,16,10010,989593600,51,0,10789,98,10887,928,91.7,5158048,325124,162636,9274520,6536,602395,62,36318
+2026-12-22 09:12:10Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\f2\bench-engine-data-sample-16,engine,data,sample,16,10010,989593600,51,0,9068,10633,19701,1104,109.1,8810686,1448093,310117,6725865,6510,481173,99,45287
+2026-12-22 14:10:50Z,C:\Users\xyh\AppData\Local\Temp\benchb\tree,D:\t1\bench-engine-data-full-16,engine,data,full,16,10010,989593600,51,0,25815,60055,85870,388,38.3,6395937,398913,294159,18989857,5956,1257254,359,588060
+2026-12-22 14:20:48Z,D:\bigsrc,D:\bigdst\bench-engine-data-size-16,engine,data,size,16,1,1288490188,1,0,3450,1,3451,0,373.5,1642,0,3,203718,11590,24,0,807
+2026-12-24 07:51:26Z,C:\Windows\System32,E:\zz-bench\rc2\bench-engine-install-size-8,engine,install,size,8,19593,10250860718,1840,0,473992,2142,476134,41,21.6,72263845,9167803,727770,81729550,201718377,127288462,18866,3067806

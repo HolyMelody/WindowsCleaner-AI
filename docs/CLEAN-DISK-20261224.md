@@ -180,3 +180,43 @@ C 盘的 Temp 不再是构建目录。
 覆盖"删不动→跳过+留原因"、`empty_bucket_and_failed_enumeration_read_differently` 覆盖"枚举失败≠桶空"、
 `volume_root_normalizes_letter_only`、`payload_gate_counts_only_dollar_r`、
 `bad_volume_root_reports_instead_of_succeeding`），P0 里"补删不动的单测"这一项代码已就位。
+
+## 10. 复制宽容实测（补齐 P1 缺的那个数）
+
+命令（产品 exe，8 线程，install 档，只校验大小）：
+
+```
+omnisweep-native.exe --bench-copy "C:\Windows\System32" "E:\zz-bench\rc2" --workers 8 --verify size
+```
+
+| 指标 | Dustless | robocopy 对照（12-23 记录） | 倍数 |
+|---|---|---|---|
+| 墙钟 | **473,992 ms**（7 分 54 秒） | 65,227 ms | **慢 7.3×** |
+| 文件 | 19,593 | 19,526 | — |
+| 数据量 | 10,250,860,718 B（9.55 GB） | 10,245,817,922 B | — |
+| 吞吐 | **41 文件/秒 · 21.6 MB/秒** | ≈157 MB/秒 | — |
+| 跳过 | **478 条，有首 4 条原因** | 0（/R:0 /W:0 遇错即停） | — |
+
+CSV：`testlogs/bench-copy.csv` 末行 `2026-12-24 07:51:26Z,... 473992 ...`
+
+**结论一：宽容复制这条路是对的。** 478 条跳过的首因是人话——
+`catroot2\edbtmp.log：另一个程序正在使用此文件 (os error 32)`、
+`Com\dmp`、`config`、`Configuration` 三条 `拒绝访问 (os error 5)`。
+没提权跑 System32 本来就会撞这些，产品把它们计了数、给了原因，符合决定 2 的要求。
+
+**结论二：慢 7.3 倍的根因是逐文件元数据，不是 IO。** 分段占比：
+元数据 **43%** · 读属性 **27%** · 读写 17% · 生产 15% · 空等 2% · 收尾 1%。
+即 **70% 的墙钟花在"读属性 + 写元数据"上**，真正搬字节只占 17%。
+优化方向明确：批量取属性（一次 FindFirstFile 批量枚举拿到 size/时间/属性，别再 per-file 调）、
+时间戳/属性只在必要时补设（这次实测"系统已设对跳过 19,593 件"，说明补设逻辑本来就是空转，
+却仍然对每个文件做了一轮属性读）。
+
+**结论三：决定 2 的代码缺口被实跑证实了。** 校验报
+`校验不通过：478 处不一致；首条 目标缺文件 ...winevt\Logs\Application.evtx`，
+而 478 正好等于跳过条数——**校验仍在用严格口径，把"故意跳过"的条目算成不一致**。
+按决定 2（校验与跳过清单同口径、跳过不算失败但必须计数），这一处还得改：
+`verify_tree_opts` 要接同一份 skip 清单，退出码按 0/3/1 分层（现在报的是失败）。
+
+**结论四：目标父目录不存在时直接失败。** `E:\zz-bench\rc2` 没有时先报
+`复制失败：建目标目录失败：E:\zz-bench\rc2\bench-engine-install-size-8`，
+不会自建父目录。界面从"选文件夹"进来一般不会遇到，CLI 会。归 P2。
