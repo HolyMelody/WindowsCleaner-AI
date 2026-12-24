@@ -1,0 +1,6 @@
+
+	*EXTRA Dir        -1	C:\$Recycle.Bin\S-1-5-21-2958794054-2723366691-2579871899-1001\$R0002AE670000.temp-archive\
+2026/12/24 00:46:33 ERROR 5 (0x00000005) Deleting Extra Directory C:\$Recycle.Bin\S-1-5-21-2958794054-2723366691-2579871899-1001\$R0002AE670000.temp-archive\
+Access is denied.
+
+

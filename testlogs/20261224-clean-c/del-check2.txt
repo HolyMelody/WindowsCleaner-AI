@@ -1,0 +1,3 @@
+bench-delete C:\Users\xyh\AppData\Local\Temp\dustless-check2 档=posix 预估 4580 文件 / 1.65 GB
+  完成 4580 文件 / 1.65 GB，失败 0，6549 ms，699 文件/秒，可恢复=false，去向=—
+  备注：FileDispositionInfoEx + POSIX_SEMANTICS，深度倒序逐条摘链，簇由 NTFS 后台回收

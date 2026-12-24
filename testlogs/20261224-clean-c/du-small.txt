@@ -1,0 +1,7 @@
+---- "C:\$Recycle.Bin"
+---- "C:\Windows\SoftwareDistribution\Download"
+---- "C:\Windows\Temp"
+---- "C:\Windows\Installer"
+---- "C:\Windows\Logs"
+---- "C:\Users\xyh\AppData\Local\Temp"
+---- "C:\tmp"

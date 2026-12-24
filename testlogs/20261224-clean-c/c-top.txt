@@ -1,0 +1,30 @@
+bench-index 卷 C:
+MFTTOP 186116451653		5
+MFTTOP 97443216762	Users	537
+MFTTOP 30125897689	Windows	1236
+MFTTOP 20540916244	Program Files	38
+MFTTOP 8250639805	ProgramData	353
+MFTTOP 5604598432	System Volume Information	110961
+MFTTOP 3404067392	Program Files (x86)	209
+MFTTOP 1214600766	tmp	100961
+MFTTOP 559362872	kensaku-pilot	1413958
+MFTTOP 151935843	Recovery	535
+MFTTOP 68216052	Python27	1182494
+MFTTOP 21037156	$Extend	11
+MFTTOP 6235087	Temp	725554
+MFTTOP 3166	pcsuite	1486636
+MFTTOP 0	home	1174720
+MFTTOP 0	Documents and Settings	25415
+MFTDBG2 reachable=419643 dirs_total=499433 unreach_dirs=79790 unreach_bytes=21903227334 zero_size_files=327757
+MFTDBG2   unreach frn=1148 name="" subtree=13393531606
+MFTDBG2   unreach frn=705628 name="$RDustless_5138_18f3505c73a4ed64_b08_0" subtree=979237139
+MFTDBG2   unreach frn=822632 name="$RDustless_5138_18f3507975bf97e4_beb_0" subtree=712442507
+MFTDBG2   unreach frn=1159381 name="$RDustless_94f8_18f3c46afbaac74c_1d44_0" subtree=204648511
+MFTDBG2   unreach frn=1018209 name="$RDustless_94f8_18f3c46a933f3544_1c31_0" subtree=204588648
+MFTDBG2   top_files=[(16269881344, 1111), (5603590144, 1389324), (4540334080, 83383), (2096365568, 0), (900591822, 611728)]
+MFTDBG3 all_files_bytes=209574432241 orphan_bytes=1554753254 meta_files=[(8, 0), (13, 0), (12, 0), (7, 8192), (9, 0), (4, 2560), (2, 67108864), (6, 6658176), (14, 0), (1, 4096), (0, 2096365568), (15, 0), (10, 131072), (3, 0)] root_subtree=186116451653
+  索引 2046284 条（499461 目录 / 1546823 文件），173.33 GB，内存约 210.6 MB，21916 ms，模式=index
+  现在用并行遍历跑同一个卷（对照）……
+  遍历 480668 目录 / 1579054 文件，186.24 GB，114128 ms
+  对账：索引 173.33 GB vs 遍历 186.24 GB，差 -6.93%
+  CSV：C:\Users\xyh\AppData\Local\Temp\bx-c-top.csv

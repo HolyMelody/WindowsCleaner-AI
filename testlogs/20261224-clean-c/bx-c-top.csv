@@ -1,0 +1,2 @@
+ts,volume,mode,entries,dirs,files,bytes,index_ms,walk_ms,lookup_avg_us,lookup_worst_us,mem_bytes,walk_dirs,walk_files
+2026-12-23 15:51:39Z,C,index,2046284,499461,1546823,186116451653,21916,114128,5.9,325,220804696,480668,1579054
