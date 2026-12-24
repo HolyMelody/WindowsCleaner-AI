@@ -614,3 +614,50 @@ let Some(prefix) = Path::new(text).components().next() else { return true; };
 - 只覆盖回收站通道；`fast_cache` 开启后的 direct 永久删除本轮没跑。
 - 夹具只有 1 MB 小文件；大文件、长路径、跨盘三种情况没覆盖。
 - 「搬进回收站 → 清空回收站 → 真释放」最后一段仍无实测（清空要管理员）。
+
+## 19. 还原闭环首次跑通（06:00–06:30）：三处缺陷让「能还原」一直是空话
+
+界面上的「恢复清理」（`scripts/restore-clean.ps1`）逻辑是：读清单 `last-clean.tsv` →
+在用户回收站 `$I` 记录里按原路径反查 → 把对应 `$R` 复制回原处。这条路径从来没跑过。
+
+### 19.1 第一次实测：清单 391 条，可还原 0 项
+
+造 4 × 2 MB 夹具到 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_zzrs{1..4}.db`，
+用 0.25.2 release 真清理：exit 0、`items_cleaned 4`、`recycled_items 4`、`channel recycle`、存活 0 件
+——删除这一侧是好的。紧接着 `restore-clean.ps1 -DryRun`：
+
+```
+清单条目：391，时间窗：最近 24 小时
+扫描 477 条记录，可还原 0 项，共 0.0 MB（预览模式，未改动任何文件）
+```
+
+### 19.2 三处独立缺陷（叠在一起才表现为「一条也不认得」）
+
+| # | 位置 | 症状 | 根因 |
+|---|---|---|---|
+| 1 | 脚本清单解析 | `parts[1]` 拿到 `涤除\t\\?\c:\…` | 清单早改成三列「字节\t来源\t路径」，脚本还在 `-split "\t", 2` |
+| 2 | 产侧 `manifest.rs` | 清单里全是 `\\?\C:\…` | 直接 `path.display()`，回收站 `$I` 里写的是 `C:\Users\…` |
+| 3 | 脚本回收站枚举 | 整份脚本抛异常退出 | E 卷 `$Recycle.Bin\<SID>` ACL 拒绝普通用户，未包 try/catch |
+
+### 19.3 修法与验证
+
+- 缺陷 1：改按 `\t` 全切、取最后一列，并保留历史行的 verbatim 归一化。
+- 缺陷 2：`manifest.rs` 新增 `friendly_path`（剥 `\\?\`、`\\?\UNC\` → `\\`），
+  单测 `manifest::tests::verbatim_prefix_is_stripped_from_manifest_paths` 3 条断言。
+- 缺陷 3：逐盘枚举包 try/catch，失败打印 `[跳过] E: 回收站目录不可读…` 后继续下一盘。
+
+| 步 | 结果 |
+|---|---|
+| `-DryRun` | 可还原 9 项 / 13.0 MB |
+| 真还原 | 已还原 9 项 / 13.0 MB，0 跳过 |
+| 回原处核对 | 9 件，尺寸 2097152 / 1048576 逐一正确 |
+| 0.25.3 dev 再跑 | 3 × 1 MB → exit 0 / `items_cleaned` 3 / `recycled_items` 3；清单为 `…涤除\tc:\users\…\thumbcache_zzm1.db`；再还原 3 件全回 |
+
+单测 140 passed / 0 failed / 1 ignored，3.96 s。
+
+### 19.4 这一节没解决的
+
+- direct 通道删掉的没有 `$R`，还原脚本天然无能；界面未提示。
+- 目录级还原（整棵子树一次删）未验证。
+- 逐字节内容比对没做，只核了存在性与尺寸（夹具本身全零）。
+- E 卷回收站不可读是 ACL 事实，不是代码能绕过的；要读得改权限或迁库。

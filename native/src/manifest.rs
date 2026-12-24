@@ -78,9 +78,26 @@ pub(crate) fn record_batch(items: &[(PathBuf, u64)]) {
             .map(|s| s.clone())
             .unwrap_or_else(|_| "涤除".to_string());
         for (path, size) in items {
-            let _ = writeln!(file, "{}\t{}\t{}", size, tag, path.display());
+            let _ = writeln!(file, "{}\t{}\t{}", size, tag, friendly_path(path));
         }
     }
+}
+
+/// 清单里记「人看的那条路径」，不记 `\\?\` 前缀。
+///
+/// 清理时拿到的是 `canonicalize` 出来的 verbatim 形态（`\\?\C:\Users\…`），
+/// 而回收站的 `$I` 记录里写的是 `C:\Users\…`，还原脚本按原路径反查时两串永远对不上，
+/// 于是「能还原」永远是 0 项（2026-12-25 实测：清单 391 条、扫到 477 条 `$I`、匹配 0）。
+/// 这里在落盘前就把前缀剥掉，改为人读形态；`\\?\UNC\srv\share` 还原成 `\\srv\share`。
+fn friendly_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{}", rest);
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    raw.into_owned()
 }
 
 /// 把缓冲里的行落盘。撤销功能在同一进程内读清单，清理结束后必须调一次。
@@ -89,5 +106,30 @@ pub(crate) fn flush() {
         if let Some(file) = guard.as_mut() {
             let _ = file.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly_path;
+    use std::path::Path;
+
+    #[test]
+    fn verbatim_prefix_is_stripped_from_manifest_paths() {
+        // 回收站 $I 记录里的原路径是 `C:\Users\…`，清单必须写同一形态，否则还原时匹配不到。
+        assert_eq!(
+            friendly_path(Path::new(r"\\?\C:\Users\x\AppData\Local\Temp\a.db")),
+            r"C:\Users\x\AppData\Local\Temp\a.db"
+        );
+        // 网络映射形态要还原成 `\\srv\share`，不能留 UNC\ 残段。
+        assert_eq!(
+            friendly_path(Path::new(r"\\?\UNC\srv\share\a.db")),
+            r"\\srv\share\a.db"
+        );
+        // 本来就是普通路径，原样保留。
+        assert_eq!(
+            friendly_path(Path::new(r"D:\Download\a.bin")),
+            r"D:\Download\a.bin"
+        );
     }
 }

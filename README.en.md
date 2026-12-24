@@ -26,6 +26,32 @@
 
 ![Windows Cleaner main interface](readme/ui.jpg)
 
+## Headless / AI usage (`--ai`)
+
+For "run it once, read one line" jobs (scripts, agents, schedulers) there is a headless mode that prints NDJSON
+instead of opening the UI.
+
+```bash
+omnisweep-native.exe --ai list                              # what can be cleaned (JSON array)
+omnisweep-native.exe --ai scan --json                       # scan only, nothing deleted
+omnisweep-native.exe --ai clean --items thumbnails --dry-run # preview
+omnisweep-native.exe --ai clean --items thumbnails          # actually delete
+```
+
+- **Flags go after the verb**: `--ai --dry-run` is invalid (exit 2); write `--ai clean --dry-run` instead.
+- **Three verbs only**: `list`, `scan`, `clean`.
+- **Exit codes**: `0` all done, `2` bad arguments, `3` partial failure, `4` whole batch is system-level and the
+  process was not elevated.
+- **Fields on the final `done` line** (do not read `freed_bytes` alone):
+  - `freed_bytes` — how many bytes the free space actually grew by. When files go to the Recycle Bin this is
+    usually ≈0, because the data is still inside `$R` and nothing has been released.
+  - `processable_bytes` — how many bytes were successfully removed. This is not the same number as the free-space delta.
+  - `items_cleaned` — number of items removed.
+  - `recycled_items` / `channel` — how many items went to the Recycle Bin; `channel` is `recycle` / `direct` /
+    `mixed` and is derived from what actually happened, never guessed from config.
+  - `skipped_denied` / `skipped_locked` / `skipped_full` — skipped counts by permission, in-use, and full volume.
+- Full field table, sample lines and measured runs: [`docs/AI-CLI-CONTRACT.md`](docs/AI-CLI-CONTRACT.md).
+
 ## Contributors
 
 <a href="https://github.com/darkmatter2048/WindowsCleaner/graphs/contributors">

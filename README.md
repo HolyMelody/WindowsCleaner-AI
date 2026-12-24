@@ -172,6 +172,28 @@ omnisweep-cli disk --force                          # 强制精算（约 5–60 
 已提交 2 项建议，界面会同步勾选（仍要自己点清理）
 ```
 
+#### 无界面直跑（`--ai`，0.25 起）
+
+给"一次跑完、只要一行结果"的场景：不做交互界面，直接出 NDJSON。
+
+```bash
+omnisweep-native.exe --ai list                              # 可清项清单（JSON 数组）
+omnisweep-native.exe --ai scan --json                       # 只扫不删
+omnisweep-native.exe --ai clean --items thumbnails --dry-run # 预演
+omnisweep-native.exe --ai clean --items thumbnails          # 真删
+```
+
+- **开关必须跟在动词后面**：`--ai --dry-run` 是错的（exit 2），要写成 `--ai clean --dry-run`。
+- **动词只有三个**：`list` / `scan` / `clean`。
+- **退出码**：`0` 全成、`2` 参数错、`3` 部分失败、`4` 整批系统级项且未提权。
+- **结束那一行的字段**（别只看 `freed_bytes`）：
+  - `freed_bytes` —— 结束后盘面实际多出来的字节数。走回收站时通常≈0，因为文件搬进 `$R` 还没释放。
+  - `processable_bytes` —— 本次成功移除的体积（成功处理量，与盘面差是两回事）。
+  - `items_cleaned` —— 成功件数。
+  - `recycled_items` / `channel` —— 进回收站的有几件；`channel` 是 `recycle` / `direct` / `mixed`，按实况计数推出来，不按配置猜。
+  - `skipped_denied` / `skipped_locked` / `skipped_full` —— 因权限、占用、分区满跳过的件数。
+- 完整字段表、样例行与实测表见 [`docs/AI-CLI-CONTRACT.md`](docs/AI-CLI-CONTRACT.md)。
+
 ### 7. AI 分析
 
 清理规则解决的是"已知该删的地方"，规则之外的东西需要判断力。这里提供两条路，都不把删除权交给模型。

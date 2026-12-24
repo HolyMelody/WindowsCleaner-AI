@@ -34,8 +34,18 @@ if (-not $RestoreAll) {
     return
   }
   Get-Content -LiteralPath $manifest -ErrorAction SilentlyContinue | ForEach-Object {
-    $parts = $_ -split "`t", 2
-    if ($parts.Count -eq 2 -and $parts[1]) { $targets[$parts[1].Trim().ToLower()] = $true }
+    # 清单是三列「字节 \t 来源 \t 路径」（旧版两列「字节 \t 路径」）。路径必须取最后一列：
+    # 早先按「第二列之后全切」取，拿到的头一段是来源标签，整份清单一条都匹配不上。
+    $parts = $_ -split "`t"
+    if ($parts.Count -ge 2) {
+      $p = $parts[-1].Trim()
+      if (-not $p) { return }
+      # 老清单记的是 verbatim 路径（`\\?\c:\users\…`），回收站 $I 里是 `C:\Users\…`；
+      # 两边先统一形态再进字典，否则老记录一条都匹配不上。
+      if ($p -match '^\\\\\?\\UNC\\(.*)$') { $p = '\\' + $matches[1] }
+      elseif ($p -match '^\\\\\?\\(.*)$') { $p = $matches[1] }
+      $targets[$p.ToLower()] = $true
+    }
   }
   if ($targets.Count -eq 0) { "清理清单为空。"; return }
   "清单条目：$($targets.Count)，时间窗：最近 $Hours 小时"
@@ -65,7 +75,17 @@ foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyCont
   if (-not (Test-Path -LiteralPath $sidDir)) { continue }
 
   # 只取时间窗内的 $I 记录，避免逐条读几十万个文件。
-  foreach ($info in ([IO.Directory]::EnumerateFiles($sidDir, '$I*'))) {
+  # 回收站目录本身可能读不了（本机 E 卷实测：SID 子目录 ACL 拒绝普通用户，枚举直接抛
+  # UnauthorizedAccessException，整份脚本当场崩掉）。这种情况只跳过这个盘的回收站，
+  # 不能让一次枚举失败断掉其它盘的可还原条目。
+  $records = @()
+  try {
+    $records = @([IO.Directory]::EnumerateFiles($sidDir, '$I*'))
+  } catch {
+    "  [跳过] $($drive.Name): 回收站目录不可读：$($_.Exception.Message.Split([Environment]::NewLine)[0])"
+    continue
+  }
+  foreach ($info in $records) {
     try {
       $fileInfo = [IO.FileInfo]::new($info)
       if ($fileInfo.LastWriteTime -lt $cutoff) { continue }

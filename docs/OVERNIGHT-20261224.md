@@ -179,3 +179,50 @@ pwsh -NoProfile -File scripts\verify-gate3.ps1 -Exe D:\zz-bench-target\release\o
    仍留给人拍板；迁移前先 `git bundle` 兜底（`D:\backups\Dustless-20261225.bundle` 已有）。
 5. 需 UAC：pagefile 15.15 GB 挪 E、DISM WinSxS、`E:\zz-bench\rc2` 8.62 GB 残留、
    `zz-delprobe-e` 4,200 件——这些普通权限删不动，别当失败重试。
+
+## 8. 断点 06:30 —— 断点 04:20 之后的三版（0.25.1 / 0.25.2 / 0.25.3）
+
+这一段是把「写路径」从零证据推到有闭环的过程，全程真跑、数字可回查。
+
+### 8.1 第一轮：真清理整批失败（0.25.1 之前）
+
+`--ai clean --items thumbnails` 在 0.25.0 release 上：exit 3、`errors 13`、`freed_bytes 0`。
+CLI 不报原因，原因在 `%APPDATA%\wc.dyblog.online\logs\cleanup_20261225_043254.json`：
+13 条 `ok:false`，`reason` 全是 `network paths have no guaranteed local recycle bin`。
+根因是 `recycle.rs::path_is_network` 用「以两个反斜杠开头」判网络，而 verbatim 本地路径
+`\\?\C:\…` 也以两个反斜杠开头 → 每条本地路径都被判网络 → 整批拒收。修后 0.25.1 真跑
+4 件 / 3 件 / 2 件全部 exit 0。
+
+### 8.2 第二轮：channel 是按配置猜的（0.25.2）
+
+`fast_cache=true` 跑 direct 时盘面没升、回收站反而 +33.8 MB；对照实验证明
+Explorer 目录里的 `DeleteFileW` 被外壳改道进 `$R`（`%TEMP%` 同一份文件则真释放）。
+于是把 `channel` 改成证据制（`recycled_items` 计数推），契约里写明「`direct` 不等于物理释放、
+`freed_bytes` 只认盘面差」。
+
+### 8.3 第三轮：还原闭环首跑，0 项匹配（0.25.3）
+
+「恢复清理」脚本从没跑过。实测清单 391 条、扫到 477 条 `$I`、可还原 **0** 项。三处缺陷叠加：
+
+| # | 缺陷 | 修法 |
+|---|---|---|
+| 1 | 清单三列、脚本按两列切，`parts[1]` = `涤除\t\\?\c:\…` | 按 `\t` 全切取最后一列 |
+| 2 | 清单写 `\\?\C:\…`、回收站写 `C:\Users\…` | `manifest.rs` 加 `friendly_path` 剥前缀 + 单测 |
+| 3 | E 卷 `$Recycle.Bin\<SID>` ACL 拒绝枚举，脚本整份崩 | 逐盘 try/catch，跳过该盘继续 |
+
+修后：`-DryRun` 报 9 项 / 13.0 MB → 真还原 9 项全部回原处、尺寸逐一正确；0.25.3 dev 再跑
+3 件 → 清单落盘无前缀 → 再还原 3 件回原处。单测 **140 passed / 0 failed / 1 ignored，3.96 s**。
+
+### 8.4 值守与盘面（06:30 采样）
+
+C 28.0 GB / D 34.0 GB / E 33.7 GB 空闲（C 比凌晨 25.7 涨了 2.3 GB，非本线动作，未查明来源）。
+守盘脚本 pid 21224 仍在跑，CSV `E:\zz-bench\disk-guard.csv` 每 10 分钟一行，至 06:07 全 `none`。
+本夜测试往 C 盘回收站堆的夹具已全部从原目录清走（`thumbcache_zz*` 现存 0 件），
+但回收站本体约 7.4 GB 清不动（非管理员清空实测无效）。
+
+### 8.5 这一段没做的
+
+1. GUI 复制路径仍未接 `skip_sink`（界面宽容模式"跳过 N 件"仍算 N 处不一致）。
+2. 目录级还原、direct 通道还原、逐字节内容比对，全未验证。
+3. GitHub/Gitee Release 附件上传仍 NOT RUN（缺 token）。
+4. 备份 bundle `D:\backups\Dustless-20261225.bundle` 停在 `461d55c`，落后当前 HEAD 三版。
