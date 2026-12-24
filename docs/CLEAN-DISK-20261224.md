@@ -126,3 +126,57 @@ $b='C:\$Recycle.Bin\S-1-5-21-2958794054-2723366691-2579871899-1001'
 - `docs/BENCH-DELETE-20261224.md` 的删除原语天花板（670–1,280 文件/秒）与本次
   C 桶 356 文件/秒的关系：**不矛盾**。那条曲线是 1 KB 平铺夹具、无目录；
   C 桶慢在 26,746 个"整目录条目"。两个数字各自标明适用面，别混用。
+
+## 8. 第二轮：C 盘继续压（15:00–15:25）
+
+第一轮之后 C 盘仍有 11.95 起算只回到 16.89，用户要求继续压。第二轮动作：
+
+| 目标 | 大小 | 用时 | C 空余 |
+|---|---|---|---|
+| `%TEMP%\epA`（废弃的浏览器自动化 profile） | 1,665.8 MB | 18,699 ms | — |
+| `%TEMP%\epB` | 1,660.7 MB | 16,011 ms | — |
+| `%TEMP%\edgeshot*`（同类残留 profile） | 464.0 MB | 22,903 ms | — |
+| `%TEMP%\cdp-*` | 239.1 MB | 18,996 ms | — |
+| `%TEMP%` 零碎（nm-r9-push / kensaku-ort / dustless-pre.exe / dustless-rel） | 84.8 MB | 318 ms | — |
+| Chrome `Default\Cache` + `Code Cache` | 316.8 MB | 21,155 / 105,755 ms | — |
+| Edge `Default\Cache` + `Code Cache` | 173.3 MB | 8,899 / 145,219 ms | — |
+| 合计 | **4,605 MB** | — | **17.08 → 21.11 GB** |
+
+`Code Cache` 两个目录各要 100 秒以上（杀软逐文件回调 + 大量小文件），是这一轮最慢的两项。
+
+**cargo target 从 C 盘挪到 E 盘（P1 兑现）**：`C:\Users\xyh\AppData\Local\Temp\dustless-fast`
+→ `E:\zz-bench\dustless-target`，robocopy /MOVE 用时 **136,642 ms**，C **21.07 → 23.94 GB（+2.87）**，
+E 51.90 → 48.93 GB。搬完 exe 仍在：`E:\zz-bench\dustless-target\release-fast\omnisweep-native.exe`
+（25,701,376 B，2026-12-24 13:15:06）。**此后构建请用 `CARGO_TARGET_DIR=E:\zz-bench\dustless-target`**，
+C 盘的 Temp 不再是构建目录。
+
+第二轮结束 C 盘 **22.23 GB 空余**（第一轮起点 11.95 GB，累计 +10.28 GB）。
+
+## 9. 这一轮没做完的（卡在提权/会话时限，不是卡在技术上）
+
+1. **`pagefile.sys` 15.15 GB 挪到 E 盘**：配置改法已写死在
+   `%TEMP%\run-elev-pagefile.ps1`（C 的删掉、E 上 8192/16384 MB），**需要以管理员跑一次 + 重启**。
+   本机 UAC 需要人在电脑前点「是」，本轮两次提权都被拦（一次「操作已被用户取消」、一次等待超时）。
+   跑完重启后 C 盘会直接多出约 15 GB。
+2. **WinSxS 组件清理**（`DISM /Online /Cleanup-Image /StartComponentCleanup`）同样卡在同一处。
+3. **三盘 `--bench-delete` 对照**（C/D/E 各 4,000 个 1 KB 文夹）：脚本已写好
+   （`%TEMP%\run-elev-cleanall2.ps1` 的 B 段），等提权。
+4. **单测实跑**：`cargo test --profile release-fast clean::` 在 E 盘新 target 上编了三次，
+   每次都在 5 分钟会话窗口外被掐断（rustc 被杀死，deps 未产出）。
+   源码侧的单测已经存在且覆盖本轮事故，但**本线没有取得"跑绿"的运行证据**，
+   记为 `NOT_OBSERVED`，下次在电脑前跑一次即可：
+
+   ```powershell
+   $env:CARGO_TARGET_DIR='E:\zz-bench\dustless-target'
+   $env:PATH='E:\app\MinGW\bin;C:\Users\xyh\.cargo\bin;'+$env:PATH
+   Set-Location E:\My_New\Dustless\native
+   rustup run 1.100.1-x86_64-pc-windows-gnu cargo test --profile release-fast clean::
+   ```
+
+   顺带记录：默认工具链是 **msvc**，直接 `cargo test` 会报 `linker link.exe not found`；
+   必须 `rustup run 1.100.1-x86_64-pc-windows-gnu`（mingw 在 `E:\app\MinGW\bin`）。
+
+源码侧这段时间已把 `clean.rs` 的 5 个单测补齐（`recycle_file_progress_counts_only_successful_bytes`
+覆盖"删不动→跳过+留原因"、`empty_bucket_and_failed_enumeration_read_differently` 覆盖"枚举失败≠桶空"、
+`volume_root_normalizes_letter_only`、`payload_gate_counts_only_dollar_r`、
+`bad_volume_root_reports_instead_of_succeeding`），P0 里"补删不动的单测"这一项代码已就位。
