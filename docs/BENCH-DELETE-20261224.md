@@ -56,7 +56,20 @@ E 盘普通权限删除被吞，第三次复现。**任何删除吞吐数字都�
 3. **`--rb-doctor` 在 14.6 万件上要跑 3 分钟以上**（10:32:59 才落地，前台等满 180 s 未返回），
    它把整棵子树数一遍。以后要么给上限，要么走 `$I` 侧车。
 
-## 5. 复现命令
+## 5. 同一时刻另一条线也在改这份代码（12:35–12:47）
+
+这台机器上有两个 AI 同时在 `codex/dustless-archive` 上干活，记在这里免得后来的人把账算错：
+
+- `clean.rs`、`health/fix.rs`、`move_engine2/{bench,mod,purge}.rs` 五个文件在 11:35–12:47
+  被另一条线改过（统一 `PurgeOutcome`、枚举改用 `scan::for_each_entry`、补 `Mode::Parallel`、
+  bench-empty 与界面走同一条路），12:51 起 `cargo build --profile release-fast` 在编这批改动。
+- 那条线的代码注释里直接引用本文的 1,141 / 1,281 文件/秒——说明仓库当信箱这条路是通的。
+- **归属提醒**：`testlogs/20261224-clean-c/rb-empty-c-new.txt`（12:10）与 `rb-empty-c-fix.txt`（12:44）
+  不是我这条线跑的。前者报「回收站本来就是空的」，是旧版 `read_dir` 静默枚举失败；
+  后者「清除前顶层条目 2」是数到了 `$Recycle.Bin\S-1-5-18`（SYSTEM 那层，普通身份读不到），
+  **不是桶真的空**——同一时刻本用户 SID 桶里有 294,406 条。
+
+## 6. 复现命令
 
 ```powershell
 # 提权；C 盘 1 KB × 6,000 夹具，三条通道对照
