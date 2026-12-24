@@ -66,7 +66,8 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
 | `freed_bytes` | 盘面实测释放 | **走回收站时必然接近 0**：文件搬进 `$R` 了，空间没释放。这是物理事实，不是失败 |
 | `processable_bytes` | 成功处理的体积（搬进回收站也算） | 与 `freed_bytes` 互补，**不能相加** |
 | `items_cleaned` | 成功处理的件数 | 判断「有没有干活」看这个，不要只看 `freed_bytes` |
-| `channel` | `recycle` / `direct` | 决定了 `freed_bytes` 是否可能非 0 |
+| `channel` | `recycle` / `direct` / `mixed` | 按**实况**判定，不看配置：`mixed` 表示这批既有搬进回收站的、也有直接 unlink 的 |
+| `recycled_items` | 其中经回收站搬走的件数 | 与 `items_cleaned` 一起推 `channel`；0 表示没走外壳回收 |
 | `errors` | 通用失败件数 | 原因在 `%APPDATA%\wc.dyblog.online\logs\cleanup_*.json` 的 `reason` |
 | `skipped_locked` / `skipped_denied` / `skipped_full` | 占用 / 拒绝访问 / 回收站满 | 有值时 `locked_owners` 会带上持有者 |
 | `elapsed_ms` | 本次耗时 | |
@@ -100,6 +101,19 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
 
 调用方纪律：`budget_exhausted` 为真时，体积只能当**下限**用，不要拿去做「清完能腾出多少」的
 承诺。
+
+### 5.1 「direct 也可能没释放」——这台机器的实测事实
+
+同一份 24 MB 文件，用同一个 `DeleteFileW` 在两处删，结果不同（2026-12-25 实测）：
+
+| 位置 | 回收站 | 盘面 |
+|---|---|---|
+| `%LOCALAPPDATA%\Microsoft\Windows\Explorer\` | +25,166,004 B | **没释放** |
+| `%TEMP%\` | 0 B | +24,969,216 B |
+
+也就是说 `channel: "direct"` 只代表「调用的是 unlink，不是外壳回收 API」，**不代表物理释放**。
+判据永远是 `freed_bytes`（盘面差）；`processable_bytes - freed_bytes` 约等于「躺在回收站里等
+清空」的量。任何「清完能腾 N GB」的对外说法，都必须以 `freed_bytes` 为准。
 
 ## 6. 这次实测改掉的两处（0.25.1）
 

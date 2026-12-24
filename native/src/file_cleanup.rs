@@ -1093,6 +1093,7 @@ impl CleanupPlan {
                 Ok(_) => {
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     for (_, size) in &files { result.add_freed(*size); }
+                    result.add_recycled(files.len() as u64);
                     moved_as_tree = true;
                     for (path, size) in &files {
                         deleting(path, *size);
@@ -1142,6 +1143,7 @@ impl CleanupPlan {
                     result.items_cleaned = result.items_cleaned.saturating_add(done as u64);
                     result.bytes_processed = result.bytes_processed.saturating_add(bytes);
                     result.bytes_freed = result.bytes_freed.saturating_add(bytes);
+                    result.add_recycled(done as u64);
                     crate::cleanlog::add_batch(vec![journal_item(
                         dir,
                         bytes,
@@ -1224,6 +1226,7 @@ fn delete_batch(
                         detect_swallowed(path);
                     }
                     partial.add_freed(*size); // 清单由 delete_sized 自己记
+                    partial.add_recycled(1);
                     journal.push(journal_item(path, *size, channel, true, String::new()));
                     deleted(path, *size);
                 }

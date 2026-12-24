@@ -16,6 +16,10 @@ pub struct CleanResult {
     pub skipped_denied: u64,
     /// 回收站配额装不下而跳过的条目数（跳过而不是永久删掉）
     pub skipped_full: u64,
+    /// 这批里真正经由回收站搬走的条目数。用来判定 channel：配置写着「直接删」也可能
+    /// 被外壳/过滤驱动改道进 $R，只有走没走回收站这件事本身是证据。
+    #[serde(default)]
+    pub recycled_items: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +128,13 @@ impl CleanResult {
             skipped_locked: 0,
             skipped_denied: 0,
             skipped_full: 0,
+            recycled_items: 0,
         }
+    }
+
+    /// 记「这一批是经回收站搬走的」。channel 只认这个计数，不认配置。
+    pub(crate) fn add_recycled(&mut self, count: u64) {
+        self.recycled_items = self.recycled_items.saturating_add(count);
     }
 
     pub(crate) fn add_freed(&mut self, bytes: u64) {
@@ -157,6 +167,7 @@ impl CleanResult {
         self.skipped_locked += other.skipped_locked;
         self.skipped_denied += other.skipped_denied;
         self.skipped_full += other.skipped_full;
+        self.recycled_items = self.recycled_items.saturating_add(other.recycled_items);
     }
 }
 
