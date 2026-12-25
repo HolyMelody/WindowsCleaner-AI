@@ -2623,11 +2623,17 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
-    // 自检入口：--purge-test <目录> 只测并行删除的吞吐，把结果写文件
+    // 自检入口：--purge-test <目录> [日志文件] 只测并行删除的吞吐。
+    // 以前缺参时安静地 exit 0、一个字都不打（目录是空串，read_dir 失败被 `continue` 吞掉），
+    // 自动化会把「什么都没测」当成通过。现在缺参 exit 2 并打用法，结果同时打 stdout。
     if std::env::args().any(|a| a == "--purge-test") {
         let args: Vec<String> = std::env::args().collect();
         let pos = args.iter().position(|a| a == "--purge-test").unwrap();
         let dir = args.get(pos + 1).cloned().unwrap_or_default();
+        if dir.trim().is_empty() {
+            out_line!("用法: --purge-test <目录> [日志文件]");
+            std::process::exit(2);
+        }
         let log = args.get(pos + 2).cloned().unwrap_or_else(|| "purge-test.log".to_string());
         let mut files = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(&dir)];
@@ -2653,6 +2659,7 @@ fn main() -> Result<(), slint::PlatformError> {
             use std::io::Write;
             let _ = f.write_all(out.as_bytes());
         }
+        out_line!("purge-test {}", out.trim_end());
         return Ok(());
     }
 
