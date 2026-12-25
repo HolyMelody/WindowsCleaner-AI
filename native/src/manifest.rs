@@ -1,9 +1,19 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use std::io::Write;
 
 static WRITER: OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+
+/// 这一批里已经记过的目录（按小写路径去重）。
+/// 逐件删除时每个文件都会问一次「父目录的 mtime 记了吗」，没有这层去重就是
+/// 每个文件一次 stat（几万件就是几万次），有了它同一目录一辈子只 stat 一次。
+static DIRS_SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn dirs_seen() -> &'static Mutex<HashSet<String>> {
+    DIRS_SEEN.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 /// 这一批删除算谁清的：涤除 / 自度 / 徙。归藏页按它分范围。
 static SOURCE: OnceLock<Mutex<String>> = OnceLock::new();
@@ -21,6 +31,11 @@ fn source() -> &'static Mutex<String> {
 pub(crate) fn set_source(tag: &str) {
     if let Ok(mut guard) = source().lock() {
         *guard = tag.to_string();
+    }
+    // 新的一批 = 新的目录时间快照。上一批记过的目录这一批要重新读一次，
+    // 否则第二次清理写进去的是上一次的 mtime。
+    if let Ok(mut seen) = dirs_seen().lock() {
+        seen.clear();
     }
     let Ok(mut guard) = writer().lock() else {
         return;
@@ -115,6 +130,61 @@ pub(crate) fn record_batch_kind(items: &[(PathBuf, u64)], irrecoverable: bool) {
 
 /// 第四列的固定值。界面与解析器按它判断「这条再也拿不回来」。
 pub(crate) const IRRECOVERABLE_TAG: &str = "不可还原";
+
+/// 目录行的前缀。为什么要有这一种行：
+/// 文件的时间戳 `CopyFileExW` 会带回来，目录不会 —— 逐件删（`recycle` 通道）时清掉的
+/// 文件和「被清空的父目录」，还原后父目录是新建的，mtime 就是「现在」。
+/// 2026-12-26 0.25.8 release 实测差的就是这一条：`nested` 的 mtime 是还原时刻，
+/// 原件是 2020-01-02。所以清理现场（删除之前）把目录 mtime 记进清单，还原时回填。
+pub(crate) const DIR_TAG: &str = "#dir";
+
+/// 记一条目录：`#dir <ft> <来源> <路径>`，ft 是 Win32 FILETIME（100 ns）。
+///
+/// 单独一种行而不是第五列，是为了让不认识它的旧解析器（按 `\t` 切、首列转数字）
+/// 像遇到 `#batch` 一样整行跳过，不把目录当成「0 字节的可还原条目」。
+pub(crate) fn record_dir(path: &Path, ft: u64) {
+    let path = friendly_path(path);
+    let key = path.to_lowercase();
+    if let Ok(mut seen) = dirs_seen().lock() {
+        if !seen.insert(key) {
+            return;
+        }
+    }
+    let Ok(mut guard) = writer().lock() else {
+        return;
+    };
+    if let Some(file) = guard.as_mut() {
+        let tag = source()
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "涤除".to_string());
+        let _ = writeln!(file, "{}\t{}\t{}\t{}", DIR_TAG, ft, tag, path);
+    }
+}
+
+/// 把一条路径的整条祖先链的 mtime 记下来（含自身，若是目录）。
+/// 还原端 `create_dir_all` 会把缺的每一层都新建出来，所以每一层都需要时间戳；
+/// 只记直接父目录的话，多删了一层就还是「现在」。
+///
+/// **盘符根不记**（`D:\`、`\\?\C:\` 这类没有父目录的路径）。两个理由：根的 mtime 一直在变，
+/// 记下来也是脏值；还原从不新建它，记了用不上。0.25.9 的第一版把根也记了，实测还原时
+/// 真的把 `D:\` 的 mtime 改成了夹具的 2020-01-02 —— 那是污染用户的盘，不是保真。
+///
+/// 判断用 `parent().is_none()`，**不能**用 `components().count() <= 1`：
+/// `d:\` 是「前缀 + 根」两个组件，按组件数判断会把盘符根当成普通目录记下来。
+pub(crate) fn capture_dirs(path: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    let mut current = Some(path);
+    while let Some(node) = current {
+        if node.parent().is_none() {
+            break;
+        }
+        if let Ok(meta) = std::fs::metadata(node) {
+            record_dir(node, meta.last_write_time());
+        }
+        current = node.parent().filter(|p| !p.as_os_str().is_empty());
+    }
+}
 
 /// 清单里记「人看的那条路径」，不记 `\\?\` 前缀。
 ///

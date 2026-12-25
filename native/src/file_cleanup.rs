@@ -810,6 +810,14 @@ impl CleanupPlan {
         if roots.is_empty() {
             return CleanResult::new();
         }
+        // 清理开始之前，先把每条规则的根与祖先链的 mtime 拍下来。
+        // 理由：删除本身会把父目录 mtime 改成「现在」，而同一批里先删的那一条可能
+        // 已经把这个目录改脏了 —— 等到删第二个文件再记 `zz-0259` 记到的就是脏值。
+        // 0.25.9 实测就踩了：清了 `tree` 整个目录之后根被带脏，还原把 `zz-0259`
+        // 回填成 03:27 而不是夹具的 2020-01-02。去重表按批清空，先记到的赢。
+        for root in &roots {
+            crate::manifest::capture_dirs(root);
+        }
         // 动手之前先问一句「这个盘真的删得掉吗」。宁可多三次系统调用，
         // 也不要让用户在「假成功」上熬到结束才发现什么都没删。
         SWALLOWED.store(0, Ordering::Relaxed);
@@ -1087,6 +1095,8 @@ impl CleanupPlan {
                 );
             }
             let t_whole = Instant::now();
+            // 整棵搬之前先把目录链的 mtime 记下来：搬走之后目录就不在了，再读只能读到空洞。
+            crate::manifest::capture_dirs(dir);
             let outcome = crate::move_engine2::purge::recycle_tree(dir, false);
             add(&STAGES.whole_us, t_whole);
             match outcome {
@@ -1140,6 +1150,8 @@ impl CleanupPlan {
             && files.len() >= TEMP_SUBTREE_MIN
         {
             let t_temp = Instant::now();
+            // 临时子树通道同样会把 `dir` 的 mtime 带脏，删前先记。
+            crate::manifest::capture_dirs(dir);
             let outcome = recycle_via_temp(dir, &files, deleting);
             add(&STAGES.temp_us, t_temp);
             match outcome {

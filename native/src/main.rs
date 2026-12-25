@@ -2551,6 +2551,10 @@ fn main() -> Result<(), slint::PlatformError> {
             std::process::exit(2);
         };
         let started = cleanlog::epoch_secs();
+        // 自检也是一次清理，必须自己开一批。不写 `#batch` 的话，「最后一批」会横跨
+        // 上一次真实清理与本轮自检，撤回时把历史条目一起算进去（0.25.9 实测：
+        // irrecoverable=36 全是几小时前临时夹具的残留）。来源写「自检」，不冒充涤除/自度。
+        manifest::set_source("自检");
         let pattern = args
             .iter()
             .position(|a| a == "--pattern")
@@ -3301,13 +3305,15 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--undo-test") {
         let report = undo::restore_last_clean();
         out_line!(
-            "undo-test empty={} restored={} bytes={} skipped={} scanned={} irrecoverable={}",
+            "undo-test empty={} restored={} bytes={} skipped={} scanned={} irrecoverable={} dirs={} older={}",
             report.empty,
             report.restored,
             report.bytes,
             report.skipped,
             report.scanned,
-            report.irrecoverable
+            report.irrecoverable,
+            report.dirs,
+            report.older
         );
         return Ok(());
     }

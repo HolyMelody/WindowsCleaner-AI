@@ -426,6 +426,11 @@ pub struct RestoreReport {
     pub scanned: u64,
     /// 清单里被标成「不可还原」的条目数（直删通道，本就不该期望能撤回）
     pub irrecoverable: u64,
+    /// 还原后按清单回填了 mtime 的目录数（0.25.9 起才有；老清单没有目录行就恒为 0）
+    pub dirs: u64,
+    /// 同一路径在回收站里有多代时，被跳过的旧代数。它们不进 `skipped`：
+    /// 不是「找不到载荷」，而是「故意不动旧版本」。
+    pub older: u64,
     pub items: Vec<String>,
     /// 清单不存在或为空时为 true
     pub empty: bool,
@@ -543,6 +548,88 @@ fn parse_line(line: &str) -> Option<Entry> {
         return None;
     }
     Some(entry)
+}
+
+/// 清单里的一条目录时间戳记录（`#dir <ft> <来源> <路径>`）。
+#[derive(Clone)]
+struct DirStamp {
+    path: String,
+    ft: u64,
+    source: String,
+}
+
+/// 解析目录行。不是目录行（含 `#batch`）一律 None。
+fn parse_dir_line(line: &str) -> Option<DirStamp> {
+    let mut it = line.splitn(4, '\t');
+    if it.next()?.trim() != crate::manifest::DIR_TAG {
+        return None;
+    }
+    let ft: u64 = it.next()?.trim().parse().ok()?;
+    let source = it.next()?.trim().to_string();
+    let path = display_path(it.next()?.trim());
+    if path.is_empty() {
+        return None;
+    }
+    Some(DirStamp { path, ft, source })
+}
+
+/// 读目录时间戳：scope=None 只取最后一批，Some(来源) 取全清单里该来源的记录。
+fn read_dir_stamps(scope: Option<&str>) -> Vec<DirStamp> {
+    let Some(path) = manifest_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = match scope {
+        None => lines
+            .iter()
+            .rposition(|line| line.trim_start().starts_with("#batch"))
+            .map(|i| i + 1)
+            .unwrap_or(0),
+        Some(_) => 0,
+    };
+    lines[start..]
+        .iter()
+        .filter(|line| line.trim_start().starts_with(crate::manifest::DIR_TAG))
+        .filter_map(|line| parse_dir_line(line))
+        .filter(|stamp| match scope {
+            None => true,
+            Some(s) => stamp.source.eq_ignore_ascii_case(s),
+        })
+        .collect()
+}
+
+/// 按清单回填目录 mtime。顺序是**深 → 浅**：往目录里建子东西会把它的 mtime 带成「现在」，
+/// 所以子目录先定、父目录最后定，跟 `stamp_dir_times` 里逆序回填是同一个理由。
+/// **只回填已经存在的目录，绝不新建**。逐件通道还原时父目录由 `restore_one` 顺手建出来，
+/// 到这里一定存在；目录不存在只说明载荷没回来（整树通道失败、或回收站被清空）。
+/// 0.25.9 实测踩过这个坑：`tree` 整棵没还原成功，这里 `create_dir_all` 造出一个
+/// mtime 全对的空目录，看起来「还原了」，里面一个文件都没有 —— 那才是糊弄。
+/// best-effort：设不上只少一层保真，不影响已还原的文件。
+fn restore_dir_times(stamps: &[DirStamp]) -> u64 {
+    if stamps.is_empty() {
+        return 0;
+    }
+    let mut ordered: Vec<&DirStamp> = stamps.iter().collect();
+    ordered.sort_by_key(|stamp| std::cmp::Reverse(stamp.path.len()));
+    let mut stamped = 0u64;
+    for stamp in ordered {
+        let path = Path::new(&stamp.path);
+        // 兜底：盘符根一律不碰。清单是老版本写的也可能带根，别把用户的盘时间改掉。
+        // 注意不能用 `components().count() <= 1` 判断：`d:\` 是「前缀 + 根」两个组件。
+        if path.parent().is_none() {
+            continue;
+        }
+        if !path.is_dir() {
+            continue;
+        }
+        if crate::move_engine2::copy::set_write_time_ft(path, stamp.ft) {
+            stamped += 1;
+        }
+    }
+    stamped
 }
 
 /// 清单里的条目（给界面用，不带回收站核查）。
@@ -962,6 +1049,9 @@ struct BinItem {
     payload: PathBuf,
     original: String,
     size: u64,
+    /// `$I` 的落盘时间，也就是「这一代是什么时候被删的」。同一个路径可能有多代，
+    /// 撤回时只能取最新一代，否则会把几小时前的同名文件顶回原位。
+    deleted: SystemTime,
 }
 
 /// 扫一遍回收站，挑出清单时间窗内的 $I 记录。
@@ -1002,6 +1092,7 @@ fn scan_bin(mtime: Option<SystemTime>) -> Vec<BinItem> {
                     payload: sid.path().join(format!("$R{}", &name[2..])),
                     original,
                     size,
+                    deleted: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                 });
             }
         }
@@ -1091,6 +1182,8 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         skipped: 0,
         scanned: 0,
         irrecoverable: 0,
+        dirs: 0,
+        older: 0,
         items: Vec::new(),
         empty: false,
     };
@@ -1123,6 +1216,12 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         return report;
     }
 
+    // 回收站里同一个路径可能躺着好几代（早上删一次、晚上又删一次）。
+    // 清单只说明「这条被清过」，不说明有几代；如果每一代都还原，就会把几小时前
+    // 的同名文件顶回原位，且把它们从回收站里一并消耗掉。0.25.9 实测：
+    // 清单 4 条，`restored=12` —— 多出来的 8 条正是历史代。
+    // 所以先按路径分组，每组只留 `$I` 落盘时间最新的那一条，其余记 `older` 不动。
+    let mut candidates: Vec<BinItem> = Vec::new();
     for item in scan_bin(mtime) {
         report.scanned += 1;
         if !targets.contains(&path_key(&item.original)) {
@@ -1130,6 +1229,24 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         }
         if !item.payload.exists() {
             report.skipped += 1;
+            continue;
+        }
+        candidates.push(item);
+    }
+    let mut newest: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (index, item) in candidates.iter().enumerate() {
+        let key = path_key(&item.original);
+        match newest.get(&key) {
+            Some(&best) if candidates[best].deleted >= item.deleted => {}
+            _ => {
+                newest.insert(key, index);
+            }
+        }
+    }
+    let keep: std::collections::HashSet<usize> = newest.values().copied().collect();
+    for (index, item) in candidates.iter().enumerate() {
+        if !keep.contains(&index) {
+            report.older += 1;
             continue;
         }
         let record = match fs::read(&item.i_file) {
@@ -1173,6 +1290,9 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         }
     }
 
+    // 文件都回来之后再回填目录时间：先把目录建成、把文件写进去，最后才定时间，
+    // 否则写文件、建子目录都会把父目录 mtime 重新带成「现在」。
+    report.dirs = restore_dir_times(&read_dir_stamps(scope));
     report
 }
 
@@ -1710,5 +1830,74 @@ mod tests {
         );
         // 副本写好后原件仍在桶里（fallback 语义）：这里只验目标树完整。
         assert!(payload.join("a.txt").exists());
+    }
+
+    /// 目录行（`#dir <ft> <来源> <路径>`）的解析与回填。
+    ///
+    /// 0.25.8 release 实测过的窟窿：逐件通道清完后「还能撤回」，文件 sha256 与 mtime
+    /// 全对，只有被清空的父目录 mtime 是还原时刻（2026-12-26 01:22 而不是 2020-01-02）。
+    /// 这条测试钉的就是：清单里有目录行时，还原能把新建目录的 mtime 定回原件值，
+    /// 且父目录最后定（先建子目录会把父目录 mtime 带成「现在」）。
+    #[test]
+    fn directory_rows_restore_mtime_of_recreated_parents() {
+        use std::os::windows::fs::MetadataExt;
+        let fixture = Fixture::new();
+        let parent = fixture.0.join("work");
+        let child = parent.join("nested");
+        fs::create_dir_all(&child).unwrap();
+        // 与 0.25.8 release 实测同一段刻度：2020-01-02 03:04:05.678…
+        let known: u64 = 134_426_622_829_397_983;
+        assert!(crate::move_engine2::copy::set_write_time_ft(&child, known));
+        assert!(crate::move_engine2::copy::set_write_time_ft(&parent, known + 7));
+        let child_ft = fs::metadata(&child).unwrap().last_write_time();
+        let parent_ft = fs::metadata(&parent).unwrap().last_write_time();
+        fs::remove_dir_all(&parent).unwrap();
+        assert!(!parent.exists());
+
+        let stamps = vec![
+            super::DirStamp {
+                path: parent.to_string_lossy().to_string(),
+                ft: parent_ft,
+                source: "涤除".to_string(),
+            },
+            super::DirStamp {
+                path: child.to_string_lossy().to_string(),
+                ft: child_ft,
+                source: "涤除".to_string(),
+            },
+        ];
+
+        // 目录还不存在时不许「凭空建一个时间全对的空目录」：那会让人以为还原成功，
+        // 打开一看里面一个文件都没有。逐件通道的父目录是 `restore_one` 建出来的，
+        // 到这里必然存在；不存在就说明载荷没回来。
+        assert_eq!(
+            super::restore_dir_times(&stamps),
+            0,
+            "目录不在就一条都不该回填"
+        );
+        assert!(!parent.exists(), "更不该把目录建出来");
+
+        // 模拟逐件通道：文件已经还原、父目录被 `create_dir_all` 建出来（mtime 是「现在」）
+        fs::create_dir_all(&child).unwrap();
+        assert_eq!(super::restore_dir_times(&stamps), 2, "两层目录都应当按清单定回时间");
+        assert_eq!(
+            fs::metadata(&child).unwrap().last_write_time(),
+            child_ft,
+            "子目录 mtime 必须是原件值，不是还原时刻"
+        );
+        assert_eq!(
+            fs::metadata(&parent).unwrap().last_write_time(),
+            parent_ft,
+            "父目录最后定，不能被建子目录带脏"
+        );
+
+        // 目录行不能被当成「0 字节的可还原条目」
+        let row = "#dir\t134426622829397983\t涤除\tD:\\tmp\\probe";
+        let stamp = super::parse_dir_line(row).expect("目录行应当解析成功");
+        assert_eq!(stamp.ft, 134_426_622_829_397_983);
+        assert_eq!(stamp.source, "涤除");
+        assert_eq!(stamp.path, r"D:\tmp\probe");
+        assert!(super::parse_line(row).is_none(), "目录行不是条目");
+        assert!(super::parse_dir_line("#batch 1700000000000 涤除").is_none());
     }
 }

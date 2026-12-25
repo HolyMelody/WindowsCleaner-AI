@@ -53,6 +53,11 @@ pub(crate) fn delete_sized(path: &Path, size: u64) -> io::Result<bool> {
         if bin_has_room(path, size) == Some(false) {
             return Err(io::Error::from_raw_os_error(BIN_FULL_CODE));
         }
+        // 删除之前把父目录链的 mtime 记进清单：删除本身会把父目录 mtime 改成「现在」，
+        // 事后再读就已经是删完的值，还原出来的目录时间也就永远是错的。
+        if let Some(parent) = path.parent() {
+            crate::manifest::capture_dirs(parent);
+        }
     }
     delete_with_policy(recycle, || send_to_bin(path), || std::fs::remove_file(path))?;
     crate::manifest::record_sized(path, size);

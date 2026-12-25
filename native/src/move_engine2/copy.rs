@@ -529,6 +529,36 @@ pub(crate) fn set_times_exact(path: &Path, meta: &std::fs::Metadata) -> bool {
     ok
 }
 
+/// 只写 last-write-time，值来自清单里记的 FILETIME。
+/// 目录还原用这条：清单只留了 mtime 一个时间戳（够了，也最省），
+/// 创建/访问时间保持新建时的值，不去假装知道。
+pub(crate) fn set_write_time_ft(path: &Path, ft: u64) -> bool {
+    let handle = unsafe {
+        CreateFileW(
+            util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle as isize == -1 {
+        return false;
+    }
+    let ok = unsafe {
+        SetFileTime(
+            handle,
+            std::ptr::null(),
+            std::ptr::null(),
+            &ft as *const u64,
+        )
+    } != 0;
+    unsafe { crate::health::util::close_handle(handle) };
+    ok
+}
+
 /// 一个文件的三个时间戳，先读出来再排队设。
 /// 单独抽出来是因为「攒一批再设」这条路要在离开复制现场之后才设，
 /// 那时 Metadata 已经没了。
