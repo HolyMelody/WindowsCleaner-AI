@@ -13,9 +13,24 @@ fn source() -> &'static Mutex<String> {
 }
 
 /// 每一批清理开始前设一次。清单里每条都记下来源。
+///
+/// 同时写一行批次标记 `#batch <毫秒时间戳> <来源>`：清单是追加流水，
+/// 没有标记就分不出「这一次」和「上一次」，`restore_last_clean` 只能全清单一起还
+/// （实测会跨三批一起搬回去）。标记行以 `#` 开头、用空格分隔，
+/// 旧的三列解析器按 `\t` 切、首列转数字，遇到这行会直接跳过，不会误读成条目。
 pub(crate) fn set_source(tag: &str) {
     if let Ok(mut guard) = source().lock() {
         *guard = tag.to_string();
+    }
+    let Ok(mut guard) = writer().lock() else {
+        return;
+    };
+    if let Some(file) = guard.as_mut() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(file, "#batch {now} {tag}");
     }
 }
 

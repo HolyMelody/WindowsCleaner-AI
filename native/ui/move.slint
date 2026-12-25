@@ -456,6 +456,9 @@ export component Move2Pane inherits Rectangle {
     in property <string> sel-name: "";
     in property <string> sel-path: "";
     in property <string> sel-size: "";
+    // 「检查」过了没有。没过就不许按「开始搬移」——否则程序照样跑一遍复制→失败→回滚，
+    // 看着像自己抽风（实测 deny 读的目录就是这条轨迹）。
+    in property <bool> sel-ok: false;
     in property <string> hint: "";
     in property <[string]> busy-procs: [];
     in property <bool> busy: false;
@@ -1279,7 +1282,7 @@ export component Move2Pane inherits Rectangle {
                                 vertical-alignment: center;
                             }
                             Text {
-                                text: root.pick-dest == "" ? (root.sel-path == "" ? "—" : "（目标根还没设）") : root.pick-dest;
+                                text: root.pick-dest == "" ? (root.sel-path == "" ? "—" : "（还没算出去向：检查要过）") : root.pick-dest;
                                 color: root.pick-dest == "" ? T.ink-3 : T.ink;
                                 font-family: "Consolas";
                                 font-size: 12px;
@@ -1299,12 +1302,12 @@ export component Move2Pane inherits Rectangle {
                             Rectangle {
                                 height: 44px;
                                 border-radius: 16px;
-                                background: (root.busy || root.sel-path == "" || root.busy-procs.length > 0) ? T.soft : T.ink;
+                                background: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0) ? T.soft : T.ink;
                                 Text {
                                     width: parent.width;
                                     height: parent.height;
-                                    text: root.busy ? "搬移中…" : "开始搬移";
-                                    color: (root.busy || root.sel-path == "" || root.busy-procs.length > 0) ? #B4B1AB : #FAF9F7;
+                                    text: root.busy ? "搬移中…" : (root.sel-path == "" ? "开始搬移" : (!root.sel-ok ? "检查没过，不能搬" : "开始搬移"));
+                                    color: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0) ? #B4B1AB : #FAF9F7;
                                     font-size: 13.5px;
                                     font-family: "OmniSerif";
                                     letter-spacing: 1.5px;
@@ -1313,7 +1316,7 @@ export component Move2Pane inherits Rectangle {
                                 }
                                 TouchArea {
                                     clicked => {
-                                        if (!root.busy && root.sel-path != "" && root.busy-procs.length == 0) {
+                                        if (!root.busy && root.sel-path != "" && root.sel-ok && root.busy-procs.length == 0) {
                                             root.start-move();
                                         }
                                     }

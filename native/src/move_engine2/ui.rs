@@ -423,6 +423,23 @@ pub fn check(source: &str, root: &str) -> Check {
     }
     match prepare(&path, root_path.as_deref()) {
         Ok(plan) => {
+            // 「检查」不能只看计划。计划是算出来的，读不读得动要真开一次文件才知道：
+            // 实测 D:\Download\zz-skipfix2 里有 3 个 ACL deny 读的文件，prepare 照样报
+            // 「可以搬 · 40 KB / 20 个文件」，直到真复制才炸（然后整体退回）。
+            // 这就是「检查吹牛」，比不检查更坏。这里抽样开前 64 个文件试读。
+            let probe = probe_readable(&path, 64);
+            if let Err(first) = probe {
+                return Check {
+                    ok: false,
+                    name,
+                    path: source.to_string(),
+                    size: format!("{} / {} 个文件（抽样试读没过）", util::human(plan.bytes), plan.files),
+                    busy: busy_names,
+                    hint: format!(
+                        "有文件打不开，搬了也校验不了：{first}。先修权限，或把这几个挪走／删掉再来（真搬会整体退回，不会半搬）"
+                    ),
+                };
+            }
             if hint.is_empty() {
                 hint = format!("可以搬：{} → {}", plain(&plan.source), plain(&plan.dest));
             }
@@ -463,6 +480,36 @@ pub fn check(source: &str, root: &str) -> Check {
             hint: if hint.is_empty() { e } else { hint },
         },
     }
+}
+
+/// 抽样试读：开前 `limit` 个文件，谁打不开就把「路径 + 原因」原样返回。
+/// 只读打开一次、不动内容。第 65 个才 deny 的情况这里查不出来，所以文案写「抽样」，
+/// 绝不写「全部可读」——宁可说小一点。
+fn probe_readable(dir: &Path, limit: usize) -> Result<(), String> {
+    let mut seen = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&next) else { continue };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            if ft.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            seen += 1;
+            if seen > limit {
+                return Ok(());
+            }
+            if let Err(e) = std::fs::File::open(&p) {
+                return Err(format!("{}（{}）", plain(&p.to_string_lossy()), e));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 搬一个目录。返回成功时给别人看的一句话。

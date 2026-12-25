@@ -1938,6 +1938,50 @@ fn select_software_renderer() {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    // --version / -V：必须开窗之前就答话并退出。
+    // 旧版没有这个分支，参数被忽略，进程照样进事件循环 → 一条 `--version` 能卡住十秒
+    // 还被外部当成超时（实测 E:\zz-bench\b-version.log 0 字节 + TIMEOUT(10s)）。
+    if args.iter().any(|a| a == "--version" || a == "-V" || a == "-v") {
+        if args.iter().any(|a| a == "--json") {
+            emit_json_line(serde_json::json!({
+                "event": "version",
+                "ok": true,
+                "name": "Dustless",
+                "channel": "native",
+                "version": env!("CARGO_PKG_VERSION"),
+            }));
+        } else {
+            println!("Dustless {} · native", env!("CARGO_PKG_VERSION"));
+        }
+        return Ok(());
+    }
+    // --move-check <目录> [--move-root <根>]：把搬迁页「检查」这一步搬进命令行。
+    // 界面上的检查是开线程 + 回填三格，看不见结论；这里给同一份 check() 一个能进日志的答案。
+    if let Some(pos) = args.iter().position(|a| a == "--move-check") {
+        let Some(raw) = args.get(pos + 1).filter(|p| !p.starts_with("--")) else {
+            emit_json_line(
+                serde_json::json!({"event": "move-check", "ok": false, "error": "missing source"}),
+            );
+            std::process::exit(2);
+        };
+        let root = args
+            .iter()
+            .position(|a| a == "--move-root")
+            .and_then(|j| args.get(j + 1))
+            .cloned()
+            .unwrap_or_default();
+        let chk = move_engine2::ui::check(raw, &root);
+        emit_json_line(serde_json::json!({
+            "event": "move-check",
+            "ok": chk.ok,
+            "name": chk.name,
+            "path": chk.path,
+            "size": chk.size,
+            "busy": chk.busy,
+            "hint": chk.hint,
+        }));
+        return Ok(());
+    }
     validate_ai_arguments(&args).unwrap_or_else(|error| ai_argument_error(error));
     if let Some(code) = product_check::cli(&args) {
         std::process::exit(code);
@@ -3831,16 +3875,37 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak2 = ui.as_weak();
             std::thread::spawn(move || {
                 let got = std::panic::catch_unwind(|| move_engine2::ui::check(&path, &root));
-                let Ok(chk) = got else { return };
+                let chk = match got {
+                    Ok(chk) => chk,
+                    // 以前这里 `let Ok(chk) = got else { return }`——检查一崩就什么都不说，
+                    // 界面停在上一次的样子，用户以为「没反应」。崩了也要把话写在提示行上。
+                    Err(_) => {
+                        let weak3 = weak2.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak3.upgrade() {
+                                ui.set_move2_hint(
+                                    "检查这一步自己出错了（已经拦下，什么都没动）。换一个目录，或重开应用再试"
+                                        .into(),
+                                );
+                            }
+                        });
+                        return;
+                    }
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
                         // 检查是慢活（数体积、查占用要几秒），期间用户可能已经点了「搬这一条」。
                         // 这种情况只回填名字/路径/体积，不动那句提示——否则「源旁边有残留
                         // 暂存目录」这种过时结论会盖掉「正在搬」，看着像搬失败了。
                         let busy_now = ui.get_move2_busy();
+                        dbg_log(&format!(
+                            "[move-check] ok={} name={:?} size={:?} path={:?} hint={:?}",
+                            chk.ok, chk.name, chk.size, chk.path, chk.hint
+                        ));
                         ui.set_move2_sel_name(chk.name.clone().into());
                         ui.set_move2_sel_path(chk.path.clone().into());
                         ui.set_move2_sel_size(chk.size.clone().into());
+                        ui.set_move2_sel_ok(chk.ok);
                         let busy: Vec<slint::SharedString> =
                             chk.busy.iter().map(|s| s.as_str().into()).collect();
                         ui.set_move2_busy_procs(ModelRc::new(VecModel::from(busy)));
@@ -3858,6 +3923,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let source = ui.get_move2_sel_path().to_string();
             if source.is_empty() {
                 ui.set_move2_hint("先点「检查」挑一个目录".into());
+                return;
+            }
+            // 检查没过就别按下去：跑了也是复制→失败→回滚，用户只会觉得程序抽风。
+            if !ui.get_move2_sel_ok() {
+                ui.set_move2_hint("这一步没过检查：有文件打不开，搬了也校验不了。先修权限，或把那几个文件挪走再来".into());
                 return;
             }
             let picked = ui.get_move2_picked_root().to_string();
@@ -3940,6 +4010,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 slint::Timer::single_shot(Duration::from_millis(1600), move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_move2_sel_path(src.clone().into());
+                        ui.set_move2_sel_ok(false);
+                        // 检查的是「一个目录」，结论只画在「任意目录」那一页上。
+                        // 不切页的话自检看上去就是「检查没反应」——实测 20 s 时右栏还写着
+                        // 「还没选软件」，其实 check() 早就成功了（--move-check 同目录 1.38 s 出结论）。
+                        ui.set_move2_tab(1);
                         ui.invoke_move2_check_source();
                     }
                 });
@@ -3954,11 +4029,35 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
                     let weak = ui.as_weak();
-                    slint::Timer::single_shot(Duration::from_millis(4200), move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.invoke_move2_start();
-                        }
-                    });
+                    // 定死一个时刻去按「开始搬移」会踩空：检查是异步的（开线程 + 回填三格），
+                    // 而且「开始」现在有闸门（sel_ok 必须为真）。这里改成等检查回来再按，
+                    // 最多等 16 s，等不到就什么都不做——那就是真实的失败现场。
+                    let tries = std::rc::Rc::new(std::cell::Cell::new(0u32));
+                    let wait = std::rc::Rc::new(slint::Timer::default());
+                    {
+                        let wait2 = wait.clone();
+                        let tries2 = tries.clone();
+                        wait.start(
+                            slint::TimerMode::Repeated,
+                            Duration::from_millis(400),
+                            move || {
+                                let Some(ui) = weak.upgrade() else {
+                                    wait2.stop();
+                                    return;
+                                };
+                                let n = tries2.get() + 1;
+                                tries2.set(n);
+                                if ui.get_move2_sel_ok() {
+                                    wait2.stop();
+                                    ui.invoke_move2_start();
+                                    return;
+                                }
+                                if n >= 40 {
+                                    wait2.stop();
+                                }
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -4237,6 +4336,9 @@ where
                     Vec::<slint::SharedString>::new(),
                 )));
                 fill_move2(&ui);
+                // 搬完（或失败）之后这一条的「检查」结论就过期了：源可能已变成联接、
+                // 目标可能已有残留。把勾重新打回未检查，别让按钮继续亮着骗人。
+                ui.set_move2_sel_ok(false);
                 ui.set_move2_hint(msg.into());
             }
         });

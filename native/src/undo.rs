@@ -445,6 +445,36 @@ fn manifest_path() -> Option<PathBuf> {
     })
 }
 
+/// 比较用的路径键：剥掉 `\\?\` / `\\?\UNC\` 前缀，再统一小写。
+///
+/// 清单是新旧两代写法混在一起的：旧版把 `canonicalize` 的 verbatim 形态
+/// （`\\?\c:\Users\…`）原样落盘，新版写人读形态（`c:\Users\…`）；而回收站 `$I`
+/// 记录里一直是人读形态。只要不归一化，旧行就永远匹配不到——
+/// 2026-12-25 实测：清单 465 行（399 行带前缀）、扫到 2154 条 `$I`、**还原 0 项**。
+fn path_key(raw: &str) -> String {
+    let text = raw.trim();
+    let stripped = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    };
+    stripped.trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// 清单里存人读形态（剥前缀、保留原大小写），显示与复制都用它。
+fn display_path(raw: &str) -> String {
+    let text = raw.trim();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    text.to_string()
+}
+
 /// 读清单：新格式三列（字节/来源/路径），旧格式两列（字节/路径，来源记为「旧记录」）。
 fn read_entries() -> (Vec<Entry>, Option<SystemTime>) {
     let Some(path) = manifest_path() else {
@@ -454,29 +484,56 @@ fn read_entries() -> (Vec<Entry>, Option<SystemTime>) {
         return (Vec::new(), None);
     };
     let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let entries = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|line| {
-            let mut it = line.splitn(3, '\t');
-            let size: u64 = it.next()?.trim().parse().ok()?;
-            let second = it.next()?;
-            match it.next() {
-                Some(rest) if !rest.trim().is_empty() => Some(Entry {
-                    size,
-                    source: second.trim().to_string(),
-                    path: rest.trim().to_string(),
-                }),
-                _ => Some(Entry {
-                    size,
-                    source: "旧记录".to_string(),
-                    path: second.trim().to_string(),
-                }),
-            }
-        })
-        .filter(|e| !e.path.is_empty())
-        .collect();
+    let entries = text.lines().filter_map(parse_line).collect();
     (entries, mtime)
+}
+
+/// 只读「最后一批」的条目：清单末尾那个 `#batch` 标记之后的全部行。
+///
+/// 清单是追加流水（最多留 400 行），不按批次切就只能把三次清理的记录一起还回去；
+/// 没有标记的老清单没有批次概念，退回全量（并在 `restored` 之外如实计 `scanned`）。
+fn read_last_batch() -> (Vec<Entry>, Option<SystemTime>) {
+    let Some(path) = manifest_path() else {
+        return (Vec::new(), None);
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return (Vec::new(), None);
+    };
+    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("#batch"))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let entries = lines[start..].iter().filter_map(|l| parse_line(l)).collect();
+    (entries, mtime)
+}
+
+/// 一行清单记录 → Entry。`#batch` 标记行、空行、坏行一律返回 None。
+fn parse_line(line: &str) -> Option<Entry> {
+    if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        return None;
+    }
+    let mut it = line.splitn(3, '\t');
+    let size: u64 = it.next()?.trim().parse().ok()?;
+    let second = it.next()?;
+    let entry = match it.next() {
+        Some(rest) if !rest.trim().is_empty() => Entry {
+            size,
+            source: second.trim().to_string(),
+            path: display_path(rest),
+        },
+        _ => Entry {
+            size,
+            source: "旧记录".to_string(),
+            path: display_path(second),
+        },
+    };
+    if entry.path.is_empty() {
+        return None;
+    }
+    Some(entry)
 }
 
 /// 清单里的条目（给界面用，不带回收站核查）。
@@ -1005,14 +1062,18 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         empty: false,
     };
 
-    let (entries, mtime) = read_entries();
+    // 不带来源 = 「复生上一次清理」，只取最后一批；带来源 = 归藏页按来源撤回，取该来源全部。
+    let (entries, mtime) = match scope {
+        None => read_last_batch(),
+        Some(_) => read_entries(),
+    };
     let targets: HashSet<String> = entries
         .iter()
         .filter(|e| match scope {
             None => true,
             Some(s) => e.source.eq_ignore_ascii_case(s),
         })
-        .map(|e| e.path.to_lowercase())
+        .map(|e| path_key(&e.path))
         .collect();
     if targets.is_empty() {
         report.empty = true;
@@ -1021,7 +1082,7 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
 
     for item in scan_bin(mtime) {
         report.scanned += 1;
-        if !targets.contains(&item.original.to_lowercase()) {
+        if !targets.contains(&path_key(&item.original)) {
             continue;
         }
         if !item.payload.exists() {
@@ -1116,7 +1177,7 @@ pub(crate) fn audit(scope: Option<&str>) -> Vec<(String, u64, String, bool)> {
     let alive: HashSet<String> = scan_bin(mtime)
         .iter()
         .filter(|i| i.payload.exists())
-        .map(|i| i.original.to_lowercase())
+        .map(|i| path_key(&i.original))
         .collect();
     entries
         .into_iter()
@@ -1125,7 +1186,7 @@ pub(crate) fn audit(scope: Option<&str>) -> Vec<(String, u64, String, bool)> {
             Some(s) => e.source.eq_ignore_ascii_case(s),
         })
         .map(|e| {
-            let live = alive.contains(&e.path.to_lowercase());
+            let live = alive.contains(&path_key(&e.path));
             (e.path, e.size, e.source, live)
         })
         .collect()
@@ -1139,8 +1200,8 @@ pub(crate) fn last_clean_entry_count() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_payload_new, copy_restore_done_at, copy_restore_marker_in,
-        mark_copy_restore_done_at, parse_record, restore_one_impl, restore_one_with, ShellMoveResult,
+        copy_payload_new, copy_restore_done_at, copy_restore_marker_in, mark_copy_restore_done_at,
+        parse_record, path_key, restore_one_impl, restore_one_with, ShellMoveResult,
     };
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
@@ -1169,6 +1230,48 @@ mod tests {
             // 目录仅由本测试 create_dir 创建，绝不清理回收站或真实用户路径。
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// 清单里的路径与回收站 `$I` 里的路径必须是同一个键。
+    ///
+    /// 实测：清单 465 行里有 399 行是旧版写的 `\\?\c:\...`，`$I` 写 `C:\...`，
+    /// 直接比较等于永远匹配不到 → 扫 2154 条、还原 0 项。
+    #[test]
+    fn manifest_and_bin_paths_normalize_to_the_same_key() {
+        let from_manifest = r"\\?\c:\Users\x\AppData\Local\Temp\a.db";
+        let from_bin = r"C:\Users\x\AppData\Local\Temp\a.db";
+        assert_eq!(path_key(from_manifest), path_key(from_bin));
+        // UNC 形态剥完要留下 `\\srv\share`，不能变成 `UNC\...`
+        assert_eq!(path_key(r"\\?\UNC\srv\share\a.db"), r"\\srv\share\a.db");
+        assert_eq!(path_key(r"\\?\C:\Users\x\"), r"c:\users\x");
+    }
+
+    /// `#batch` 标记行不能被当成条目读，且「最后一批」只取标记之后的记录。
+    #[test]
+    fn batch_marker_splits_manifest_into_batches() {
+        let text = "\
+100\t涤除\tc:\\temp\\old1.bin
+200\t涤除\tc:\\temp\\old2.bin
+#batch 1700000000000 涤除
+300\t涤除\tc:\\temp\\new1.bin
+";
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .rposition(|line| line.trim_start().starts_with("#batch"))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let last: Vec<super::Entry> = lines[start..]
+            .iter()
+            .filter_map(|l| super::parse_line(l))
+            .collect();
+        assert_eq!(last.len(), 1, "最后一批只应有 1 条，实际 {}", last.len());
+        assert_eq!(last[0].path, r"c:\temp\new1.bin");
+        // 标记行本身不是条目
+        assert!(super::parse_line("#batch 1700000000000 涤除").is_none());
+        // 全量读仍能看到 3 条（标记行被跳过）
+        let all: Vec<super::Entry> = lines.iter().filter_map(|l| super::parse_line(l)).collect();
+        assert_eq!(all.len(), 3);
     }
 
     #[test]
