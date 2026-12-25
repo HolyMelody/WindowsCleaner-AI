@@ -1963,4 +1963,36 @@ mod tests {
         assert_eq!(0x21 & ATTR_MASK, 0x21);
         assert_eq!(0x1000 & ATTR_MASK, 0);
     }
+
+    /// 校验必须把「复制阶段明确跳过」的条目与「真没搬到」分开。
+    ///
+    /// 搬迁流程原来不给 `skip_sink`，复制时只计数不记路径，校验就把跳过的条目
+    /// 当成漏搬报「不一致」并整次回滚。这条用例把这个语义钉住：
+    /// 同一个缺文件的现场，给清单 = 通过；不给清单 = 失败。
+    #[test]
+    fn verify_separates_explicit_skips_from_missing_copies() {
+        use std::sync::{Arc, Mutex};
+        let base = std::env::temp_dir().join(format!("dustless-skip-{}", std::process::id()));
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("kept.bin"), vec![7u8; 4096]).unwrap();
+        std::fs::write(src.join("denied.bin"), vec![9u8; 8192]).unwrap();
+        // 目标只有 kept.bin：denied.bin 就是「复制阶段跳过」的那一件。
+        std::fs::write(dst.join("kept.bin"), vec![7u8; 4096]).unwrap();
+
+        let plain = CopyOptions { legacy: false, verify: Verify::Size, ..CopyOptions::default() };
+        assert!(
+            verify_tree_opts(&src, &dst, &plain).is_err(),
+            "没有跳过清单时，缺件必须判失败"
+        );
+
+        let sink: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![src.join("denied.bin")]));
+        let with_skips = CopyOptions { skip_sink: Some(Arc::clone(&sink)), ..plain.clone() };
+        let report = verify_tree_opts(&src, &dst, &with_skips).expect("列出跳过项后应通过");
+        assert_eq!(report.skipped_ok, 1, "跳过的条目要单独计数，不能算成漏搬");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

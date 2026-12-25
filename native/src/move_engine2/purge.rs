@@ -823,4 +823,37 @@ mod tests {
         let sid = current_sid();
         assert!(sid.is_none() || sid.unwrap().starts_with("S-1-"));
     }
+
+    /// 整棵子树一次进回收站：真建、真删、按实际结果断言。
+    ///
+    /// 这条覆盖两个之前没测过的边界：**目录级删除**（不是逐件）与 **>260 字符长路径**。
+    /// 现场造 8 层目录、总长超过 260，里面 3 个文件；`recycle_tree` 必须一次成功，
+    /// 源目录消失，且报告的文件数不小于实建数——报少了就是账目不准。
+    #[test]
+    fn recycle_tree_handles_nested_and_overlong_paths() {
+        use std::fs;
+        let base = std::env::temp_dir().join(format!("dustless-tree-{}", std::process::id()));
+        let mut deep = base.clone();
+        for i in 0..12 {
+            deep = deep.join(format!("d{depth}{:021}", depth = i));
+        }
+        assert!(
+            deep.to_string_lossy().len() > 260,
+            "夹具路径必须超过 260 字符，实际 {}",
+            deep.to_string_lossy().len()
+        );
+        fs::create_dir_all(util::long_path(&deep)).expect("建深目录失败");
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            fs::write(util::long_path(&deep.join(name)), vec![1u8; 1024]).expect("写夹具失败");
+        }
+
+        let report = recycle_tree(&base, true).expect("整树回收失败");
+        assert!(!util::exists(&base), "回收后源目录必须消失");
+        assert!(report.files >= 3, "报告文件数偏少：{}", report.files);
+        // 口径：计数从子项开始走，根本身不计（12 层 → dirs = 12）。
+        assert!(report.dirs >= 12, "报告目录数偏少：{}", report.dirs);
+        assert_eq!(report.mode, "recycle");
+
+        let _ = fs::remove_dir_all(util::long_path(&base));
+    }
 }

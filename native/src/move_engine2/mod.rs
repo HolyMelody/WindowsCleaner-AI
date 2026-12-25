@@ -275,6 +275,21 @@ fn copy_options(profile: copy::Profile) -> copy::CopyOptions {
     opts
 }
 
+/// 复制阶段记下的「明确跳过」路径清单，校验阶段按同一份清单判定。
+pub(crate) type SkipSink = std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>;
+
+/// 搬迁流程专用的选项：复制与校验共用同一个跳过收集口。
+///
+/// 原来这里只调 `copy_options(profile)`，`skip_sink` 是 `None`，于是复制阶段
+/// 「读不到 / 没权限 / 链接 / 认不出的类型」只计数不记路径；校验阶段拿不到清单，
+/// 就把这些条目当成「真没搬到」，整次搬迁报校验不一致并回滚。
+/// 表现是：宽容模式下明确跳过了 N 件，用户看到的却是「搬迁失败」。
+fn copy_options_shared(profile: copy::Profile, skips: &SkipSink) -> copy::CopyOptions {
+    let mut opts = copy_options(profile);
+    opts.skip_sink = Some(std::sync::Arc::clone(skips));
+    opts
+}
+
 fn sanitized_name(source: &Path) -> String {
     let name = source
         .file_name()
@@ -471,6 +486,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     // 2. 复制（先清掉可能存在的半截暂存）
     // 分级只看一次：整棵树按 data 还是 install 处理，在复制前定下来，校验用同一个口径。
     let profile = copy::tree_profile(&staged);
+    // 复制与校验共用一份跳过清单：复制时记路径，校验时据此放过「明确跳过」的条目。
+    let skips: SkipSink = Default::default();
     if matches!(after_stage, "plan" | "reserved" | "renamed" | "copy_start") {
         if util::exists(&dest_staging) {
             remove_tree(&dest_staging)?;
@@ -478,7 +495,7 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         journal.append("copy_start", serde_json::json!({"dest": snap.dest_staging, "files": snap.files, "bytes": snap.bytes}))?;
         let mut stats = copy::CopyStats::default();
         let started = std::time::Instant::now();
-        let opts = copy_options(profile);
+        let opts = copy_options_shared(profile, &skips);
         p_begin(snap.bytes);
         match copy::copy_tree_opts(&staged, &dest_staging, &mut stats, &opts) {
             Ok(()) => {
@@ -490,6 +507,8 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
                         "ms": started.elapsed().as_millis(),
                         "profile": profile.text(), "verify": opts.verify.text(), "workers": opts.workers,
                         "big_files": stats.big_files,
+                        "skipped": stats.skipped,
+                        "skip_sample": stats.skip_sample,
                     }),
                 )?;
             }
@@ -508,7 +527,7 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         P_PHASE.store(2, AtOrd::Relaxed);
         p_label("校验：比大小 + 首尾 4 KB");
         let started = std::time::Instant::now();
-        let opts2 = copy_options(profile);
+        let opts2 = copy_options_shared(profile, &skips);
         match copy::verify_tree_opts(&staged, &dest_staging, &opts2) {
             Ok(report) => {
                 journal.append(
@@ -519,6 +538,7 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
                         "checked_bytes": report.checked_bytes,
                         "mode": report.mode,
                         "ms": started.elapsed().as_millis(),
+                        "skipped_ok": report.skipped_ok,
                     }),
                 )?;
             }
@@ -668,7 +688,8 @@ pub fn rollback(journal: &Journal, snap: &Snapshot) -> Result<(), String> {
     //    回退就是把它搬回源位置——不是把目标删掉了事。
     if !util::exists(&staged) && util::exists(&dest) && !util::exists(&source) && !util::is_reparse(&dest) {
         let mut stats = copy::CopyStats::default();
-        let opts = copy_options(copy::tree_profile(&dest));
+        let skips: SkipSink = Default::default();
+        let opts = copy_options_shared(copy::tree_profile(&dest), &skips);
         match copy::copy_tree_opts(&dest, &source, &mut stats, &opts) {
             Ok(()) => {
                 let vopts = copy::CopyOptions { legacy: false, verify: copy::Verify::Size, ..opts.clone() };
@@ -1056,7 +1077,8 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     p_begin(plan.bytes);
     let mut stats = copy::CopyStats::default();
     let dest_staging = PathBuf::from(&plan.dest_staging);
-    let opts = copy_options(copy::tree_profile(&current));
+    let skips: SkipSink = Default::default();
+    let opts = copy_options_shared(copy::tree_profile(&current), &skips);
     if let Err(e) = copy::copy_tree_opts(&current, &dest_staging, &mut stats, &opts) {
         let _ = journal.append("failed", serde_json::json!({"stage": "copy", "error": e}));
         let _ = remove_tree(&dest_staging);
@@ -1066,9 +1088,10 @@ pub fn known_move(folder_id: &str, to: &str) -> Result<String, String> {
     p_label("校验：比大小 + 首尾 4 KB");
     let _ = journal.append(
         "copy_done",
-        serde_json::json!({"files": stats.files, "bytes": stats.bytes, "aсl": 0, "acl": stats.acl_copied}),
+        serde_json::json!({"files": stats.files, "bytes": stats.bytes, "aсl": 0, "acl": stats.acl_copied,
+                           "skipped": stats.skipped, "skip_sample": stats.skip_sample}),
     );
-    if let Err(e) = copy::verify_tree(&current, &dest_staging) {
+    if let Err(e) = copy::verify_tree_opts(&current, &dest_staging, &opts) {
         let _ = journal.append("failed", serde_json::json!({"stage": "verify", "error": e}));
         let _ = remove_tree(&dest_staging);
         return Err(format!("校验失败：{e}（原目录未动）"));
