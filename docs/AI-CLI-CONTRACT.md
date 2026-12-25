@@ -52,6 +52,14 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
 调用方看到 2 时先看首行是 `回收站体检：…` 还是 `unknown verb`，别一律当成命令行写错了。
 （2026-12-25 复查时确认：这个撞码没有改，因为可能已有脚本按 2 判坏盘。）
 
+### 3.2 例外：`--move-check` 永远 exit 0，结论只在 `.ok`
+
+检查搬迁可行性不是清理动词，它答的是「能不能搬」这个问题本身。
+所以 0.26.3 实测：源目录被 DENY 掉读权限时，它照样 `exit 0`，只在 JSON 里给
+`{"event":"move-check","ok":false,"hint":"源目录读不动（拒绝访问。 (os error 5)）：…"}`。
+
+调用方**必须读 `.ok`**，不能拿 `exit 0` 当「可以搬」。缺参仍是 `exit 2`。
+
 ## 4. NDJSON 事件
 
 每行一个对象，字段按事件类型：
