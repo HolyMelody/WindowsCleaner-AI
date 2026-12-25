@@ -3945,6 +3945,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
                 // --move-act：检查完直接真搬这一条，用来看事务列表的变化
                 if argv.iter().any(|a| a == "--move-act") {
+                    // --move-root <目录>：自检时把目标根钉死，不依赖配置文件里的默认根。
+                    // 真实 GUI 点击走的是同一个 on_move2_start 回调，所以这条口子
+                    // 能端到端跑「复制→校验→指针→删旧」整条链。
+                    if let Some(j) = argv.iter().position(|a| a == "--move-root") {
+                        if let Some(root) = argv.get(j + 1).cloned() {
+                            ui.set_move2_picked_root(root.into());
+                        }
+                    }
                     let weak = ui.as_weak();
                     slint::Timer::single_shot(Duration::from_millis(4200), move || {
                         if let Some(ui) = weak.upgrade() {
