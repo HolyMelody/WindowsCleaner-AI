@@ -4888,6 +4888,11 @@ fn summary(r: &CleanResult) -> String {
     if r.skipped_full > 0 {
         s.push_str(&format!(" · 回收站装不下 {}", r.skipped_full));
     }
+    // 清单关掉时，这一批在做之前就注定不可还原。不写这句，用户会以为「回收站里有、总能找回来」。
+    // 2026-12-26 实测：manifest=false 走整树通道，目录整个没了、也不写清单。
+    if !crate::config::manifest_enabled() && r.bytes_freed > 0 {
+        s.push_str(" · 清单已关，本批不可还原");
+    }
     s
 }
 
@@ -5298,7 +5303,17 @@ fn wire_settings(ui: &Shell) {
             let v = !ui.get_set_manifest();
             ui.set_set_manifest(v);
             set_cfg_bool("manifest", v);
-            ui.set_set_hint("清理清单开关已保存（重启生效）".into());
+            // 关掉清单不是「少写一个文件」，是「以后清掉的东西说不清在哪」。
+            // 2026-12-26 实测：manifest=false 时清理走整树通道，目录整个没了、清单也不写，
+            // 回收站里有副本但工具不再记路径，等于「不可还原」。这句话必须在这里说。
+            ui.set_set_hint(
+                if v {
+                    "清理清单：开（重启生效）。清掉的文件会记路径，可在清理记录里还原".to_string()
+                } else {
+                    "清理清单：关（重启生效）。关掉之后清理不再记路径，清掉的东西找不回来——只留一个「不可还原」的空账".to_string()
+                }
+                .into(),
+            );
         });
     }
     {
