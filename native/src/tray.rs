@@ -583,15 +583,6 @@ fn show_menu(hwnd: isize) {
 
         match picked as usize {
             CMD_OPEN => show_main(),
-            CMD_DISK => {
-                crate::request_page(1);
-            }
-            CMD_MOVE => {
-                crate::request_page(2);
-            }
-            CMD_SETTINGS => {
-                crate::request_page(3);
-            }
             CMD_QUIT => {
                 EXITING.store(true, Ordering::SeqCst);
                 let main = main_hwnd();
@@ -599,8 +590,47 @@ fn show_menu(hwnd: isize) {
                     PostMessageW(main, WM_CLOSE, 0, 0);
                 }
             }
-            _ => {}
+            other => {
+                if let Some(page) = menu_page(other) {
+                    crate::request_page(page);
+                }
+            }
         }
+    }
+}
+
+/// 托盘菜单项 → 页码。
+///
+/// 抽成纯函数是为了能被单测钉死。2026-12-26 夜班 GUI 实测：点菜单「设置」跳到了「搬迁」，
+/// 原因是这里写的是 `request_page(3)`，而 3 是旧引擎搬迁页、设置页是 5；
+/// 「搬家迁移」写的是 2，而 2 是「应用与自定义」、导航条上的搬迁页是 8。
+/// 这种「数字对不上号」的错人眼看代码看不出来，只能靠断言。
+pub(crate) fn menu_page(cmd: usize) -> Option<i32> {
+    match cmd {
+        CMD_DISK => Some(crate::PAGE_DISK),
+        CMD_MOVE => Some(crate::PAGE_MOVE2),
+        CMD_SETTINGS => Some(crate::PAGE_SETTINGS),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{menu_page, CMD_DISK, CMD_MOVE, CMD_OPEN, CMD_QUIT, CMD_SETTINGS};
+
+    #[test]
+    fn tray_menu_items_land_on_the_pages_their_labels_promise() {
+        // 「C 盘专清」= 文件与空间页
+        assert_eq!(menu_page(CMD_DISK), Some(crate::PAGE_DISK));
+        // 「搬家迁移」= 导航条上的搬迁页（PAGE_MOVE2=8），不是旧引擎页 3、更不是应用页 2
+        assert_eq!(menu_page(CMD_MOVE), Some(crate::PAGE_MOVE2));
+        assert_ne!(menu_page(CMD_MOVE), Some(crate::PAGE_MOVE));
+        // 「设置」= 设置页 5，不是旧引擎搬迁页 3
+        assert_eq!(menu_page(CMD_SETTINGS), Some(crate::PAGE_SETTINGS));
+        assert_ne!(menu_page(CMD_SETTINGS), Some(crate::PAGE_MOVE));
+        // 打开主界面 / 退出走别的分支，不产生页切
+        assert_eq!(menu_page(CMD_OPEN), None);
+        assert_eq!(menu_page(CMD_QUIT), None);
     }
 }
 
