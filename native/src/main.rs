@@ -452,6 +452,39 @@ fn fill_home(ui: &Shell) {
     }
     ui.set_home_lotuses(ModelRc::new(VecModel::from(lotuses)));
     refresh_cleanable(ui);
+    start_sweep_estimate(ui);
+}
+
+/// 首页「预计可清理」不再永远显示「—」：启动后自己在后台量一次，给硬预算，量到多少算多少。
+///
+/// 旧行为（审计第 2 条，判定「半真」）：`sweep_cleanable()` 只从扫描缓存里取数，
+/// 没点过扫描就是 `None`，界面长期挂一个「—」占着位置。
+/// 新行为：最多量 2.5 秒，先把下界摆出来；真扫描跑过之后由
+/// `update_sweep_cache_from_scan()` 用完整值覆盖，估算不会反过来盖掉实测。
+fn start_sweep_estimate(ui: &Shell) {
+    if sweep_cleanable().is_some() {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let options = sweep_options();
+        let bytes = clean::measure_options(&options, std::time::Duration::from_millis(2500));
+        match sweep_cache().lock() {
+            Ok(mut cache) => {
+                if cache.is_some() {
+                    // 已经有实测值了，估算让位
+                    return;
+                }
+                *cache = Some(bytes);
+            }
+            Err(_) => return,
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh_cleanable(&ui);
+            }
+        });
+    });
 }
 
 /// C 盘专清这一页拿到的全部条目，下标即界面的 key。
@@ -2001,6 +2034,30 @@ fn main() -> Result<(), slint::PlatformError> {
                 std::process::exit(3);
             }
         }
+    }
+    // 首页那行「预计可清理」的估算口径，单开一个入口给机器验：
+    // 界面里是后台线程跑同一个函数（start_sweep_estimate），这里只是把它变成可复跑的命令。
+    if args.iter().any(|a| a == "--sweep-estimate") {
+        let budget = args
+            .iter()
+            .position(|a| a == "--budget-ms")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(2500);
+        let options = sweep_options();
+        let started = std::time::Instant::now();
+        let bytes = clean::measure_options(&options, std::time::Duration::from_millis(budget));
+        emit_json_line(serde_json::json!({
+            "event": "sweep-estimate",
+            "ok": true,
+            "bytes": bytes,
+            "human": human(bytes),
+            "budget_ms": budget,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "options": options.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>(),
+            "note": "预算到点就是下界，不是完整值",
+        }));
+        return Ok(());
     }
     if args.iter().any(|a| a == "--update-apply") {
         match update::apply() {
