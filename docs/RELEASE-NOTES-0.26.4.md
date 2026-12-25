@@ -27,6 +27,21 @@
 
 界面里的数字和这条命令是**同一个函数**算的，所以这条命令能当界面的读数凭证。
 
+## 实测读数（release 构建，`sha256 9895ef97…`、19 874 816 B）
+
+```
+> omnisweep-native.exe --sweep-estimate --budget-ms 2500
+{"budget_ms":2500,"bytes":1092255629,"elapsed_ms":1416,"event":"sweep-estimate",
+ "human":"1.0 GB","note":"预算到点就是下界，不是完整值","ok":true,
+ "options":["Prefetch","UserTemp","WindowsTemp","SystemLogs","SoftwareDistribution",
+ "BrowserCache","TempFilesC","DeliveryOptimization","Thumbnails","Defender","InetCache",
+ "WerReports","ShaderCache","NvidiaDebugLogs","WpsBackups","AiTools","DevCaches","AppsCache"]}
+exit=0
+```
+
+18 项在 1 416 ms 内走完，没撞 2 500 ms 预算，所以这台机器上这一轮是**完整值**而不是下界；
+换台慢盘就会是下界——两种情况的 JSON 都长一样，唯一的区别是 `elapsed_ms` 顶到 `budget_ms`。
+
 ## 诚实边界
 
 - 预算到点的数字是**下界**，不是完整值。界面上写的是「预计可清理」，语义对得上；JSON 里也带着 `note`。

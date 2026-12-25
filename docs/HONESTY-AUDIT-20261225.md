@@ -23,7 +23,7 @@
 | # | 功能 | 判定 | 实测读数 / 证据 |
 |---|---|---|---|
 | 1 | 概览：三盘剩余/占比 | 真 | 截图 `E:\zz-bench\shots\rel-home-0255.png`：剩余 22.1 GB / 已用 89% / D 64% E 82%，与 `Get-PSDrive` 同刻一致 |
-| 2 | 概览：「预计可清理」 | 半真 | 界面长期显示「—」：没有汇总估算，占着位置不办事（不撒谎，但没用） |
+| 2 | 概览：「预计可清理」 | 半真 → **真（0.26.4）** | 旧：只肯用扫描缓存，没点过扫描就永远「—」。新：启动后后台按 2.5 s 预算自量一次，量到多少摆多少；同函数可命令行复跑 `--sweep-estimate`。仍是下界（预算到点即截断），界面文案是「预计」，JSON 带 note |
 | 3 | 文件与空间 | 真 | 截图 `real-disk.png`：共 203.2 GB / 已用 176.2 GB (87%)，与盘面一致 |
 | 4 | 应用与自定义（4 组 Chrome/Intel/DirectX/Edge） | 半真 | 截图 `real-custom.png` 四组全「待扫描」；`--zidu-scan` 能真扫（`paths=1 items=1 bytes=5242880` 那次指向 E 盘夹具），但**页面「扫描」按钮我没按过** |
 | 5 | 清理执行（逐件通道） | 真 | `docs/CLEAN-DISK-20261224.md` 第 18 节：修完后同夹具 4/4 成功、exit 0 |
@@ -41,7 +41,7 @@
 | 17 | 搬迁成功后的按钮文案 | 半真 → 真（0.25.7） | 原来搬成功后仍写「检查没过，不能搬」；现在写「已搬完」 |
 | 18 | 搬迁回滚 / 接着搬 / 搬回原位 | 半真 | 有实现（`run_rollback`/`run_resume`/`run_back`）且有单测（`rollback_after_done_moves_data_back_from_dest` 63 s 通过），**GUI 按钮未按过** |
 | 19 | 更新检查 | **真（0.25.7 发布后才通）** | 先把 v0.25.7 资产真发上去（`gh release create`，asset `omnisweep-native.exe` 19,841,024 B、digest `sha256:645b02fe…`）。0.25.7 自查：`latest":"v0.25.7"  newer=false`；**拿 v0.24.9 旧包自查：`current=0.24.9 latest=v0.25.7 newer=true sha256=645b02fe…`** —— 方向和校验都对 |
-| 20 | 更新应用（`--update-apply`） | 未验 | 有入口；真要验得在一个旧版副本上做，覆盖完还要核对 sha，本轮没做 |
+| 20 | 更新应用（`--update-apply`） | **真（2026-12-26 实测）** | 在 `D:\zz-bench\upd\` 放一份 0.26.2 副本，跑 `--update-apply`：`{"applied":true,"from":"0.26.2","to":"v0.26.3","bytes":19868672,"ok":true}`；文件 sha256 `cfeb4173…`（0.26.2）→ `3a4c11a7…`（0.26.3，与 release 资产 digest 一致）；`--version` 输出 `Dustless 0.26.3 · native`。取证 `E:\zz-bench\update-apply-0263.txt` |
 | 21 | 回收站体检 `--rb-doctor` | 真（码有歧义） | `回收站体检：2 个盘有条目`、exit 2（2 在这里指「发现坏盘」，已写进契约 §3.1） |
 | 22 | 清回收站 | 真 | `--rb-test` 走 before/freed/after 三段，历史实测见 `docs/CLEAN-DISK-20261224.md` |
 | 23 | AI CLI 契约（list/scan/clean/dry-run/预算/退出码） | 真 | 见 §2 表下方的 smoke 摘要与 `docs/AI-CLI-CONTRACT.md` |
