@@ -372,6 +372,17 @@ pub fn prepare(source: &Path, target_root: Option<&Path>) -> Result<MovePlan, St
     };
     target::validate(&root)?;
 
+    // 检查阶段就得拦下「读不动的目录」。
+    // footprint() 遇到 read_dir 失败是安静地当 0 件，于是界面上显示「0 文件，可以搬」，
+    // 一直拖到 apply 阶段改名失败才暴露（夜班观察项 O1：deny 目录 `ok=true`、0 文件）。
+    // 这里直接读一次根目录：读不动就当场拒绝，别让用户以为检查过了。
+    if let Err(e) = std::fs::read_dir(util::long_path(source)) {
+        return Err(format!(
+            "源目录读不动（{e}）：{}。检查阶段直接拒，不搬到一半才发现。",
+            source.display()
+        ));
+    }
+
     let (bytes, files, truncated) = target::footprint(source, 20_000);
     target::has_room(&root, bytes)?;
 

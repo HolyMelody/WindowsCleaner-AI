@@ -4943,6 +4943,15 @@ fn wire_disk(ui: &Shell) {
                         ui.set_disk_busy(false);
                         ui.set_disk_hint(format!("{}{}", summary(&r2),
                             if incomplete { " · 请重新扫描确认剩余项目" } else { "" }).into());
+                        // 收尾必须把「进行中」的两行清掉。夜班实测（观察项 O5）：
+                        // 清理跑完后状态栏还挂着「正在测量速度 · 正在估算」，看着像没结束，
+                        // 而真正该看的「已释放 X MB」挤在下面的提示行里。
+                        ui.set_disk_speed("".into());
+                        ui.set_disk_current("".into());
+                        ui.set_disk_progress(1.0);
+                        ui.set_disk_progress_text(
+                            format!("完成 {}", human(r2.bytes_freed)).into(),
+                        );
                         fill_disk_usage(&ui);
                         fill_home(&ui);
                         refresh_selection(&ui);
