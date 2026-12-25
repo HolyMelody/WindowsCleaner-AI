@@ -232,7 +232,7 @@ fn recycle_via_temp(
     dir: &Path,
     files: &[(PathBuf, u64)],
     deleted: &(impl Fn(&Path, u64) + Sync),
-) -> Result<(u64, usize, Vec<(PathBuf, u64)>), String> {
+) -> Result<(u64, usize, Vec<(PathBuf, u64)>, PathBuf), String> {
     let mut label = format!("~dltmp-{}-1", std::process::id());
     let mut temp = dir.join(&label);
     let mut bump = 1;
@@ -272,7 +272,7 @@ fn recycle_via_temp(
             for (origin, _, size) in &moved {
                 deleted(origin, *size);
             }
-            Ok((bytes, moved.len(), left))
+            Ok((bytes, moved.len(), left, temp))
         }
         Err(error) => {
             // 回滚：搬回去，原位不留缺口。
@@ -1110,6 +1110,12 @@ impl CleanupPlan {
                         true,
                         format!("{} 个文件整目录搬运", files.len()),
                     )]);
+                    // 清单（last-clean.tsv）也必须记这一条，否则「清理了能还原」是空壳：
+                    // 回收站里确实躺着一个 $R 目录、$I 里写着 dir 的原路径，
+                    // 但还原只认清单，清单没有这条就 matched=0 → restored=0。
+                    // 2026-12-25 实测：清 5 个文件 5 MB，`--undo-test` 报 empty=true。
+                    crate::manifest::record_sized(dir, bytes);
+                    crate::manifest::flush();
                 }
                 Err(error) => {
                     // 快路失败（权限、回收站不可写）：退回逐个处理，不丢文件。
@@ -1137,7 +1143,7 @@ impl CleanupPlan {
             let outcome = recycle_via_temp(dir, &files, deleting);
             add(&STAGES.temp_us, t_temp);
             match outcome {
-                Ok((bytes, done, left)) => {
+                Ok((bytes, done, left, temp_path)) => {
                     STAGES.temp_items.fetch_add(done as u64, Ordering::Relaxed);
                     STAGES.whole_ok.fetch_add(1, Ordering::Relaxed);
                     result.items_cleaned = result.items_cleaned.saturating_add(done as u64);
@@ -1151,6 +1157,10 @@ impl CleanupPlan {
                         true,
                         format!("{done} 个文件经临时子树搬运，还原后落在 ~dltmp"),
                     )]);
+                    // 这条 $I 的原路径是临时子树（不是 dir），所以清单记临时子树——
+                    // 还原出来的位置就是系统层面真实的原位置。只记 dir 会永远 match 不到。
+                    crate::manifest::record_sized(&temp_path, bytes);
+                    crate::manifest::flush();
                     if left.is_empty() {
                         temp_moved = true;
                     } else {

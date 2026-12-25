@@ -185,7 +185,12 @@ impl Progress {
                     }
                     let cpu_after = cpu_ms();
                     let busy = match (cpu_before, cpu_after) {
-                        (Some(before), Some(after)) => after.saturating_sub(before) > 100,
+                        // 判「是不是还在干活」的门槛：1.5 秒窗口里至少 700 ms CPU（≈47%）。
+                        // 原来是 100 ms（≈6.7%），等于只要别的线程有零星进度就把报警压掉——
+                        // 2026-12-25 实测：单测并发跑时这条 watchdog 永远不响，测试红，
+                        // 而真实场景里「一个 worker 卡死、另一个还在跑」也会被静默吞掉。
+                        // 长单步（整棵目录搬运、慢盘顺序读）是单线程吃满 CPU，远超这个门槛。
+                        (Some(before), Some(after)) => after.saturating_sub(before) > busy_cpu_ms(),
                         _ => true,
                     };
                     if busy {
@@ -501,6 +506,20 @@ fn cpu_ms() -> Option<u64> {
     None
 }
 
+/// 判「还在干活」的 CPU 门槛（1.5 秒窗口内累计）。默认 700 ms ≈ 47% 单核占用。
+///
+/// 为什么不是 100 ms：watchdog 的语义是「没 tick 且没在耗 CPU = 卡死」。
+/// 100 ms 的门槛等于只要进程里有**任何**背景线程在跑就把报警压掉，
+/// 实测（2026-12-25）并发单测时 `stall_watch_reports_when_nothing_beats` 永远是红的；
+/// 换成真实现场就是「一个 worker 卡住、另一个 worker 还在推」被静默忽略。
+/// 单测要确定性，可以用 `DUSTLESS_STALL_BUSY_CPU_MS` 把这个门槛抬到不可达。
+fn busy_cpu_ms() -> u64 {
+    std::env::var("DUSTLESS_STALL_BUSY_CPU_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(700)
+}
+
 fn median_sorted(values: &[f64]) -> f64 {
     let n = values.len();
     if n == 0 {
@@ -667,6 +686,9 @@ mod tests {
 
     #[test]
     fn stall_watch_reports_when_nothing_beats() {
+        // 并发单测时本进程 CPU 一直在涨，busy 门槛会把报警压掉（这本身是设计）。
+        // 这条测的是「真没动静就要报」，所以把门槛抬到不可达，让判定只看 stalled_for。
+        std::env::set_var("DUSTLESS_STALL_BUSY_CPU_MS", "999999");
         let p = Progress::new();
         let (tx, rx) = std::sync::mpsc::channel();
         let watch = p.spawn_stall_watch(Duration::from_millis(100), move |stalled| {
@@ -677,6 +699,7 @@ mod tests {
             .expect("watchdog should report a stall");
         assert!(stalled >= Duration::from_millis(100));
         drop(watch);
+        std::env::remove_var("DUSTLESS_STALL_BUSY_CPU_MS");
     }
 
     #[test]

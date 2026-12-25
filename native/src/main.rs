@@ -2545,8 +2545,10 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(position) = std::env::args().position(|a| a == "--cleanlog-test") {
         let args: Vec<String> = std::env::args().collect();
         let Some(target) = args.get(position + 1) else {
+            // 缺参是参数错，按契约 exit 2。原来这里 return Ok(()) → exit 0，
+            // 于是脚本把「用法提示」当成「跑成功了」。2026-12-25 自检表里就是这么误导的。
             out_line!("用法: --cleanlog-test <目录>");
-            return Ok(());
+            std::process::exit(2);
         };
         let started = cleanlog::epoch_secs();
         let pattern = args
@@ -2799,6 +2801,17 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     if !tray::acquire_single_instance() {
+        // 第二个实例现在会**立刻退出 0**。原来是完全静默的，于是自动化（和用户）
+        // 都以为「我传的 --disk / --checkup / --move-src … 生效了」，其实一个都没做：
+        // 2026-12-25 的自检就吃过这个亏——一个 `--about` 留下的孤儿窗口把后面十几个
+        // 页切入口全吞了，日志全是「exit 0 + 0 字节」。静默失败比报错更坏，这里至少吭一声。
+        let asked = std::env::args().skip(1).collect::<Vec<_>>();
+        if !asked.is_empty() {
+            println!(
+                "already running: 另有一个 Dustless 正在运行，本次请求（{}）没有执行（exit 0）",
+                asked.join(" ")
+            );
+        }
         return Ok(());
     }
 
@@ -3907,6 +3920,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.set_move2_sel_path(chk.path.clone().into());
                         ui.set_move2_sel_size(chk.size.clone().into());
                         ui.set_move2_sel_ok(chk.ok);
+                        // 重新检查过就把「已搬完」擦掉：这是另一条待搬的目录了。
+                        ui.set_move2_sel_moved(false);
                         let busy: Vec<slint::SharedString> =
                             chk.busy.iter().map(|s| s.as_str().into()).collect();
                         ui.set_move2_busy_procs(ModelRc::new(VecModel::from(busy)));
@@ -3944,7 +3959,7 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 picked
             };
-            move2_async(&ui, "正在搬：先复制、再校验、最后建指针…", move || {
+            move2_async(&ui, "正在搬：先复制、再校验、最后建指针…", true, move || {
                 move_engine2::ui::run_move(&source, &root)
             });
         });
@@ -3953,7 +3968,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_move2_resume(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let id = id.to_string();
-                move2_async(&ui, "从上一个成功阶段接着搬…", move || {
+                move2_async(&ui, "从上一个成功阶段接着搬…", true, move || {
                     move_engine2::ui::run_resume(&id)
                 });
             }
@@ -3963,7 +3978,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_move2_rollback(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let id = id.to_string();
-                move2_async(&ui, "把半截暂存退干净…", move || {
+                move2_async(&ui, "把半截暂存退干净…", false, move || {
                     move_engine2::ui::run_rollback(&id)
                 });
             }
@@ -3973,7 +3988,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_move2_back(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let id = id.to_string();
-                move2_async(&ui, "把这一条搬回原位…", move || move_engine2::ui::run_back(&id));
+                move2_async(&ui, "把这一条搬回原位…", false, move || move_engine2::ui::run_back(&id));
             }
         });
 
@@ -3991,7 +4006,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let folder = folder.to_string();
-            move2_async(&ui, "复制 → 校验 → 改指向 → 通知系统 → 删旧目录…", move || {
+            move2_async(&ui, "复制 → 校验 → 改指向 → 通知系统 → 删旧目录…", true, move || {
                 move_engine2::ui::run_known(&folder, &root)
             });
         });
@@ -4289,7 +4304,7 @@ fn kick_known_sizes(ui: &Shell) {
 }
 
 /// 搬一次可能是几十秒，扔后台线程；回来先刷事务列表，再报结果。
-fn move2_async<F>(ui: &Shell, label: &'static str, work: F)
+fn move2_async<F>(ui: &Shell, label: &'static str, mark_done: bool, work: F)
 where
     F: FnOnce() -> Result<String, String> + Send + 'static,
 {
@@ -4332,6 +4347,7 @@ where
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        let succeeded = matches!(&got, Ok(Ok(_)));
         let msg = match got {
             Ok(Ok(m)) => m,
             Ok(Err(e)) => e,
@@ -4347,6 +4363,9 @@ where
                 // 搬完（或失败）之后这一条的「检查」结论就过期了：源可能已变成联接、
                 // 目标可能已有残留。把勾重新打回未检查，别让按钮继续亮着骗人。
                 ui.set_move2_sel_ok(false);
+                // 但「过期」不等于「没搬成」：真搬成了就让按钮写「已搬完」，
+                // 否则会出现「刚搬完，按钮却写检查没过，不能搬」这种自相矛盾。
+                ui.set_move2_sel_moved(mark_done && succeeded);
                 ui.set_move2_hint(msg.into());
             }
         });

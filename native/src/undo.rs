@@ -1599,4 +1599,38 @@ mod tests {
         assert_eq!(src, "自度");
         assert_eq!(path, r"D:\tmp\a.log");
     }
+
+    /// 整目录通道（`recycle_tree`）的还原：载荷是一个**目录**，不是单个文件。
+    ///
+    /// 2026-12-25 实测的空壳现场：清 5 个文件 5 MB（走整目录搬运），回收站里确实躺着一个
+    /// `$R` 目录、`$I` 写着原目录路径，但清单没这条 → `--undo-test` 报 `empty=true restored=0`。
+    /// 清单补上之后能不能真的搬回来，取决于这条路径：目录载荷必须按整棵树复制，
+    /// 只读位要跟回来，且不能碰已经存在的同名文件。
+    #[test]
+    fn directory_payload_restores_whole_tree() {
+        let fixture = Fixture::new();
+        let payload = fixture.0.join("$Rpayload");
+        fs::create_dir(&payload).unwrap();
+        fs::create_dir(payload.join("nested")).unwrap();
+        fs::write(payload.join("a.txt"), b"alpha").unwrap();
+        fs::write(payload.join("nested").join("b.bin"), b"beta").unwrap();
+        let readonly = payload.join("c.txt");
+        fs::write(&readonly, b"gamma").unwrap();
+        let mut permissions = fs::metadata(&readonly).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&readonly, permissions).unwrap();
+
+        let dest = fixture.0.join("restored");
+        copy_payload_new(&payload, &dest).expect("目录载荷应当整棵复制");
+
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(dest.join("nested").join("b.bin")).unwrap(), b"beta");
+        assert_eq!(fs::read(dest.join("c.txt")).unwrap(), b"gamma");
+        assert!(
+            fs::metadata(dest.join("c.txt")).unwrap().permissions().readonly(),
+            "只读位必须跟着回来，否则还原回来的文件和删之前不一样"
+        );
+        // 副本写好后原件仍在桶里（fallback 语义）：这里只验目标树完整。
+        assert!(payload.join("a.txt").exists());
+    }
 }

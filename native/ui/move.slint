@@ -459,6 +459,8 @@ export component Move2Pane inherits Rectangle {
     // 「检查」过了没有。没过就不许按「开始搬移」——否则程序照样跑一遍复制→失败→回滚，
     // 看着像自己抽风（实测 deny 读的目录就是这条轨迹）。
     in property <bool> sel-ok: false;
+    // 刚搬完的那一小段时间：按钮写「已搬完」，不再写「检查没过，不能搬」。
+    in property <bool> sel-moved: false;
     in property <string> hint: "";
     in property <[string]> busy-procs: [];
     in property <bool> busy: false;
@@ -1302,12 +1304,14 @@ export component Move2Pane inherits Rectangle {
                             Rectangle {
                                 height: 44px;
                                 border-radius: 16px;
-                                background: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0) ? T.soft : T.ink;
+                                background: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0 || root.sel-moved) ? T.soft : T.ink;
                                 Text {
                                     width: parent.width;
                                     height: parent.height;
-                                    text: root.busy ? "搬移中…" : (root.sel-path == "" ? "开始搬移" : (!root.sel-ok ? "检查没过，不能搬" : "开始搬移"));
-                                    color: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0) ? #B4B1AB : #FAF9F7;
+                                    // 搬成功之后源已经变成联接、检查结论过期，原来按钮会继续显示
+                                    // 「检查没过，不能搬」——刚搬完就告诉你没搬成，属于自相矛盾。
+                                    text: root.busy ? "搬移中…" : (root.sel-moved ? "已搬完" : (root.sel-path == "" ? "开始搬移" : (!root.sel-ok ? "检查没过，不能搬" : "开始搬移")));
+                                    color: (root.busy || root.sel-path == "" || !root.sel-ok || root.busy-procs.length > 0 || root.sel-moved) ? #B4B1AB : #FAF9F7;
                                     font-size: 13.5px;
                                     font-family: "OmniSerif";
                                     letter-spacing: 1.5px;

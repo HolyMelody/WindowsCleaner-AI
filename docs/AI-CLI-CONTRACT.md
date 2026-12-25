@@ -45,6 +45,13 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
 `4` 的判定写死在 `ai_clean_exit_code`：`admin_batch && !is_elevated() && items_cleaned == 0
 && bytes_freed == 0`。它出现时程序**在动任何目录之前**就退出了，系统目录没被碰过。
 
+### 3.1 例外：`--rb-doctor` 用 2 表示「发现坏盘」
+
+这个入口是体检，不是清理：它没有「全清 / 部分清」的概念。
+`exit 2` 在这里的意思是**扫到了删不动的盘**（`broken > 0`），不是参数写错。
+调用方看到 2 时先看首行是 `回收站体检：…` 还是 `unknown verb`，别一律当成命令行写错了。
+（2026-12-25 复查时确认：这个撞码没有改，因为可能已有脚本按 2 判坏盘。）
+
 ## 4. NDJSON 事件
 
 每行一个对象，字段按事件类型：
@@ -127,6 +134,12 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
 - `scan` 不接受 `--json`，`clean` 的 `--dry-run` 之外没有「只报不进回收站」的模式。
 - 没有 `--items all`；要清全部得自己从 `list` 取 id 拼。
 - 没有 offset/分页：`list` 一次全量。
+- **`--about` / `--disk` / `--custom` / `--move` / `--undo` / `--settings` / `--checkup` 是页切开关，不是 CLI 命令**：
+  它们开窗、停在你指定的那页、**不会退出**。当 CLI 用会挂住，当成「取信息」会一无所获。
+- **产品是单实例的**：已经有一个 Dustless 在跑时，第二个实例立刻 `exit 0`，
+  只在带参数时打一行 `already running: … 本次请求（…）没有执行`（0.25.6 起），
+  它不会把请求转给那个在跑的窗口。自动化跑页切入口前必须先清场：
+  `Get-Process omnisweep-native | Stop-Process -Force`。
 
 重跑本文所有样例：
 

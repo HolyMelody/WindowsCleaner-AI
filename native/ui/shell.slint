@@ -333,6 +333,7 @@ export component Shell inherits Window {
     in-out property <string> move2-sel-path: "";
     in-out property <string> move2-sel-size: "";
     in-out property <bool> move2-sel-ok: false;
+    in-out property <bool> move2-sel-moved: false;
     in-out property <string> move2-hint: "";
     in-out property <[string]> move2-busy-procs: [];
     in-out property <bool> move2-busy: false;
@@ -911,6 +912,7 @@ export component Shell inherits Window {
                     sel-path: root.move2-sel-path;
                     sel-size: root.move2-sel-size;
                     sel-ok: root.move2-sel-ok;
+                    sel-moved: root.move2-sel-moved;
                     hint: root.move2-hint;
                     busy-procs: root.move2-busy-procs;
                     busy: root.move2-busy;
