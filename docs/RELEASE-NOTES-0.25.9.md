@@ -42,10 +42,13 @@
 
 | 步 | 读数 | 说明 |
 |---|---|---|
-| `--cleanlog-test D:\zz-bench\zz-0259` | `freed=2228224 errors=0 items=4` | 4 条：`tree` 整个目录 524,288 B（整树通道）、`a.bin` 1 MB、`nested\inner.bin` 512 KB、`deep\deeper\x.bin` 128 KB |
-| 清单最后一批 | 11 行（3 条 `#dir` + 4 条目录行，共 7 个 `#dir`，无 `d:\` 根行） | 根行已按 `parent().is_none()` 挡掉；`zz-0259` 的目录行是 2020 值，不是清理时刻 |
-| `--undo-test` | `empty=false restored=4 bytes=2228224 skipped=0 scanned=170 irrecoverable=0 dirs=6 older=4` | `restored` 与清单条目数**相等**；`older=4` 是同路径的历史代，按设计不动 |
+| `--cleanlog-test D:\zz-bench\zz-0259` | `freed=2228224 errors=0 items=4`，2.43 s | 4 条：`tree` 整个目录 524,288 B（整树通道）、`a.bin` 1 MB、`nested\inner.bin` 512 KB、`deep\deeper\x.bin` 128 KB |
+| 清单最后一批 | 11 行、`#dir` 6 条、`d:\` 根行 **0** 条 | 根行已按 `parent().is_none()` 挡掉；`zz-0259` 的目录行是 2020 值，不是清理时刻 |
+| `--undo-test` | `empty=false restored=4 bytes=2228224 skipped=0 scanned=984 irrecoverable=0 dirs=6 older=4`，25.7 s | `restored` 与清单条目数**相等**；`older=4` 是同路径历史代，按设计不动；0.7 s/条里大头是扫 984 条 `$I` |
 | 还原后与基线比对 | **10 段逐字段一致**（`Compare-Object` 无差异） | 5 个文件 sha256 相同、mtime `2020-01-02T03:04:05.678`；5 个目录 mtime 全为 `2020-01-02T03:04:05.678`，包含被清空的 `tree`、`nested`、`deep\deeper`、`deep` 与根 `zz-0259` |
+
+同一套夹具在 dev 构建上先跑过一遍，读数一致（`restored=4 / bytes=2228224 / dirs=6 / older=4`，`scanned` 因回收站条数变化是 170）。
+两次都是在**私有 APPDATA** 下跑的，理由见上。
 
 本轮实测翻的三次车，都写进了代码注释：
 
