@@ -1979,6 +1979,7 @@ fn main() -> Result<(), slint::PlatformError> {
             "size": chk.size,
             "busy": chk.busy,
             "hint": chk.hint,
+            "verify": chk.verify,
         }));
         return Ok(());
     }
@@ -3910,7 +3911,14 @@ fn main() -> Result<(), slint::PlatformError> {
                             chk.busy.iter().map(|s| s.as_str().into()).collect();
                         ui.set_move2_busy_procs(ModelRc::new(VecModel::from(busy)));
                         if !busy_now {
-                            ui.set_move2_hint(chk.hint.clone().into());
+                            // 校验方式写在结论同一行：用户看到「可以搬」时，必须同时看到
+                            // 「搬完凭什么算搬对了」。
+                            let line = if chk.verify.is_empty() {
+                                chk.hint.clone()
+                            } else {
+                                format!("{}（校验：{}）", chk.hint, chk.verify)
+                            };
+                            ui.set_move2_hint(line.into());
                         }
                     }
                 });

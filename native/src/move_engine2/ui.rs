@@ -33,6 +33,8 @@ pub struct Check {
     pub size: String,
     pub busy: Vec<String>,
     pub hint: String,
+    /// 真搬这一单会用哪种校验（人话）。检查说「可以搬」时，顺手把「搬完怎么算搬对了」交代清楚。
+    pub verify: String,
 }
 
 /// 界面上不显示 `\\?\` 这种长路径前缀，用户看着像乱码。
@@ -377,7 +379,7 @@ pub fn progress() -> (f32, String) {
             }
             t
         }
-        2 => "校验中：比大小 + 首尾 4 KB，不读全量".to_string(),
+        2 => "校验中：先比大小，再按这单体量做首尾抽样或全量哈希".to_string(),
         _ => "收尾：改名、建指针、删旧副本".to_string(),
     };
     (ratio, text)
@@ -413,6 +415,7 @@ pub fn check(source: &str, root: &str) -> Check {
                         "上次搬被中断，源已改名为 {}。东西在，去下面事务列表点那一行的「接着搬」。",
                         plain(&staged.to_string_lossy())
                     ),
+                    verify: String::new(),
                 };
             }
         }
@@ -423,6 +426,9 @@ pub fn check(source: &str, root: &str) -> Check {
     }
     match prepare(&path, root_path.as_deref()) {
         Ok(plan) => {
+            // 校验口径先定下来：界面上的「搬完怎么算搬对」必须与真搬一致，
+            // 不然检查说「可以搬」、搬完却拿另一套标准，等于没交代。
+            let vmode = check_verify_mode(plan.bytes);
             // 「检查」不能只看计划。计划是算出来的，读不读得动要真开一次文件才知道：
             // 实测 D:\Download\zz-skipfix2 里有 3 个 ACL deny 读的文件，prepare 照样报
             // 「可以搬 · 40 KB / 20 个文件」，直到真复制才炸（然后整体退回）。
@@ -438,6 +444,7 @@ pub fn check(source: &str, root: &str) -> Check {
                     hint: format!(
                         "有文件打不开，搬了也校验不了：{first}。先修权限，或把这几个挪走／删掉再来（真搬会整体退回，不会半搬）"
                     ),
+                    verify: format!("{}·这单 {}", vmode.label(), util::human(plan.bytes)),
                 };
             }
             if hint.is_empty() {
@@ -469,6 +476,7 @@ pub fn check(source: &str, root: &str) -> Check {
                 size: format!("{} / {} 个文件{}", util::human(plan.bytes), plan.files, tier),
                 busy: busy_names,
                 hint,
+                verify: format!("{}·这单 {}", vmode.label(), util::human(plan.bytes)),
             }
         }
         Err(e) => Check {
@@ -478,8 +486,15 @@ pub fn check(source: &str, root: &str) -> Check {
             size: String::new(),
             busy: busy_names,
             hint: if hint.is_empty() { e } else { hint },
+            verify: String::new(),
         },
     }
+}
+
+/// 这一单会用哪种校验：环境变量可覆盖，否则按体量自动定。与真搬走的是同一个函数
+/// （`super::verify_mode_for`），所以界面写的和实际做的一定一致。
+fn check_verify_mode(bytes: u64) -> copy::Verify {
+    super::verify_mode_for(bytes)
 }
 
 /// 抽样试读：开前 `limit` 个文件，谁打不开就把「路径 + 原因」原样返回。
@@ -524,11 +539,15 @@ pub fn run_move(source: &str, root: &str) -> Result<String, String> {
     let started = std::time::Instant::now();
     execute(&plan)?;
     let _ = target::remember(&app_key(&path), Path::new(&plan.target_root));
+    // 校验方式写在结论里。原来只说「搬完：…（N ms）」，用户无从判断搬得对不对；
+    // 是不是逐字节读过全量，必须在同一条话里交代。
+    let vmode = check_verify_mode(plan.bytes);
     Ok(format!(
-        "搬完：{} → {}（{} ms）",
+        "搬完：{} → {}（{} ms，校验：{}）",
         plain(&plan.source),
         plain(&plan.dest),
-        started.elapsed().as_millis()
+        started.elapsed().as_millis(),
+        vmode.label()
     ))
 }
 

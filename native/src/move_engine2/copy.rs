@@ -216,6 +216,15 @@ impl Verify {
             Verify::Full => "full",
         }
     }
+    /// 人话：这是「校验到什么程度」的承诺，会原样写进界面结论与 journal。
+    /// 界面不写就等于没有——用户看到的只是「搬完了」，无从判断搬得对不对。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Verify::Size => "只比大小",
+            Verify::Sample => "首尾各 4 KB 哈希",
+            Verify::Full => "逐字节全量哈希",
+        }
+    }
     pub fn parse(text: &str) -> Option<Verify> {
         match text.to_ascii_lowercase().as_str() {
             "size" => Some(Verify::Size),
@@ -225,6 +234,21 @@ impl Verify {
         }
     }
 }
+
+/// 体量不超过这个数就全量哈希。256 MB 在这台机器上是 0.3 s 级别（顺序读 800 MB/s 上下），
+/// 相比复制本身可忽略；再大就退回首尾抽样，否则 2 GB 的安装目录校验会比复制还久。
+pub const FULL_VERIFY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 按本次体量决定校验口径：默认抽样会让「搬到一半坏了」在尺寸相同的情况下漏过去，
+/// 小体量没有任何理由省这点时间，所以直接全量。
+pub fn verify_for_bytes(bytes: u64) -> Verify {
+    if bytes <= FULL_VERIFY_BYTES {
+        Verify::Full
+    } else {
+        Verify::Sample
+    }
+}
+
 
 #[derive(Debug, Clone)]
 pub struct CopyOptions {
@@ -1946,6 +1970,16 @@ mod tests {
     fn verify_parse() {
         assert_eq!(Verify::parse("FULL"), Some(Verify::Full));
         assert_eq!(Verify::parse("nope"), None);
+    }
+
+    #[test]
+    fn small_trees_get_byte_for_byte_verification() {
+        // 小体量没有理由省这点时间：≤ 256 MB 一律全量哈希，再大才退回首尾抽样。
+        assert_eq!(verify_for_bytes(0), Verify::Full);
+        assert_eq!(verify_for_bytes(FULL_VERIFY_BYTES), Verify::Full);
+        assert_eq!(verify_for_bytes(FULL_VERIFY_BYTES + 1), Verify::Sample);
+        assert_eq!(Verify::Full.label(), "逐字节全量哈希");
+        assert_eq!(Verify::Sample.label(), "首尾各 4 KB 哈希");
     }
 
     #[test]

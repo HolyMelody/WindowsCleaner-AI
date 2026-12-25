@@ -846,13 +846,41 @@ mod restore_tests {
         // 夹具优先落到项目 .tools/tmp 下；目录创建失败再回退系统临时目录。
         // 注意路径里不能保留 `..` 段：long_path 加 `\\?\` 前缀后不再做
         // 规范化，`..` 会被拒（os error 123）。
-        let base = std::env::var("CARGO_MANIFEST_DIR")
+        //
+        // 2026-12-25 实测补一条：这台机器的 E 盘（本项目所在地）**删除是假成功**——
+        // `DeleteFileW` 返 TRUE、`File::delete` 不抛错，文件却还在（同操作在 C/D 上正常）。
+        // 于是「夹具放 .tools/tmp」这个偏好会让 restore 相关用例在收尾 `remove_dir` 时报
+        // os error 145（目录非空），四条用例红。修法是不要假设「能建就一定能删」：
+        // 落地前先建一个探针文件、删一次，删不掉就换下一个候选目录。
+        let candidates = std::env::var("CARGO_MANIFEST_DIR")
             .ok()
             .map(PathBuf::from)
             .and_then(|dir| dir.parent().map(|parent| parent.join(".tools").join("tmp")))
-            .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+            .into_iter()
+            .chain(std::iter::once(std::env::temp_dir()))
+            .collect::<Vec<_>>();
+        let base = candidates
+            .iter()
+            .find(|dir| deletion_works(dir))
+            .cloned()
             .unwrap_or_else(std::env::temp_dir);
         base.join(format!("dustless-health-restore-{}-{nonce}", std::process::id()))
+    }
+
+    /// 这个目录「真能删」吗：建目录 → 写探针 → 删探针 → 确认它真的消失。
+    /// 存在假成功的卷（见上），只看 `create_dir_all` 成功是不够的。
+    fn deletion_works(dir: &std::path::Path) -> bool {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let probe = dir.join(format!(".dustless-del-probe-{}", std::process::id()));
+        if std::fs::write(&probe, b"probe").is_err() {
+            return false;
+        }
+        let removed = std::fs::remove_file(&probe).is_ok();
+        let gone = !probe.exists();
+        let _ = std::fs::remove_file(&probe);
+        removed && gone
     }
 
     /// 读满 fail_after 字节后返回模拟错误，用于触发 io::copy 中途失败。

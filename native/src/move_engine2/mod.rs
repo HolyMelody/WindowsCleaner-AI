@@ -290,6 +290,28 @@ fn copy_options_shared(profile: copy::Profile, skips: &SkipSink) -> copy::CopyOp
     opts
 }
 
+/// 校验口径：环境变量 `DUSTLESS_VERIFY` 优先（size/sample/full），
+/// 没设就按本次体量自动定（≤ 256 MB 全量哈希，更大退回首尾抽样）。
+/// 复制阶段与校验阶段都走这一个函数——口径必须是一次定下来的，不能两边各算各的。
+pub(crate) fn verify_mode_for(bytes: u64) -> copy::Verify {
+    if let Ok(v) = std::env::var("DUSTLESS_VERIFY") {
+        if let Some(mode) = copy::Verify::parse(&v) {
+            return mode;
+        }
+    }
+    copy::verify_for_bytes(bytes)
+}
+
+fn copy_options_shared_for(
+    profile: copy::Profile,
+    skips: &SkipSink,
+    bytes: u64,
+) -> copy::CopyOptions {
+    let mut opts = copy_options_shared(profile, skips);
+    opts.verify = verify_mode_for(bytes);
+    opts
+}
+
 fn sanitized_name(source: &Path) -> String {
     let name = source
         .file_name()
@@ -495,7 +517,7 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
         journal.append("copy_start", serde_json::json!({"dest": snap.dest_staging, "files": snap.files, "bytes": snap.bytes}))?;
         let mut stats = copy::CopyStats::default();
         let started = std::time::Instant::now();
-        let opts = copy_options_shared(profile, &skips);
+        let opts = copy_options_shared_for(profile, &skips, snap.bytes);
         p_begin(snap.bytes);
         match copy::copy_tree_opts(&staged, &dest_staging, &mut stats, &opts) {
             Ok(()) => {
@@ -525,9 +547,10 @@ fn run_steps(journal: &Journal, snap: &Snapshot, after_stage: &str) -> Result<()
     // 3. 校验（一遍）
     if matches!(after_stage, "plan" | "reserved" | "renamed" | "copy_start" | "copy_done") {
         P_PHASE.store(2, AtOrd::Relaxed);
-        p_label("校验：比大小 + 首尾 4 KB");
+        let vmode = verify_mode_for(snap.bytes);
+        p_label(&format!("校验：比大小 + {}", vmode.label()));
         let started = std::time::Instant::now();
-        let opts2 = copy_options_shared(profile, &skips);
+        let opts2 = copy_options_shared_for(profile, &skips, snap.bytes);
         match copy::verify_tree_opts(&staged, &dest_staging, &opts2) {
             Ok(report) => {
                 journal.append(
