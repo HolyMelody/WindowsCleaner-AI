@@ -1275,7 +1275,9 @@ fn delete_batch(
     }
     crate::cleanlog::add_batch(journal);
     let t_manifest = Instant::now();
-    crate::manifest::record_batch(&landed);
+    // 直删（direct）进不了回收站：清单里必须把它们标成「不可还原」，
+    // 否则归藏页会把它们和可撤回的条目摆成一样，撤回时又静默跳过。
+    crate::manifest::record_batch_kind(&landed, channel == "direct");
     crate::manifest::flush();
     add(&STAGES.manifest_us, t_manifest);
 }

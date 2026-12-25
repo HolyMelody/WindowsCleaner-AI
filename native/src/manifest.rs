@@ -81,6 +81,16 @@ pub(crate) fn record_sized(path: &Path, size: u64) {
 /// 一批一起写。原来每写一行就 flush 一次，几万个小文件就是几万次落盘；
 /// 现在走缓冲区，由调用方在一批结束时 flush 一次。
 pub(crate) fn record_batch(items: &[(PathBuf, u64)]) {
+    record_batch_kind(items, false);
+}
+
+/// 同上，但标出这批「进了回收站没有」。
+///
+/// 直删（direct 通道：缓存、系统目录）根本不进回收站，撤回时永远找不到载荷。
+/// 清单是恢复功能的唯一依据，如果把它们和可回收条目写成同一形态，界面就只能
+/// 把它们当「暂时找不到」摆着 —— 那正是被用户点名的「糊弄」。所以这类条目在
+/// 末尾多写一列 `不可还原`，读的一方据此不再把它们算进「还能撤回」。
+pub(crate) fn record_batch_kind(items: &[(PathBuf, u64)], irrecoverable: bool) {
     if items.is_empty() {
         return;
     }
@@ -93,10 +103,18 @@ pub(crate) fn record_batch(items: &[(PathBuf, u64)]) {
             .map(|s| s.clone())
             .unwrap_or_else(|_| "涤除".to_string());
         for (path, size) in items {
-            let _ = writeln!(file, "{}\t{}\t{}", size, tag, friendly_path(path));
+            let path = friendly_path(path);
+            if irrecoverable {
+                let _ = writeln!(file, "{}\t{}\t{}\t{}", size, tag, path, IRRECOVERABLE_TAG);
+            } else {
+                let _ = writeln!(file, "{}\t{}\t{}", size, tag, path);
+            }
         }
     }
 }
+
+/// 第四列的固定值。界面与解析器按它判断「这条再也拿不回来」。
+pub(crate) const IRRECOVERABLE_TAG: &str = "不可还原";
 
 /// 清单里记「人看的那条路径」，不记 `\\?\` 前缀。
 ///

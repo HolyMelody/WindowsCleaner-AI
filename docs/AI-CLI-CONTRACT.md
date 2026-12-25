@@ -140,6 +140,10 @@ omnisweep-native.exe --ai <verb> [--items id[,id] ...] [--dry-run] [--progress] 
   只在带参数时打一行 `already running: … 本次请求（…）没有执行`（0.25.6 起），
   它不会把请求转给那个在跑的窗口。自动化跑页切入口前必须先清场：
   `Get-Process omnisweep-native | Stop-Process -Force`。
+- **入口分层要记牢**：`--version` / `--ai *` / `--move-*` / `--update-check` 等在单实例检查**之前**处理；
+  `--undo-test` / `--cleanlog-test` / 页切开关在**之后**。所以 GUI 一开，`--undo-test` 可能回
+  `already running`（实测 0.25.8：`--ai list` 能出 JSON，`--undo-test` 被吞）。
+  绕过办法：设环境变量 `OMNI_NO_SINGLE=1`（0.25.5 起就有，专供自检）。
 
 重跑本文所有样例：
 

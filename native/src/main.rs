@@ -3301,8 +3301,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--undo-test") {
         let report = undo::restore_last_clean();
         out_line!(
-            "undo-test empty={} restored={} bytes={} skipped={} scanned={}",
-            report.empty, report.restored, report.bytes, report.skipped, report.scanned
+            "undo-test empty={} restored={} bytes={} skipped={} scanned={} irrecoverable={}",
+            report.empty,
+            report.restored,
+            report.bytes,
+            report.skipped,
+            report.scanned,
+            report.irrecoverable
         );
         return Ok(());
     }

@@ -480,12 +480,53 @@ fn skip_attrs() -> bool {
 
 // ── 元数据 ──────────────────────────────────────────────────────────────────
 
+/// 只到秒的 FILETIME（搬迁引擎一直在用；秒以下是舍掉的）。
 pub fn filetime_of(t: std::time::SystemTime) -> u64 {
     let secs = t
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64 + 11_644_473_600)
         .unwrap_or(11_644_473_600);
     (secs as u64) * 10_000_000
+}
+
+/// 保住 100 ns 小数的 FILETIME。还原要的是「和删之前一模一样」，
+/// 秒级截断会让副本与原件差最多 1 秒——那正是「时间没还原」。
+pub(crate) fn filetime_exact(t: std::time::SystemTime) -> u64 {
+    let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) else {
+        return 11_644_473_600 * 10_000_000;
+    };
+    (d.as_secs() + 11_644_473_600) * 10_000_000 + (d.subsec_nanos() as u64) / 100
+}
+
+/// 给还原用：时间戳一个字节都不许截。
+pub(crate) fn set_times_exact(path: &Path, meta: &std::fs::Metadata) -> bool {
+    let handle = unsafe {
+        CreateFileW(
+            util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle as isize == -1 {
+        return false;
+    }
+    let created = meta.created().ok().map(filetime_exact);
+    let written = meta.modified().ok().map(filetime_exact);
+    let accessed = meta.accessed().ok().map(filetime_exact);
+    let ok = unsafe {
+        SetFileTime(
+            handle,
+            created.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+            accessed.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+            written.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
+        )
+    } != 0;
+    unsafe { crate::health::util::close_handle(handle) };
+    ok
 }
 
 /// 一个文件的三个时间戳，先读出来再排队设。
@@ -573,34 +614,10 @@ pub(crate) fn times_differ(to: &Path, meta: &std::fs::Metadata) -> bool {
     target.last_write_time() != meta.last_write_time()
 }
 
-fn set_times(path: &Path, meta: &std::fs::Metadata) -> bool {
-    let handle = unsafe {
-        CreateFileW(
-            util::wide(&util::long_path(path).to_string_lossy()).as_ptr(),
-            FILE_WRITE_ATTRIBUTES,
-            FILE_SHARE_ALL,
-            std::ptr::null_mut(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle.is_null() || handle as isize == -1 {
-        return false;
-    }
-    let created = meta.created().ok().map(filetime_of);
-    let written = meta.modified().ok().map(filetime_of);
-    let accessed = meta.accessed().ok().map(filetime_of);
-    let ok = unsafe {
-        SetFileTime(
-            handle,
-            created.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
-            accessed.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
-            written.as_ref().map(|v| v as *const u64).unwrap_or(std::ptr::null()),
-        )
-    } != 0;
-    unsafe { crate::health::util::close_handle(handle) };
-    ok
+pub(crate) fn set_times(path: &Path, meta: &std::fs::Metadata) -> bool {
+    // 搬迁与还原共用一条：以前这里用秒级 FILETIME，副本的时间戳会比原件差最多 1 秒；
+    // 换成 100 ns 精确版后，`times_differ` 比对出来的「不一致」才是真的不一致。
+    set_times_exact(path, meta)
 }
 
 fn copy_acl(src: &Path, dst: &Path) -> bool {

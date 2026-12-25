@@ -424,6 +424,8 @@ pub struct RestoreReport {
     pub bytes: u64,
     pub skipped: u64,
     pub scanned: u64,
+    /// 清单里被标成「不可还原」的条目数（直删通道，本就不该期望能撤回）
+    pub irrecoverable: u64,
     pub items: Vec<String>,
     /// 清单不存在或为空时为 true
     pub empty: bool,
@@ -435,6 +437,8 @@ pub struct Entry {
     pub path: String,
     pub size: u64,
     pub source: String,
+    /// 直删（不进回收站）的条目会被标成不可还原：撤回时根本没有载荷可找。
+    pub irrecoverable: bool,
 }
 
 fn manifest_path() -> Option<PathBuf> {
@@ -511,23 +515,28 @@ fn read_last_batch() -> (Vec<Entry>, Option<SystemTime>) {
 }
 
 /// 一行清单记录 → Entry。`#batch` 标记行、空行、坏行一律返回 None。
+/// 四列（字节/来源/路径/不可还原）与三列、两列混在同一份流水里，全部兼容。
 fn parse_line(line: &str) -> Option<Entry> {
     if line.trim().is_empty() || line.trim_start().starts_with('#') {
         return None;
     }
-    let mut it = line.splitn(3, '\t');
+    let mut it = line.splitn(4, '\t');
     let size: u64 = it.next()?.trim().parse().ok()?;
     let second = it.next()?;
-    let entry = match it.next() {
+    let third = it.next();
+    let fourth = it.next().unwrap_or("").trim().to_string();
+    let entry = match third {
         Some(rest) if !rest.trim().is_empty() => Entry {
             size,
             source: second.trim().to_string(),
             path: display_path(rest),
+            irrecoverable: fourth == crate::manifest::IRRECOVERABLE_TAG,
         },
         _ => Entry {
             size,
             source: "旧记录".to_string(),
             path: display_path(second),
+            irrecoverable: false,
         },
     };
     if entry.path.is_empty() {
@@ -669,8 +678,29 @@ fn copy_dir_all(from: &Path, to: &Path, receipt: &mut CopyReceipt) -> io::Result
         identity: file_identity(to),
     });
     let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
-    collect_copy_jobs(from, to, &mut jobs, receipt)?;
-    copy_jobs(jobs, receipt)
+    let mut dirs: Vec<(PathBuf, PathBuf)> = vec![(from.to_path_buf(), to.to_path_buf())];
+    collect_copy_jobs(from, to, &mut jobs, receipt, &mut dirs)?;
+    copy_jobs(jobs, receipt)?;
+    stamp_dir_times(&dirs);
+    Ok(())
+}
+
+/// 目录是新建的，`fs::create_dir` 给的 mtime/ctime 是「现在」。文件走 CopyFileExW 会带上源
+/// 时间戳，目录不会 —— 于是「还原」回来的树，内容一致、属性一致，时间却全是今晚。
+/// 见 docs/HONESTY-AUDIT-20261225.md 反驳位第 2 条（当时自曝「时间戳没比对」）。
+/// 逆序回填：父目录的时间会被「往它里面建子东西」带脏，所以子先定、父后定。
+/// best-effort：回填失败不影响已写好的副本，只是少一层保真。
+fn stamp_dir_times(dirs: &[(PathBuf, PathBuf)]) {
+    let mut stamped = 0usize;
+    for (source, dest) in dirs.iter().rev() {
+        let Ok(meta) = fs::metadata(source) else { continue };
+        if crate::move_engine2::copy::set_times_exact(dest, &meta) {
+            stamped += 1;
+        }
+    }
+    if stamped > 0 {
+        trace(&format!("restore dir times={stamped}/{}", dirs.len()));
+    }
 }
 
 /// 单线程先把目录树建好、把「源 → 目标」文件任务收齐。
@@ -680,6 +710,7 @@ fn collect_copy_jobs(
     to: &Path,
     jobs: &mut Vec<(PathBuf, PathBuf)>,
     receipt: &mut CopyReceipt,
+    dirs: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -699,7 +730,8 @@ fn collect_copy_jobs(
                 path: target.clone(),
                 identity: file_identity(&target),
             });
-            collect_copy_jobs(&entry.path(), &target, jobs, receipt)?;
+            dirs.push((entry.path(), target.clone()));
+            collect_copy_jobs(&entry.path(), &target, jobs, receipt, dirs)?;
         } else {
             jobs.push((entry.path(), target));
         }
@@ -1058,6 +1090,7 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         bytes: 0,
         skipped: 0,
         scanned: 0,
+        irrecoverable: 0,
         items: Vec::new(),
         empty: false,
     };
@@ -1067,8 +1100,18 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
         None => read_last_batch(),
         Some(_) => read_entries(),
     };
+    // 直删条目单独计数：它们没有载荷，混进 skipped 会让人以为「本来能还、只是没找到」。
+    report.irrecoverable = entries
+        .iter()
+        .filter(|e| e.irrecoverable)
+        .filter(|e| match scope {
+            None => true,
+            Some(s) => e.source.eq_ignore_ascii_case(s),
+        })
+        .count() as u64;
     let targets: HashSet<String> = entries
         .iter()
+        .filter(|e| !e.irrecoverable)
         .filter(|e| match scope {
             None => true,
             Some(s) => e.source.eq_ignore_ascii_case(s),
@@ -1186,7 +1229,8 @@ pub(crate) fn audit(scope: Option<&str>) -> Vec<(String, u64, String, bool)> {
             Some(s) => e.source.eq_ignore_ascii_case(s),
         })
         .map(|e| {
-            let live = alive.contains(&path_key(&e.path));
+            // 直删条目永远不可能「可复生」：没有载荷，界面要按「拿不回来」说。
+            let live = !e.irrecoverable && alive.contains(&path_key(&e.path));
             (e.path, e.size, e.source, live)
         })
         .collect()
@@ -1600,6 +1644,18 @@ mod tests {
         assert_eq!(path, r"D:\tmp\a.log");
     }
 
+    /// 直删条目在清单里多一列 `不可还原`：解析必须认出来，且不能把路径吃掉。
+    #[test]
+    fn four_column_manifest_marks_irrecoverable() {
+        let marked = super::parse_line("1024\t涤除\tC:\\Users\\x\\AppData\\Local\\Temp\\a.db\t不可还原")
+            .expect("四列行应当解析成功");
+        assert_eq!(marked.path, r"C:\Users\x\AppData\Local\Temp\a.db");
+        assert!(marked.irrecoverable, "第四列就是不可还原标记");
+        // 未标记的三列行仍然是可撤回的，别误伤。
+        let plain = super::parse_line("1024\t涤除\tC:\\Users\\x\\b.db").expect("三列行");
+        assert!(!plain.irrecoverable);
+    }
+
     /// 整目录通道（`recycle_tree`）的还原：载荷是一个**目录**，不是单个文件。
     ///
     /// 2026-12-25 实测的空壳现场：清 5 个文件 5 MB（走整目录搬运），回收站里确实躺着一个
@@ -1621,6 +1677,9 @@ mod tests {
         fs::set_permissions(&readonly, permissions).unwrap();
 
         let dest = fixture.0.join("restored");
+        // 时间戳要能看出来：等 2.5 s 再复制，若目录时间戳没回填，目标的 mtime 会是「现在」，
+        // 比源新 2.5 s，下面两条断言就会红。
+        std::thread::sleep(std::time::Duration::from_millis(2500));
         copy_payload_new(&payload, &dest).expect("目录载荷应当整棵复制");
 
         assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"alpha");
@@ -1629,6 +1688,25 @@ mod tests {
         assert!(
             fs::metadata(dest.join("c.txt")).unwrap().permissions().readonly(),
             "只读位必须跟着回来，否则还原回来的文件和删之前不一样"
+        );
+        // 时间戳保真：文件走 CopyFileExW 自带，目录由 stamp_dir_times 回填。
+        // 比的是 Win32 的 last_write_time（100 ns 刻度），跟 set_times 写进去的是同一个单位；
+        // 用 `modified()` 比会差不到 1 ms（std 的纳秒换算口径不同），那是测量误差不是丢时间。
+        use std::os::windows::fs::MetadataExt;
+        for rel in ["", "nested"] {
+            let src = if rel.is_empty() { payload.clone() } else { payload.join(rel) };
+            let dst = if rel.is_empty() { dest.clone() } else { dest.join(rel) };
+            assert_eq!(
+                fs::metadata(&src).unwrap().last_write_time(),
+                fs::metadata(&dst).unwrap().last_write_time(),
+                "目录 {} 的 mtime 应当与源一致（否则「还原」只还原了内容，没还原时间）",
+                rel
+            );
+        }
+        assert_eq!(
+            fs::metadata(payload.join("a.txt")).unwrap().last_write_time(),
+            fs::metadata(dest.join("a.txt")).unwrap().last_write_time(),
+            "文件 mtime 应当与源一致"
         );
         // 副本写好后原件仍在桶里（fallback 语义）：这里只验目标树完整。
         assert!(payload.join("a.txt").exists());
