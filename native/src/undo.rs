@@ -1055,12 +1055,21 @@ struct BinItem {
 }
 
 /// 扫一遍回收站，挑出清单时间窗内的 $I 记录。
-fn scan_bin(mtime: Option<SystemTime>) -> Vec<BinItem> {
+///
+/// `volumes` 非空时只扫这些盘符的回收站。理由：本机 D 盘回收站实测 28 754 条 `$I`、
+/// 三盘合计 115 551 条时，全盘扫一遍要几十秒，而清单里的路径只落在其中一两卷上。
+/// 按卷收敛后扫描量与用户实际清过的卷成正比，与历史遗留条目无关。
+fn scan_bin(mtime: Option<SystemTime>, volumes: Option<&HashSet<char>>) -> Vec<BinItem> {
     let cutoff = mtime
         .and_then(|t| t.checked_sub(Duration::from_secs(600)))
         .unwrap_or_else(|| SystemTime::now() - Duration::from_secs(6 * 3600));
     let mut out = Vec::new();
     for drive in crate::paths::fixed_drives() {
+        if let (Some(wanted), Some(letter)) = (volumes, drive_letter(&drive)) {
+            if !wanted.contains(&letter) {
+                continue;
+            }
+        }
         let bin = drive.join("$Recycle.Bin");
         let Ok(sids) = fs::read_dir(&bin) else {
             continue;
@@ -1098,6 +1107,26 @@ fn scan_bin(mtime: Option<SystemTime>) -> Vec<BinItem> {
         }
     }
     out
+}
+
+/// 一个卷根（`D:\`）的盘符，小写；UNC 之类没有盘符的返回 None。
+fn drive_letter(drive: &Path) -> Option<char> {
+    drive
+        .to_string_lossy()
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+}
+
+/// 从 `path_key` 形态的路径里取盘符（`d:\zz\a.txt` -> `d`）。UNC 与相对路径返回 None。
+fn volume_of_key(key: &str) -> Option<char> {
+    let mut chars = key.chars();
+    let letter = chars.next()?;
+    if !letter.is_ascii_alphabetic() || chars.next()? != ':' {
+        return None;
+    }
+    Some(letter.to_ascii_lowercase())
 }
 
 /// The recycle-bin $I format is owned by Windows, so keep fallback-copy state
@@ -1222,7 +1251,10 @@ pub(crate) fn restore_scope(scope: Option<&str>) -> RestoreReport {
     // 清单 4 条，`restored=12` —— 多出来的 8 条正是历史代。
     // 所以先按路径分组，每组只留 `$I` 落盘时间最新的那一条，其余记 `older` 不动。
     let mut candidates: Vec<BinItem> = Vec::new();
-    for item in scan_bin(mtime) {
+    // 清单只落在某几卷上，就只扫那几卷的回收站（见 scan_bin 注释）。
+    let wanted: HashSet<char> = targets.iter().filter_map(|k| volume_of_key(k)).collect();
+    let wanted = if wanted.is_empty() { None } else { Some(&wanted) };
+    for item in scan_bin(mtime, wanted) {
         report.scanned += 1;
         if !targets.contains(&path_key(&item.original)) {
             continue;
@@ -1337,7 +1369,13 @@ pub(crate) fn restore_record(i_file: &Path) -> Result<(String, u64), String> {
 /// 返回 (路径, 字节, 来源, 是否可复生)。
 pub(crate) fn audit(scope: Option<&str>) -> Vec<(String, u64, String, bool)> {
     let (entries, mtime) = read_entries();
-    let alive: HashSet<String> = scan_bin(mtime)
+    // 只扫清单涉及的那几卷，理由同 restore_scope。
+    let wanted: HashSet<char> = entries
+        .iter()
+        .filter_map(|e| volume_of_key(&path_key(&e.path)))
+        .collect();
+    let wanted = if wanted.is_empty() { None } else { Some(&wanted) };
+    let alive: HashSet<String> = scan_bin(mtime, wanted)
         .iter()
         .filter(|i| i.payload.exists())
         .map(|i| path_key(&i.original))
@@ -1364,8 +1402,9 @@ pub(crate) fn last_clean_entry_count() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_payload_new, copy_restore_done_at, copy_restore_marker_in, mark_copy_restore_done_at,
-        parse_record, path_key, restore_one_impl, restore_one_with, ShellMoveResult,
+        copy_payload_new, copy_restore_done_at, copy_restore_marker_in, drive_letter,
+        mark_copy_restore_done_at, parse_record, path_key, restore_one_impl, restore_one_with,
+        volume_of_key, ShellMoveResult,
     };
     use std::fs::{self, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
@@ -1899,5 +1938,18 @@ mod tests {
         assert_eq!(stamp.path, r"D:\tmp\probe");
         assert!(super::parse_line(row).is_none(), "目录行不是条目");
         assert!(super::parse_dir_line("#batch 1700000000000 涤除").is_none());
+    }
+
+    #[test]
+    fn volume_filter_reads_letter_from_both_path_forms() {
+        // 清单里存的是人读形态，`path_key` 会转小写；两种都要能取出盘符。
+        assert_eq!(volume_of_key(&path_key(r"D:\zz-bench\a.bin")), Some('d'));
+        assert_eq!(volume_of_key("c:\\temp\\x"), Some('c'));
+        // UNC 与相对路径没有盘符 —— 这类路径不在任何 $Recycle.Bin 下，不该参与扫描过滤。
+        assert_eq!(volume_of_key(&path_key(r"\\srv\share\a.bin")), None);
+        assert_eq!(volume_of_key("relative\\a.bin"), None);
+        // 卷根本身的盘符提取（`fixed_drives()` 给的是 `D:\` 这种带反斜杠的根）。
+        assert_eq!(drive_letter(std::path::Path::new(r"D:\")), Some('d'));
+        assert_eq!(drive_letter(std::path::Path::new(r"\\srv\share")), None);
     }
 }

@@ -57,14 +57,17 @@ fn writer() -> &'static Mutex<Option<std::io::BufWriter<std::fs::File>>> {
                 std::fs::create_dir_all(&dir).ok()?;
                 let path = dir.join("last-clean.tsv");
                 // 清单是滚动流水：追加写，不是每次清空。否则清一次自度就把涤除那批记录抹掉，
-                // 归藏页的「按来源撤回」就只剩最后一次。超过 400 行时只留最后 400 行。
+                // 归藏页的「按来源撤回」就只剩最后一次。超出预算时按**整批**淘汰最旧的批次。
                 if let Ok(meta) = std::fs::metadata(&path) {
-                    if meta.len() > 64 * 1024 {
+                    if meta.len() > TRIM_BYTES {
                         if let Ok(text) = std::fs::read_to_string(&path) {
-                            let lines: Vec<&str> =
-                                text.lines().filter(|l| !l.trim().is_empty()).collect();
-                            let skip = lines.len().saturating_sub(400);
-                            let _ = std::fs::write(&path, lines[skip..].join("\n") + "\n");
+                            let lines: Vec<String> = text
+                                .lines()
+                                .filter(|l| !l.trim().is_empty())
+                                .map(|s| s.to_string())
+                                .collect();
+                            let kept = trim_to_batches(&lines, TRIM_LINES);
+                            let _ = std::fs::write(&path, kept.join("\n") + "\n");
                         }
                     }
                 }
@@ -79,6 +82,47 @@ fn writer() -> &'static Mutex<Option<std::io::BufWriter<std::fs::File>>> {
         };
         Mutex::new(file.map(std::io::BufWriter::new))
     })
+}
+
+/// 清单超过这个字节数才裁剪。旧版是 64 KB / 400 行，两条数都太小：
+/// 一次 5 000 个文件的清理就能把上一批整批挤掉，而且裁剪是按行数切，
+/// 会把某一批的 `#batch` 头切掉、只留下半批条目 —— 那半批在归藏页里看起来像
+/// 「有一批可撤」，实际撤回来缺件。现在按整批淘汰，预算放大到 2 000 行 / 256 KB。
+const TRIM_BYTES: u64 = 256 * 1024;
+const TRIM_LINES: usize = 2_000;
+
+/// 按整批保留：从最后一批往前走，整批装得下就收，装不下就停。
+/// **最后一批无论如何都留**（哪怕它自己就超预算）—— 因为「撤销最后一批」是最常用的路径，
+/// 砍掉就等于清完立刻不能撤。
+///
+/// 没有 `#batch` 头的散行（0.25.5 及更早写的清单）算作最前面一组，和批次一样整组淘汰。
+fn trim_to_batches(lines: &[String], budget: usize) -> Vec<String> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: Vec<(usize, usize)> = Vec::new(); // [start, end)
+    let mut start = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 && line.starts_with("#batch ") {
+            groups.push((start, i));
+            start = i;
+        }
+    }
+    groups.push((start, lines.len()));
+
+    let mut keep_from = groups.len() - 1;
+    let mut used = groups[groups.len() - 1].1 - groups[groups.len() - 1].0;
+    while keep_from > 0 {
+        let (s, e) = groups[keep_from - 1];
+        let len = e - s;
+        if used + len > budget {
+            break;
+        }
+        used += len;
+        keep_from -= 1;
+    }
+    let from = groups[keep_from].0;
+    lines[from..].to_vec()
 }
 
 /// Records one deleted path so a cleanup run can be audited afterwards.
@@ -214,7 +258,7 @@ pub(crate) fn flush() {
 
 #[cfg(test)]
 mod tests {
-    use super::friendly_path;
+    use super::{friendly_path, trim_to_batches};
     use std::path::Path;
 
     #[test]
@@ -234,5 +278,62 @@ mod tests {
             friendly_path(Path::new(r"D:\Download\a.bin")),
             r"D:\Download\a.bin"
         );
+    }
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn trim_keeps_whole_batches_and_never_cuts_a_header() {
+        // 三批，每批 3 行（1 行 #batch + 2 行条目）。预算 7 装不下三批（9 行），只能留两批。
+        let lines = v(&[
+            "#batch 1 涤除",
+            "10\t涤除\tD:\\a",
+            "20\t涤除\tD:\\b",
+            "#batch 2 自度",
+            "30\t自度\tD:\\c",
+            "40\t自度\tD:\\d",
+            "#batch 3 涤除",
+            "50\t涤除\tD:\\e",
+            "60\t涤除\tD:\\f",
+        ]);
+        let kept = trim_to_batches(&lines, 7);
+        assert_eq!(kept, v(&[
+            "#batch 2 自度",
+            "30\t自度\tD:\\c",
+            "40\t自度\tD:\\d",
+            "#batch 3 涤除",
+            "50\t涤除\tD:\\e",
+            "60\t涤除\tD:\\f",
+        ]));
+        // 关键：留下来的第一批必须从 #batch 起头，不能是半批。
+        assert!(kept[0].starts_with("#batch "));
+    }
+
+    #[test]
+    fn trim_always_keeps_the_newest_batch_even_when_it_alone_exceeds_budget() {
+        // 最后一批 5 行、预算只有 2 —— 仍然整批保留，因为「撤销最后一批」是最常用路径。
+        let lines = v(&[
+            "#batch 1 涤除",
+            "10\t涤除\tD:\\a",
+            "#batch 2 自度",
+            "30\t自度\tD:\\c",
+            "40\t自度\tD:\\d",
+            "50\t自度\tD:\\e",
+            "60\t自度\tD:\\f",
+        ]);
+        let kept = trim_to_batches(&lines, 2);
+        assert_eq!(kept.len(), 5);
+        assert_eq!(kept[0], "#batch 2 自度");
+    }
+
+    #[test]
+    fn trim_keeps_legacy_headerless_lines_as_one_group() {
+        // 0.25.5 及更早的清单没有 #batch 头，整组当一批处理。
+        let lines = v(&["10\t涤除\tD:\\a", "20\t涤除\tD:\\b", "#batch 9 涤除", "30\t涤除\tD:\\c"]);
+        let kept = trim_to_batches(&lines, 3);
+        assert_eq!(kept, v(&["#batch 9 涤除", "30\t涤除\tD:\\c"]));
+        assert!(trim_to_batches(&[], 10).is_empty());
     }
 }
